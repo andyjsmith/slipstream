@@ -178,6 +178,7 @@ fn capture(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()>
     let mut shm = Shared::new(&conn, size.0 * size.1 * 4)?;
     let (mut dirty, mut whole, mut next) = (true, true, Instant::now());
     let mut shown: Vec<ScreenMode> = vec![];
+    let mut odd: Option<Instant> = None;
     loop {
         // Wait for a change, then only as long as the frame rate asks for.
         let mut event = if dirty { conn.poll_for_event()? } else { Some(conn.wait_for_event()?) };
@@ -235,10 +236,20 @@ fn capture(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()>
         }
         let bytes = shm.bytes(stride * rows);
         let now = (0..slip_proto::MAX_SCREENS).map_while(|i| arranged.get(i));
-        // Until the arrangement fits the new size, the picture belongs to no screen in particular.
         let fits = |s: &ScreenMode| s.x >= 0 && s.y >= 0 && s.x + s.width as i32 <= full.w && s.y + s.height as i32 <= full.h;
         let screens: Vec<ScreenMode> = now.collect();
-        if screens.len() < 2 || !screens.iter().all(fits) {
+        let as_arranged = match &screens[..] {
+            [one] => (one.width as i32, one.height as i32) == (full.w, full.h),
+            all => all.iter().all(fits),
+        };
+        // Size and arrangement change one after the other. Only a desktop that changed its size by itself stays like this.
+        if as_arranged {
+            odd = None;
+        } else if odd.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) {
+            (dirty, whole) = (true, true);
+            continue;
+        }
+        if screens.len() < 2 || !as_arranged {
             whole |= screens.len() > 1;
             sink.frame(Captured { bgra: bytes, stride, width: size.0, height: size.1, first_row: top as usize, rects: &rects, pts_us });
             shown.clear();
@@ -381,29 +392,36 @@ fn set_screens(want: &[ScreenMode], fps: u32) -> Result<Vec<ScreenMode>> {
     let ours = |i: usize| -> Result<u32> { Ok(conn.intern_atom(false, format!("slip-{i}").as_bytes())?.reply()?.atom) };
     let output = *conn.randr_get_screen_resources_current(root)?.reply()?.outputs.first().context("no X output")?;
     let old: Vec<u32> = conn.randr_get_monitors(root, true)?.reply()?.monitors.iter().map(|m| m.name).collect();
-    for (i, s) in screens.iter().enumerate().filter(|_| screens.len() > 1) {
-        let monitor = randr::MonitorInfo {
-            name: ours(i)?,
-            primary: i == 0,
-            automatic: false,
-            x: s.x as i16,
-            y: s.y as i16,
-            width: s.width as u16,
-            height: s.height as u16,
-            width_in_millimeters: s.width * 254 / 960,
-            height_in_millimeters: s.height * 254 / 960,
-            // The first one takes the place of the real output.
-            outputs: if i == 0 { vec![output] } else { vec![] },
-        };
-        conn.randr_set_monitor(root, monitor)?.check().context("X refused more screens")?;
-    }
-    let stale = if screens.len() > 1 { screens.len() } else { 0 };
-    for i in stale..slip_proto::MAX_SCREENS {
-        let name = ours(i)?;
-        if old.contains(&name) {
-            conn.randr_delete_monitor(root, name)?.check()?;
+    // Programs should see only the finished arrangement. An existing one is not replaced reliably, so they all go first.
+    conn.grab_server()?;
+    let change = || -> Result<()> {
+        for i in 0..slip_proto::MAX_SCREENS {
+            let name = ours(i)?;
+            if old.contains(&name) {
+                conn.randr_delete_monitor(root, name)?.check()?;
+            }
         }
-    }
+        for (i, s) in screens.iter().enumerate().filter(|_| screens.len() > 1) {
+            let monitor = randr::MonitorInfo {
+                name: ours(i)?,
+                primary: i == 0,
+                automatic: false,
+                x: s.x as i16,
+                y: s.y as i16,
+                width: s.width as u16,
+                height: s.height as u16,
+                width_in_millimeters: s.width * 254 / 960,
+                height_in_millimeters: s.height * 254 / 960,
+                // The first one takes the place of the real output.
+                outputs: if i == 0 { vec![output] } else { vec![] },
+            };
+            conn.randr_set_monitor(root, monitor)?.check().context("X refused more screens")?;
+        }
+        Ok(())
+    };
+    let r = change();
+    conn.ungrab_server()?.check()?;
+    r?;
     Ok(screens)
 }
 
