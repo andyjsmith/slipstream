@@ -44,6 +44,16 @@ struct Pane {
     jobs: mpsc::Sender<Job>,
     done: std::thread::JoinHandle<()>,
     picture: Option<(u32, u32)>,
+    /// Where its display is, for systems that do not tell where a window is.
+    place: Option<PhysicalPosition<i32>>,
+}
+
+/// The displays, from left to right. On Wayland, winit can list each of them more than once.
+fn displays(w: &Window) -> Vec<MonitorHandle> {
+    let mut all: Vec<_> = w.available_monitors().collect();
+    all.sort_by_key(|m| (m.position().x, m.position().y, m.name()));
+    all.dedup_by_key(|m| (m.position(), m.name()));
+    all
 }
 
 impl Pane {
@@ -59,7 +69,7 @@ impl Pane {
         let (jobs, done) = screen::start(surface, (size.width, size.height), i as u8, app.shared.clone(), app.options.clone(), report)?;
         let to = jobs.clone();
         app.shared.show_on(i, Some(Box::new(move |u| to.send(Job::Picture(u)).is_ok())));
-        Ok(Self { window, jobs, done, picture: None })
+        Ok(Self { window, jobs, done, picture: None, place: None })
     }
 
     fn close(self) {
@@ -165,7 +175,7 @@ impl App {
     fn view(&self) -> View {
         let w = self.main();
         let hz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(0);
-        View { full: self.full, displays: w.available_monitors().count(), display_hz: (hz + 500) / 1000 }
+        View { full: self.full, displays: displays(w).len(), display_hz: (hz + 500) / 1000 }
     }
 
     /// Pixels at the top of a window which the picture leaves free.
@@ -325,19 +335,30 @@ impl App {
         if !self.full || !self.ui.prefs.all_displays || most < 2 {
             return self.close_others();
         }
-        let here = self.main().current_monitor();
-        let mut others: Vec<MonitorHandle> = self.main().available_monitors().filter(|m| Some(m) != here.as_ref()).collect();
-        others.sort_by_key(|m| (m.position().x, m.position().y));
+        let mut others = displays(self.main());
+        let same = |a: &MonitorHandle, b: &MonitorHandle| (a.position(), a.name()) == (b.position(), b.name());
+        let here = match self.main().current_monitor().and_then(|here| others.iter().position(|m| same(m, &here))) {
+            Some(i) => others.remove(i),
+            None if others.is_empty() => return,
+            // It is not known, so this window is told where to go.
+            None => {
+                let m = others.remove(0);
+                self.main().set_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))));
+                m
+            }
+        };
+        self.panes[0].place = Some(here.position());
         others.truncate(most - 1);
         if self.panes.len() == others.len() + 1 {
             return;
         }
         self.close_others();
         for m in others {
+            let at = m.position();
             let a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon())
                 .with_position(m.position()).with_fullscreen(Some(Fullscreen::Borderless(Some(m))));
             match Pane::new(el, a, self.panes.len(), self) {
-                Ok(p) => self.panes.push(p),
+                Ok(p) => self.panes.push(Pane { place: Some(at), ..p }),
                 Err(e) => eprintln!("a display stays unused: {e:#}"),
             }
         }
@@ -350,8 +371,8 @@ impl App {
         if self.panes.is_empty() || (!p.auto_resize && self.panes.len() == 1) {
             return vec![];
         }
-        let place = |w: &Window| w.inner_position().map(|p| (p.x, p.y)).unwrap_or_default();
-        let (x0, y0) = place(self.main());
+        let place = |p: &Pane| p.window.inner_position().ok().or(p.place).map(|p| (p.x, p.y)).unwrap_or_default();
+        let (x0, y0) = place(&self.panes[0]);
         self.panes.iter().enumerate().map(|(i, pane)| {
             let w = &pane.window;
             // Full screen comes later, but the bar is known to be there or not.
@@ -361,7 +382,7 @@ impl App {
             let factor = w.scale_factor();
             let top = if soon { 0 } else if connecting { (ui::BAR as f64 * factor).round() as u32 } else { self.top(i) };
             let (width, height) = desktop_size((size.width, size.height.saturating_sub(top)));
-            let (x, y) = if i == 0 { (0, 0) } else { (place(w).0 - x0, place(w).1 - y0) };
+            let (x, y) = if i == 0 { (0, 0) } else { (place(pane).0 - x0, place(pane).1 - y0) };
             let scale = match p.scale {
                 0 => (factor * 100.0).round() as u32,
                 1 => 0,

@@ -25,7 +25,6 @@
 
 - The macOS viewer has only been built, never run by a person.
 - Decoding on the GPU under Linux.
-- Full screen on several displays at once.
 - Different keyboard layouts on the two sides.
 - Windows as a guest with the Proxmox console.
 - Proxmox clusters, and Proxmox VE 8.
