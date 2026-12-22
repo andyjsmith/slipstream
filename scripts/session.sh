@@ -62,13 +62,17 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     [ $((0x$(stat -c %T "$node"))) -ge 128 ] || break
     sys=/sys/class/drm/${node##*/}/device; need=$node
     if [ -n "${SLIP_SOFTWARE_GL:-}" ] || ! has_3d "$sys"; then
+      export SLIP_CPU_DRAWS=1
       # Drawing happens on the CPU, but KWin still gets its memory from this device, and the kernel only
       # allows that through the card's main node. Without it, programs stop drawing after a moment.
       # The whole session gets the same view of the device, or KWin could not tell which program asks
       # to see the screen, and would refuse them all.
       need=/dev/dri/$(ls "$sys/drm" | grep -m1 card)
       have bwrap || { echo "KDE needs bubblewrap (bwrap) on this graphics card" >&2; exit 1; }
-      swap=(bwrap --dev-bind / / --dev-bind "$need" "$node" --)
+      swap=(bwrap --dev-bind / / --dev-bind "$need" "$node")
+      # In there, root's files seem to be nobody's, and KWin only starts Xwayland in a folder of root or its own.
+      if [ -d /tmp/.X11-unix ]; then swap+=(--perms 1777 --tmpfs /tmp/.X11-unix); fi
+      swap+=(--)
     fi
     if ! { [ -r "$need" ] && [ -w "$need" ]; }; then
       echo "KDE cannot share its screen, because $(id -un) may not use the graphics device $need." >&2
@@ -191,6 +195,40 @@ start_x() {
   xauth -q add "$DISPLAY" . "$cookie" 2>/dev/null
 }
 
+# Without a GPU, Mesa copies pictures five times faster if the shader reads its coordinates in one certain way, and
+# KWin's do not: they must be put together from single values. Swapping them twice does it, and costs nothing. Mesa can replace shaders by the hash of their text and also write down the ones it gets, so the
+# same shaders are put another way here. New ones, after an update of KWin, get faster from the next session on.
+kwin_shaders() {
+  local seen=${XDG_CACHE_HOME:-$HOME/.cache}/slip-host/kwin-shaders to=$SLIP_DIR/shaders f text on share
+  share=${SLIP_SHADERS:-/usr/share/slip-host/kwin-shaders}
+  mkdir -p "$seen" "$to"; find "$seen" -type f -mtime +90 -delete
+  for f in "$seen"/VS_*.glsl "$share"/VS_*.glsl; do
+    if grep -qs '^out vec2 texcoord0;$' "$f"; then
+      sed 's/^out vec2 texcoord0;$/&\nout vec2 slipcoord;/; s/^    texcoord0 = texcoord.st;$/&\n    slipcoord = texcoord.ts;/' \
+        "$f" >"$to/${f##*/}"
+    fi
+  done
+  for f in "$seen"/FS_*.glsl "$share"/FS_*.glsl; do
+    [ -s "$f" ] || continue
+    text=$(<"$f")
+    # Only those that do nothing but copy, with some transparency at most.
+    case $text in
+      *"#define TRAIT_MAP_TEXTURE 1"*) on=$(grep -cE '^#define TRAIT_(UNIFORM|ADJUST|TRANSFORM|MAP_EXTERNAL|MAP_MULTI|ROUNDED|BORDER)[A-Z_]* 1$' "$f" || true)
+        [ "$on" = 0 ] || continue; on=$(grep -c '^#define TRAIT_MODULATE 1$' "$f" || true) ;;
+      *TRAIT_*|*encodingToNits*|*sdfRounded*|*adjustSaturation*|*sampler1*|*yuvToRgb*|*samplerExternal*|*converter*) continue ;;
+      *"result = texture(sampler, texcoord0);"*) on=$(grep -c '^uniform vec4 modulation;$' "$f" || true) ;;
+      *) continue ;;
+    esac
+    {
+      printf '#version 140\nuniform sampler2D sampler;\nin vec2 slipcoord;\nout vec4 fragColor;\n'
+      if [ "$on" = 0 ]; then printf 'void main() { fragColor = texture(sampler, slipcoord.yx); }\n'
+      else printf 'uniform vec4 modulation;\nvoid main() { fragColor = texture(sampler, slipcoord.yx) * modulation; }\n'; fi
+    } >"$to/${f##*/}"
+  done
+  # Mesa also takes a slower path while the drawing time is being measured.
+  export KWIN_NO_TIMER_QUERY=1 MESA_SHADER_DUMP_PATH=$seen MESA_SHADER_READ_PATH=$to
+}
+
 if [ -n "$SLIP_USER_SESSION" ]; then
   dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP 2>/dev/null
 fi
@@ -201,9 +239,20 @@ case $DESKTOP in
     if [ -n "$SLIP_USER_SESSION" ]; then
       systemctl --user stop xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service 2>/dev/null || true
     fi
-    QT_NO_XDG_DESKTOP_PORTAL=1 KWIN_COMPOSE=${KWIN_COMPOSE:-O2} start kwin kwin_wayland --virtual \
-      --width "${SIZE%x*}" --height "${SIZE#*x}" --no-lockscreen --xwayland --socket $SOCKET
+    before=$(ls /tmp/.X11-unix 2>/dev/null || true)
+    (
+      if [ -n "${SLIP_CPU_DRAWS:-}" ]; then kwin_shaders; fi
+      export QT_NO_XDG_DESKTOP_PORTAL=1 KWIN_COMPOSE=${KWIN_COMPOSE:-O2}
+      exec kwin_wayland --virtual --width "${SIZE%x*}" --height "${SIZE#*x}" --no-lockscreen --xwayland --socket $SOCKET
+    ) >"$LOGS/kwin" 2>&1 &
     wait_wayland kwin
+    # KWin starts Xwayland once a program connects here, but tells this address only to programs it starts itself.
+    for x in /tmp/.X11-unix/X*; do
+      if [ -O "$x" ] && ! grep -qx "${x##*/}" <<<"$before"; then
+        export DISPLAY=:${x##*/X}; XAUTHORITY=$(ls -t "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)
+        if [ -n "$XAUTHORITY" ]; then export XAUTHORITY; else unset XAUTHORITY; fi
+      fi
+    done
     if [ -z "$SLIP_USER_SESSION" ]; then stop_service org.freedesktop.portal.Desktop; fi
     share_env
     # The portal only accepts an app whose Exec program exists.

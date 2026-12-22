@@ -15,14 +15,24 @@ if (-not (Test-Path "$wdk\c")) {
 }
 $inc = "$wdk\c\Include"; $lib = "$wdk\c\Lib"
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-$cl = "/nologo /std:c++17 /EHsc /O2 /MT /W3 /LD /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 " +
-    "/DUMDF_USING_NTSTATUS /DWIN32_NO_STATUS_ /DIDDCX_VERSION_MAJOR=1 /DIDDCX_VERSION_MINOR=2 /DIDDCX_MINIMUM_VERSION_REQUIRED=2 " +
-    "/I`"$inc\wdf\umdf\2.25`" /I`"$inc\10.0.26100.0\um\iddcx\1.2`" /I`"$inc\10.0.26100.0\um`" /I`"$inc\10.0.26100.0\shared`" /I`"$inc\10.0.26100.0\km`""
-$link = "/link /OUT:slipdisplay.dll `"$lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib`" `"$lib\10.0.26100.0\um\x64\iddcx\1.2\iddcxstub.lib`" " +
-    "ntdll.lib avrt.lib d3d11.lib dxgi.lib dxguid.lib OneCoreUAP.lib"
-Set-Content "$Work\cl.bat" "@rem A long PATH breaks the next line on build servers.`r`n@set PATH=%SystemRoot%\System32;%SystemRoot%`r`n@call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul`r`n@cd /d `"$Work`"`r`ncl $cl `"$Work\display.cpp`" $link"
+# Visual Studio's own script for this fails where the environment is large, as on GitHub's servers.
+$newest = { param($folder, $with) (Get-ChildItem -Directory $folder | Where-Object { Test-Path "$($_.FullName)\$with" } | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name }
+$vc = "$vs\VC\Tools\MSVC\$(& $newest "$vs\VC\Tools\MSVC" 'bin\Hostx64\x64\cl.exe')"
+$sdk = "${env:ProgramFiles(x86)}\Windows Kits\10"
+$v = & $newest "$sdk\Include" 'um\d3d11.h'
+$env:PATH = "$vc\bin\Hostx64\x64;$sdk\bin\$v\x64;$env:PATH"
+$env:INCLUDE = "$vc\include;" + (('ucrt', 'shared', 'um', 'winrt' | ForEach-Object { "$sdk\Include\$v\$_" }) -join ';')
+$env:LIB = "$vc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64"
+$cl = '/nologo', '/std:c++17', '/EHsc', '/O2', '/MT', '/W3', '/LD', '/DUNICODE', '/D_UNICODE', '/D_WIN32_WINNT=0x0A00',
+    '/DUMDF_VERSION_MAJOR=2', '/DUMDF_VERSION_MINOR=25', '/DUMDF_USING_NTSTATUS', '/DWIN32_NO_STATUS_',
+    '/DIDDCX_VERSION_MAJOR=1', '/DIDDCX_VERSION_MINOR=2', '/DIDDCX_MINIMUM_VERSION_REQUIRED=2',
+    "/I$inc\wdf\umdf\2.25", "/I$inc\10.0.26100.0\um\iddcx\1.2", "/I$inc\10.0.26100.0\um", "/I$inc\10.0.26100.0\shared", "/I$inc\10.0.26100.0\km"
+$link = '/link', '/OUT:slipdisplay.dll', "$lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib", "$lib\10.0.26100.0\um\x64\iddcx\1.2\iddcxstub.lib",
+    'ntdll.lib', 'avrt.lib', 'd3d11.lib', 'dxgi.lib', 'dxguid.lib', 'OneCoreUAP.lib'
 Copy-Item $PSScriptRoot\display.cpp, $PSScriptRoot\slipdisplay.inf $Work
-cmd /c "$Work\cl.bat"
+Push-Location $Work
+& cl.exe $cl display.cpp $link
+Pop-Location
 if ($LASTEXITCODE) { throw 'the driver did not compile' }
 $pkg = "$Work\pkg"
 Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue

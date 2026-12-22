@@ -46,6 +46,7 @@ systemd-units = { unit-name = "slip-host", enable = true, start = true }
 assets = [
     ["target/release/slip-host", "usr/bin/", "755"],
     ["../../scripts/session.sh", "usr/bin/slip-session", "755"],
+    ["../../packaging/kwin-shaders/*", "usr/share/slip-host/kwin-shaders/", "644"],
     ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
     ["../../README.md", "usr/share/doc/slip-host/", "644"],
     ["../../LICENSE", "usr/share/doc/slip-host/copyright", "644"],
@@ -65,6 +66,7 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload; [ "$1" = 0 ] || sys
 assets = [
     { source = "target/release/slip-host", dest = "/usr/bin/slip-host", mode = "755" },
     { source = "../../scripts/session.sh", dest = "/usr/bin/slip-session", mode = "755" },
+    { source = "../../packaging/kwin-shaders/*", dest = "/usr/share/slip-host/kwin-shaders/", mode = "644" },
     { source = "../../packaging/pam.fedora", dest = "/etc/pam.d/slipstream", mode = "644", config = "noreplace" },
     { source = "../../packaging/deb/slip-host.service", dest = "/usr/lib/systemd/system/slip-host.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/slip-host/README.md", mode = "644", doc = true },
