@@ -15,14 +15,14 @@ struct Input {
     conn: reis::event::Connection,
     /// Devices the desktop has given us and that are ready for events.
     devices: Vec<Device>,
-    mapping_id: Option<String>,
+    mapping: super::Mapping,
     sequence: u32,
     keys: BTreeSet<u32>,
     buttons: BTreeSet<u32>,
 }
 
 /// Runs until the desktop closes the input connection or every sender is gone.
-pub async fn run(fd: OwnedFd, mapping_id: Option<String>, mut rx: mpsc::UnboundedReceiver<ClientMsg>) -> Result<()> {
+pub async fn run(fd: OwnedFd, mapping: super::Mapping, mut rx: mpsc::UnboundedReceiver<ClientMsg>) -> Result<()> {
     let socket = UnixStream::from(fd);
     socket.set_nonblocking(true)?;
     let ctx = ei::Context::new(socket)?;
@@ -30,7 +30,7 @@ pub async fn run(fd: OwnedFd, mapping_id: Option<String>, mut rx: mpsc::Unbounde
         .handshake_tokio("slip-host", ei::handshake::ContextType::Sender)
         .await
         .map_err(|e| anyhow::anyhow!("input handshake failed: {e}"))?;
-    let mut s = Input { conn, devices: vec![], mapping_id, sequence: 0, keys: BTreeSet::new(), buttons: BTreeSet::new() };
+    let mut s = Input { conn, devices: vec![], mapping, sequence: 0, keys: BTreeSet::new(), buttons: BTreeSet::new() };
     loop {
         tokio::select! {
             ev = events.next() => {
@@ -72,15 +72,22 @@ impl Input {
 
     fn send(&mut self, msg: ClientMsg) {
         match msg {
-            ClientMsg::MouseMove { x, y, .. } => self.with::<ei::PointerAbsolute>(|d, p| {
-                let wanted = d.regions().iter().find(|r| self.mapping_id.is_some() && r.mapping_id == self.mapping_id);
+            ClientMsg::MouseMove { screen, x, y } => {
+                let id = self.mapping.lock().unwrap_or_else(|e| e.into_inner()).get(usize::from(screen)).cloned().flatten();
+                // GNOME has a device for each screen, others have one with several regions.
+                let on = |d: &Device| d.regions().iter().any(|r| id.is_some() && r.mapping_id == id);
+                let device = self.devices.iter().find(|d| on(d) && d.interface::<ei::PointerAbsolute>().is_some());
+                let found = device.or_else(|| self.devices.iter().find(|d| d.interface::<ei::PointerAbsolute>().is_some()));
+                let Some((d, p)) = found.and_then(|d| Some((d, d.interface::<ei::PointerAbsolute>()?))) else { return };
+                let wanted = d.regions().iter().find(|r| id.is_some() && r.mapping_id == id);
                 if let Some(r) = wanted.or(d.regions().first()) {
                     let at = |v: u16, start: u32, len: u32| {
                         start as f32 + (f32::from(v) / 65535.0 * len as f32).min(len as f32 - 0.01)
                     };
                     p.motion_absolute(at(x, r.x, r.width), at(y, r.y, r.height));
+                    d.device().frame(self.conn.serial(), monotonic_us());
                 }
-            }),
+            }
             ClientMsg::MouseButton { button, pressed } => self.button(
                 match button {
                     MouseButton::Left => 0x110,

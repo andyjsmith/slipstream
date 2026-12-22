@@ -70,7 +70,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         max_fps: fps.max(240),
         size: None,
     };
-    let mapping_id = stream.mapping_id().map(Into::into);
+    let mapping = Arc::new(Mutex::new(vec![stream.mapping_id().map(Into::into)]));
     let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context("no input access")?;
     let control = CaptureControl::default();
     let c = control.clone();
@@ -81,7 +81,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
         max_screens: 1,
         capture: Box::new(move |sinks| native::capture(source, &c, &mut Watch { sink: sinks.on(0), size: seen })),
-        input: Box::new(move |rx| super::run_ei(eis, mapping_id, rx)),
+        input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
         set_mode: Box::new(move |screens, fps| {
             let s = screens[0];
