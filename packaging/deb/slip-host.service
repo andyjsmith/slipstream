@@ -7,6 +7,7 @@ After=network-online.target systemd-user-sessions.service systemd-logind.service
 [Service]
 # Anyone with an account here can log in from the viewer and gets a desktop of their own.
 ExecStart=/usr/bin/slip-host --service --config-dir /var/lib/slip-host $SLIP_OPTIONS
+Environment=SLIP_OPTIONS=
 EnvironmentFile=-/etc/default/slip-host
 StateDirectory=slip-host
 StateDirectoryMode=0700

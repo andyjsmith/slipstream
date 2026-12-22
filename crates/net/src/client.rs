@@ -70,6 +70,8 @@ impl std::fmt::Display for WrongHost {
 }
 impl std::error::Error for WrongHost {}
 
+const MOMENT: Duration = Duration::from_millis(30);
+
 /// A host that has answered. Nothing was sent to it yet.
 pub struct Dialed {
     conn: Connection,
@@ -151,7 +153,16 @@ impl Dialed {
             };
             self.conn.close(crate::close::DONE.into(), b"going on");
             // The same endpoint keeps the local port, by which the host tells where this belongs.
-            self = dial(self.endpoint, self.addr, Some(next.1)).await.context("the desktop did not answer")?;
+            let (endpoint, addr, pause) = (self.endpoint, self.addr, self.conn.rtt().clamp(MOMENT, 5 * MOMENT));
+            let mut tries = 0;
+            self = loop {
+                // The host needs a moment to make the change. Until then, the wrong side answers.
+                tokio::time::sleep(pause).await;
+                match dial(endpoint.clone(), addr, Some(next.1)).await {
+                    Err(e) if e.is::<WrongHost>() && tries < 30 => tries += 1,
+                    r => break r.context("the desktop did not answer")?,
+                }
+            };
             auth = Auth::Token(next.0);
         }
         bail!("the host keeps sending us on")

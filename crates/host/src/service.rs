@@ -146,7 +146,8 @@ pub fn inner(listener: UnixListener, host: Arc<Host>, viewers: mpsc::Sender<Acce
         for s in listener.incoming().flatten() {
             let (host, viewers, _rt) = (host.clone(), viewers.clone(), rt.enter());
             let take = || -> Result<()> {
-                ensure!(peer(&s) == Some(0), "only the system service may ask");
+                // In a sandbox root has no number and shows up as nobody. Only root and this user can enter the folder.
+                ensure!(matches!(peer(&s), Some(0 | 65534)), "only the system service may ask");
                 s.set_read_timeout(Some(Duration::from_secs(10)))?;
                 // A key for this one connection.
                 let id = Identity::generate()?;
@@ -325,6 +326,23 @@ fn start(user: &User, password: &str, path: &Path) -> Result<Child> {
     Ok(child)
 }
 
+/// The user's groups, and those that may use the graphics devices. Whoever sits at the computer gets that right too.
+fn groups(user: &CStr, gid: u32) -> Vec<libc::gid_t> {
+    let mut n = 1024;
+    let mut all = vec![0; n as usize];
+    // SAFETY: the list has room for as many as stated.
+    if unsafe { libc::getgrouplist(user.as_ptr(), gid, all.as_mut_ptr(), &mut n) } < 0 {
+        n = 1;
+        all[0] = gid;
+    }
+    all.truncate(n as usize);
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter_map(|d| std::fs::metadata(d.path()).ok());
+    all.extend(devices.filter(|m| !m.is_dir() && m.mode() & 0o060 == 0o060 && m.gid() != 0).map(|m| m.gid()));
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
 /// The helper: opens a login session, runs the desktop in it as the user, and closes it afterwards. A process of its
 /// own, because the system books a session on whoever opens it.
 pub fn open_session(name: &str, path: &Path) -> Result<()> {
@@ -360,10 +378,11 @@ pub fn open_session(name: &str, path: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    let groups = groups(&cname, gid);
     // SAFETY: only system calls that are allowed between fork and exec, on data made before.
     unsafe {
         c.pre_exec(move || {
-            let ok = libc::initgroups(cname.as_ptr(), gid as _) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0;
+            let ok = libc::setgroups(groups.len(), groups.as_ptr()) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0;
             if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
         });
     }
