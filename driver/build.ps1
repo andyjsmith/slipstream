@@ -20,7 +20,7 @@ $cl = "/nologo /std:c++17 /EHsc /O2 /MT /W3 /LD /DUNICODE /D_UNICODE /D_WIN32_WI
     "/I`"$inc\wdf\umdf\2.25`" /I`"$inc\10.0.26100.0\um\iddcx\1.2`" /I`"$inc\10.0.26100.0\um`" /I`"$inc\10.0.26100.0\shared`" /I`"$inc\10.0.26100.0\km`""
 $link = "/link /OUT:slipdisplay.dll `"$lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib`" `"$lib\10.0.26100.0\um\x64\iddcx\1.2\iddcxstub.lib`" " +
     "ntdll.lib avrt.lib d3d11.lib dxgi.lib dxguid.lib OneCoreUAP.lib"
-Set-Content "$Work\cl.bat" "@call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul`r`n@cd /d `"$Work`"`r`ncl $cl `"$Work\display.cpp`" $link"
+Set-Content "$Work\cl.bat" "@rem A long PATH breaks the next line on build servers.`r`n@set PATH=%SystemRoot%\System32;%SystemRoot%`r`n@call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul`r`n@cd /d `"$Work`"`r`ncl $cl `"$Work\display.cpp`" $link"
 Copy-Item $PSScriptRoot\display.cpp, $PSScriptRoot\slipdisplay.inf $Work
 cmd /c "$Work\cl.bat"
 if ($LASTEXITCODE) { throw 'the driver did not compile' }
