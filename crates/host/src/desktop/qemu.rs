@@ -1,0 +1,781 @@
+//! A virtual machine's screen, keyboard, mouse and sound, straight from QEMU. Nothing runs inside the machine, and it
+//! needs no network. This works from the moment it is switched on, through its firmware, its boot menu and any crash.
+//!
+//! QEMU must be started with a display and a control socket for this, for example with these options:
+//!   -display dbus,p2p=yes,audiodev=slipaudio -chardev socket,id=slip,path=/run/vm.slip,server=on,wait=off -mon chardev=slip,mode=control
+//! Sound needs these as well, and a sound card with audiodev=slipaudio. Without it, leave out the audiodev above.
+//!   -audiodev dbus,id=slipaudio,out.frequency=48000
+
+use super::{one_screen, Desktop, ScreenMode};
+use crate::{
+    codec::{CaptureSink, Captured, Rect},
+    native::monotonic_us,
+    Sinks,
+};
+use anyhow::{ensure, Context, Result};
+use futures_util::StreamExt;
+use slip_proto::{ClientMsg, CursorImage, MouseButton};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::{BufRead, BufReader, Write},
+    os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream},
+    path::Path,
+    sync::{atomic::{AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+use zbus::{connection::Builder, message::Type, proxy::CacheProperties, wire::{self, Variant}, Connection, Message, MessageStream, Proxy};
+
+const ROOT: &str = "/org/qemu/Display1";
+/// Without a message bus in between, names lead nowhere, but the library wants one.
+const NAME: &str = "org.qemu";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+/// Pixels as 32-bit numbers without and with transparency, and 16-bit ones, as QEMU names them.
+const XRGB: u32 = 0x2002_0888;
+const ARGB: u32 = 0x2002_8888;
+const RGB565: u32 = 0x1002_0565;
+
+/// Waits until the machine runs, and opens its screen.
+pub async fn open(control: &Path) -> Result<Desktop> {
+    let mut waiting = false;
+    let bus = loop {
+        match connect(control).await {
+            Ok(bus) => break bus,
+            Err(e) if !waiting => {
+                eprintln!("waiting for the virtual machine: {e:#}");
+                waiting = true;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let vm = proxy(&bus, "VM", "VM").await?;
+    let name: String = vm.get_property("Name").await.unwrap_or_default();
+    let mut found = None;
+    for id in vm.get_property::<Vec<u32>>("ConsoleIDs").await.context("QEMU shows no screens")? {
+        let console = proxy(&bus, &format!("Console_{id}"), "Console").await?;
+        if console.get_property::<String>("Type").await? == "Graphic" {
+            found = Some((id, console));
+            break;
+        }
+    }
+    let (id, console) = found.context("the virtual machine has no graphics card")?;
+    let size: (u32, u32) = (console.get_property("Width").await?, console.get_property("Height").await?);
+
+    let canvas = Arc::new(Canvas::default());
+    let (on, end) = (canvas.clone(), canvas.clone());
+    let draw = move |m: &Message| {
+        let r = on.lock().message(m);
+        on.wake.notify_all();
+        r
+    };
+    let ended = move |e| {
+        end.lock().ended = Some(e);
+        end.wake.notify_all();
+    };
+    listen(&console, "RegisterListener", draw, ended).await?;
+    if let Err(e) = sound(&bus).await {
+        eprintln!("no sound from the virtual machine: {e:#}");
+    }
+
+    let keyboard = proxy(&bus, &format!("Console_{id}"), "Keyboard").await?;
+    let mouse = proxy(&bus, &format!("Console_{id}"), "Mouse").await?;
+    let fps = Arc::new(AtomicU32::new(60));
+    let (rate, for_input, rt) = (fps.clone(), canvas.clone(), tokio::runtime::Handle::current());
+    let (input_rt, clip_rt, clip_bus) = (rt.clone(), rt.clone(), bus.clone());
+    Ok(Desktop {
+        name: if name.is_empty() { "Virtual machine".into() } else { format!("Virtual machine {name}").into() },
+        screens: one_screen(size.0.max(1), size.1.max(1)),
+        max_screens: 1,
+        capture: Box::new(move |sinks| capture(&sinks, &canvas, &rate)),
+        input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input))),
+        clipboard: Box::new(move |incoming, changed| clip_rt.block_on(clipboard(&clip_bus, incoming, changed))),
+        set_mode: Box::new(move |screens, hz| {
+            fps.store(hz, Relaxed);
+            let Some(s) = screens.first() else { return Ok(()) };
+            rt.block_on(resize(&console, s))
+        }),
+        keep: Box::new(bus),
+    })
+}
+
+async fn proxy(bus: &Connection, object: &str, interface: &str) -> Result<Proxy<'static>> {
+    let p = zbus::proxy::Builder::new(bus)
+        .destination(NAME)
+        .path(format!("{ROOT}/{object}"))
+        .interface(format!("org.qemu.Display1.{interface}"))
+        .cache_properties(CacheProperties::No);
+    Ok(p.build().await?)
+}
+
+/// Tells the machine how large its monitor is. Whether it follows is up to its system.
+async fn resize(console: &Proxy<'static>, s: &ScreenMode) -> Result<()> {
+    let mm = |n: u32| (n * 254 / 960).min(u16::MAX.into()) as u16;
+    let info = (mm(s.width), mm(s.height), 0i32, 0i32, s.width, s.height);
+    console.call::<_, _, ()>("SetUIInfo", &info).await.context("this graphics card has a fixed list of sizes")
+}
+
+/// Asks QEMU through its control socket to take one end of a new connection to its display.
+async fn connect(control: &Path) -> Result<Connection> {
+    let path = control.to_owned();
+    let ours = tokio::task::spawn_blocking(move || -> Result<UnixStream> {
+        let mut qmp = Qmp::open(&path)?;
+        let (ours, theirs) = UnixStream::pair()?;
+        qmp.command(r#"{"execute":"getfd","arguments":{"fdname":"slipstream"}}"#, Some(&theirs))?;
+        let r = qmp.command(r#"{"execute":"add_client","arguments":{"protocol":"@dbus-display","fdname":"slipstream"}}"#, None);
+        r.context("QEMU needs the option -display dbus,p2p=yes")?;
+        Ok(ours)
+    });
+    let ours = tokio::time::timeout(Duration::from_secs(10), ours).await.context("the control socket does not answer; is something else using it?")???;
+    let bus = Builder::unix_stream(ours).p2p().build();
+    Ok(tokio::time::timeout(Duration::from_secs(10), bus).await.context("QEMU's display does not answer")??)
+}
+
+/// QEMU's control protocol: one line of JSON for each command, answer and event.
+struct Qmp(BufReader<UnixStream>);
+
+impl Qmp {
+    fn open(path: &Path) -> Result<Self> {
+        let s = UnixStream::connect(path).with_context(|| format!("{}", path.display()))?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut q = Self(BufReader::new(s));
+        let mut hello = String::new();
+        q.0.read_line(&mut hello)?;
+        ensure!(hello.starts_with(r#"{"QMP""#), "this is not a QEMU control socket");
+        q.command(r#"{"execute":"qmp_capabilities"}"#, None)?;
+        Ok(q)
+    }
+
+    fn command(&mut self, line: &str, pass: Option<&UnixStream>) -> Result<()> {
+        let s = self.0.get_mut();
+        match pass {
+            Some(fd) => send_with(s, line.as_bytes(), fd.as_raw_fd())?,
+            None => s.write_all(line.as_bytes())?,
+        }
+        s.write_all(b"\n")?;
+        loop {
+            let mut answer = String::new();
+            ensure!(self.0.read_line(&mut answer)? > 0, "QEMU closed the control socket");
+            if answer.starts_with(r#"{"return""#) {
+                return Ok(());
+            }
+            ensure!(!answer.starts_with(r#"{"error""#), "QEMU refused: {}", answer.trim());
+        }
+    }
+}
+
+/// Sends data together with an open file.
+fn send_with(to: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
+    let mut iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+    // Room for one file, aligned as the kernel wants it.
+    let mut room = [0u64; 4];
+    // SAFETY: the message points to the buffers above, which are as long as stated and outlive the call.
+    let sent = unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&mut iov, 1);
+        (m.msg_control, m.msg_controllen) = (room.as_mut_ptr().cast(), libc::CMSG_SPACE(4) as _);
+        let c = libc::CMSG_FIRSTHDR(&m);
+        ((*c).cmsg_level, (*c).cmsg_type, (*c).cmsg_len) = (libc::SOL_SOCKET, libc::SCM_RIGHTS, libc::CMSG_LEN(4) as _);
+        libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
+        libc::sendmsg(to.as_raw_fd(), &m, libc::MSG_NOSIGNAL)
+    };
+    ensure!(sent == data.len() as isize, "cannot talk to QEMU: {}", std::io::Error::last_os_error());
+    Ok(())
+}
+
+/// Gives QEMU a connection of its own and handles what it sends there. The whole machine stands still until QEMU has got
+/// the greeting and its first answers on it, so that starts before the call. `ended` learns why nothing more comes.
+async fn listen(
+    object: &Proxy<'static>, method: &'static str, mut on: impl FnMut(&Message) -> Result<()> + Send + 'static,
+    ended: impl FnOnce(anyhow::Error) + Send + 'static,
+) -> Result<()> {
+    let (ours, theirs) = UnixStream::pair()?;
+    let greeting = Builder::unix_stream(ours).p2p();
+    let listening = tokio::spawn(async move {
+        let serve = async {
+            let mut messages = greeting.build_message_stream().await?;
+            let bus = Connection::from(&messages);
+            while let Some(m) = messages.next().await {
+                let m = m?;
+                if m.message_type() != Type::MethodCall {
+                    continue;
+                }
+                let h = m.header();
+                let (interface, member) = (h.interface().map(|i| i.as_str()), h.member().map(|m| m.as_str()));
+                if interface == Some(PROPERTIES) {
+                    // The only question there is: what else this side understands.
+                    let more = vec!["org.qemu.Display1.Listener.Unix.Map"];
+                    match member {
+                        Some("GetAll") => bus.reply(&h, &(HashMap::from([("Interfaces", Variant::from(more))]),)).await?,
+                        _ => bus.reply(&h, &(Variant::from(more),)).await?,
+                    };
+                } else if let Err(e) = on(&m) {
+                    bus.reply_error(&h, "org.freedesktop.DBus.Error.Failed", &(format!("{e:#}"),)).await?;
+                } else {
+                    bus.reply(&h, &()).await?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        // QEMU hangs up without a word when it ends.
+        match serve.await.map_err(|e| (e.downcast_ref::<zbus::Error>().is_some(), e)) {
+            Err((false, e)) => ended(e),
+            _ => ended(anyhow::anyhow!("the virtual machine was switched off")),
+        }
+    });
+    let theirs = (wire::OwnedFd::from(OwnedFd::from(theirs)),);
+    let called = tokio::time::timeout(Duration::from_secs(10), object.call::<_, _, ()>(method, &theirs)).await;
+    if let Err(e) = called.context("QEMU does not answer").and_then(|r| r.with_context(|| format!("QEMU refused {method}"))) {
+        listening.abort();
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The picture as far as it is known, and what changed since it was last passed on.
+#[derive(Default)]
+struct Picture {
+    width: usize,
+    height: usize,
+    bgra: Vec<u8>,
+    /// Pictures QEMU shares instead of sending them.
+    shared: Option<Shared>,
+    changed: Vec<Rect>,
+    /// When the first of the changes arrived.
+    since_us: u64,
+    cursor: Option<CursorImage>,
+    hidden: bool,
+    cursor_changed: bool,
+    told: bool,
+    ended: Option<anyhow::Error>,
+}
+
+#[derive(Default)]
+struct Canvas {
+    picture: Mutex<Picture>,
+    wake: Condvar,
+}
+
+/// Memory of QEMU's that holds a whole picture.
+struct Shared {
+    at: *mut libc::c_void,
+    len: usize,
+    offset: usize,
+    stride: usize,
+    format: u32,
+}
+// SAFETY: the memory belongs to the process, not to a thread.
+unsafe impl Send for Shared {}
+
+impl Shared {
+    fn new(fd: OwnedFd, offset: u32, stride: u32, height: u32, format: u32) -> Result<Self> {
+        let (offset, stride) = (offset as usize, stride as usize);
+        let len = stride.checked_mul(height as usize).and_then(|n| n.checked_add(offset)).context("bad size")?;
+        ensure!(len > 0 && std::fs::File::from(fd.try_clone()?).metadata()?.len() >= len as u64, "QEMU shared too little memory");
+        // SAFETY: a new mapping of a file that is long enough.
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
+        ensure!(at != libc::MAP_FAILED, "cannot map QEMU's picture: {}", std::io::Error::last_os_error());
+        Ok(Self { at, len, offset, stride, format })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: mapped for as long as this exists. QEMU may write meanwhile, which at worst mixes two pictures.
+        unsafe { std::slice::from_raw_parts(self.at.cast::<u8>().add(self.offset), self.len - self.offset) }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`.
+        unsafe { libc::munmap(self.at, self.len) };
+    }
+}
+
+/// Copies `rows` rows of `width` pixels, turning them into 32-bit ones.
+fn copy(from: &[u8], from_stride: usize, format: u32, to: &mut [u8], to_stride: usize, width: usize, rows: usize) -> Result<()> {
+    if width == 0 || rows == 0 {
+        return Ok(());
+    }
+    let bytes = if format == RGB565 { 2 } else { 4 };
+    ensure!(matches!(format, XRGB | ARGB | RGB565), "pixels of kind {format:#x} are not supported");
+    ensure!(from_stride >= width * bytes && from.len() >= from_stride * (rows - 1) + width * bytes, "QEMU sent too few pixels");
+    for (f, t) in from.chunks(from_stride).zip(to.chunks_mut(to_stride)).take(rows) {
+        if format == RGB565 {
+            for (f, t) in f[..width * 2].chunks_exact(2).zip(t.chunks_exact_mut(4)) {
+                let v = u32::from(u16::from_le_bytes([f[0], f[1]]));
+                let (r, g, b) = (v >> 11, v >> 5 & 63, v & 31);
+                t.copy_from_slice(&[(b << 3 | b >> 2) as u8, (g << 2 | g >> 4) as u8, (r << 3 | r >> 2) as u8, 255]);
+            }
+        } else {
+            t[..width * 4].copy_from_slice(&f[..width * 4]);
+        }
+    }
+    Ok(())
+}
+
+impl Picture {
+    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        ensure!((1..=16384).contains(&width) && (1..=16384).contains(&height), "bad size");
+        let (w, h) = (width as usize, height as usize);
+        if (self.width, self.height) != (w, h) {
+            (self.width, self.height, self.bgra) = (w, h, vec![0; w * h * 4]);
+        }
+        self.changed.clear();
+        Ok(())
+    }
+
+    fn changed(&mut self, r: Rect) {
+        if self.changed.is_empty() {
+            self.since_us = monotonic_us();
+        }
+        // So many small ones are handled faster as one.
+        if self.changed.len() >= 64 {
+            let (x0, y0) = (self.changed.iter().map(|c| c.x).min().unwrap_or(0), self.changed.iter().map(|c| c.y).min().unwrap_or(0));
+            let x1 = self.changed.iter().map(|c| c.x + c.w).max().unwrap_or(0);
+            let y1 = self.changed.iter().map(|c| c.y + c.h).max().unwrap_or(0);
+            self.changed = vec![Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }];
+        }
+        self.changed.push(r);
+    }
+
+    /// The part of an area that is on the screen.
+    fn clip(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Rect> {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = (x.saturating_add(w).min(self.width as i32), y.saturating_add(h).min(self.height as i32));
+        (x0 < x1 && y0 < y1).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    }
+
+    /// Copies an area from the shared picture.
+    fn fetch(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<()> {
+        let Some(r) = self.clip(x, y, w, h) else { return Ok(()) };
+        let s = self.shared.as_ref().context("there is no shared picture")?;
+        let bytes = if s.format == RGB565 { 2 } else { 4 };
+        let from = s.bytes().get(r.y as usize * s.stride + r.x as usize * bytes..).context("outside the picture")?;
+        let stride = self.width * 4;
+        let to = &mut self.bgra[r.y as usize * stride + r.x as usize * 4..];
+        copy(from, s.stride, s.format, to, stride, r.w as usize, r.h as usize)?;
+        self.changed(r);
+        Ok(())
+    }
+
+    fn message(&mut self, m: &Message) -> Result<()> {
+        let (h, body) = (m.header(), m.body());
+        match h.member().map_or("", |m| m.as_str()) {
+            "Scanout" => {
+                let (w, h, stride, format, data): (u32, u32, u32, u32, &[u8]) = body.deserialize()?;
+                self.shared = None;
+                self.resize(w, h)?;
+                let to = self.width * 4;
+                copy(data, stride as usize, format, &mut self.bgra, to, self.width, self.height)?;
+                self.changed(Rect { x: 0, y: 0, w: w as i32, h: h as i32 });
+            }
+            "Update" => {
+                let (x, y, w, h, stride, format, data): (i32, i32, i32, i32, u32, u32, &[u8]) = body.deserialize()?;
+                let Some(r) = self.clip(x, y, w, h) else { return Ok(()) };
+                ensure!((r.x, r.y) == (x, y), "bad place");
+                let to = self.width * 4;
+                let at = r.y as usize * to + r.x as usize * 4;
+                copy(data, stride as usize, format, &mut self.bgra[at..], to, r.w as usize, r.h as usize)?;
+                self.changed(r);
+            }
+            "ScanoutMap" => {
+                let (fd, offset, w, h, stride, format): (wire::OwnedFd, u32, u32, u32, u32, u32) = body.deserialize()?;
+                self.shared = Some(Shared::new(fd.into(), offset, stride, h, format)?);
+                self.resize(w, h)?;
+                self.fetch(0, 0, w as i32, h as i32)?;
+            }
+            "UpdateMap" => {
+                let (x, y, w, h): (i32, i32, i32, i32) = body.deserialize()?;
+                self.fetch(x, y, w, h)?;
+            }
+            "MouseSet" => {
+                let (_, _, on): (i32, i32, i32) = body.deserialize()?;
+                self.cursor_changed |= self.hidden != (on == 0);
+                self.hidden = on == 0;
+            }
+            "CursorDefine" => {
+                let (w, h, hot_x, hot_y, data): (i32, i32, i32, i32, &[u8]) = body.deserialize()?;
+                ensure!((1..=512).contains(&w) && (1..=512).contains(&h) && data.len() == (w * h * 4) as usize, "bad pointer");
+                let hot = |v: i32, len: i32| v.clamp(0, len - 1) as u32;
+                let bgra = data.to_vec();
+                self.cursor = Some(CursorImage { width: w as u32, height: h as u32, hot_x: hot(hot_x, w), hot_y: hot(hot_y, h), bgra });
+                self.cursor_changed = true;
+            }
+            "ScanoutDMABUF" | "ScanoutDMABUF2" => {
+                if !std::mem::replace(&mut self.told, true) {
+                    eprintln!("this virtual machine draws with OpenGL, whose pictures cannot be shared yet: choose the virtio graphics card without GL");
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Canvas {
+    fn lock(&self) -> MutexGuard<'_, Picture> {
+        self.picture.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Passes changes on, at most as often as the viewer wants. Changes that arrive meanwhile go together.
+fn capture(sinks: &Sinks, canvas: &Canvas, fps: &AtomicU32) -> Result<()> {
+    let mut sink = sinks.on(0);
+    let mut next = Instant::now();
+    let mut p = canvas.lock();
+    loop {
+        if let Some(e) = p.ended.take() {
+            return Err(e);
+        }
+        if std::mem::take(&mut p.cursor_changed) {
+            sink.cursor(p.cursor.clone().filter(|c| !p.hidden && c.bgra.chunks_exact(4).any(|c| c[3] != 0)));
+        }
+        if p.changed.is_empty() {
+            p = canvas.wake.wait(p).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        let now = Instant::now();
+        if now < next {
+            p = canvas.wake.wait_timeout(p, next - now).unwrap_or_else(|e| e.into_inner()).0;
+            continue;
+        }
+        let interval = Duration::from_secs(1) / fps.load(Relaxed).max(1);
+        next = if next + interval < now { now } else { next } + interval;
+        let rects = std::mem::take(&mut p.changed);
+        sink.frame(Captured {
+            bgra: &p.bgra,
+            stride: p.width * 4,
+            width: p.width,
+            height: p.height,
+            first_row: 0,
+            rects: &rects,
+            pts_us: p.since_us,
+        });
+    }
+}
+
+/// QEMU numbers keys as the first PCs did, with 128 added to those that came later. Linux numbers the old ones alike.
+fn key_number(code: u16) -> Option<u32> {
+    Some(match code {
+        1..=83 | 86..=88 => code.into(),
+        85 => 0x76,
+        89 => 0x73,
+        90 => 0x78,
+        91 => 0x77,
+        92 => 0x79,
+        93 => 0x70,
+        94 => 0x7b,
+        95 => 0x5c,
+        96 => 0x9c,
+        97 => 0x9d,
+        98 => 0xb5,
+        99 => 0x54,
+        100 => 0xb8,
+        102 => 0xc7,
+        103 => 0xc8,
+        104 => 0xc9,
+        105 => 0xcb,
+        106 => 0xcd,
+        107 => 0xcf,
+        108 => 0xd0,
+        109 => 0xd1,
+        110 => 0xd2,
+        111 => 0xd3,
+        113 => 0xa0,
+        114 => 0xae,
+        115 => 0xb0,
+        117 => 0x59,
+        119 => 0xc6,
+        121 => 0x7e,
+        122 => 0xf2,
+        123 => 0xf1,
+        124 => 0x7d,
+        125 => 0xdb,
+        126 => 0xdc,
+        127 => 0xdd,
+        163 => 0x99,
+        164 => 0xa2,
+        165 => 0x90,
+        166 => 0xa4,
+        _ => return None,
+    })
+}
+
+async fn input(mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas) -> Result<()> {
+    let (mut keys, mut buttons) = (BTreeSet::new(), BTreeSet::new());
+    let mut wheel = (0, 0);
+    let mut last: Option<(i32, i32)> = None;
+    let (mut absolute, mut asked) = (true, None::<Instant>);
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            ClientMsg::MouseMove { x, y, .. } => {
+                // The machine's system decides which kind of mouse it listens to, and may change its mind.
+                if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                    (absolute, asked) = (mouse.get_property("IsAbsolute").await.unwrap_or(absolute), Some(Instant::now()));
+                }
+                let (w, h) = { let p = canvas.lock(); (p.width, p.height) };
+                let at = |v: u16, len: usize| (u64::from(v) * len.saturating_sub(1) as u64 / 65535) as i32;
+                let (x, y) = (at(x, w), at(y, h));
+                if absolute {
+                    mouse.call_noreply("SetAbsPosition", &(x as u32, y as u32)).await?;
+                } else if let Some((lx, ly)) = last.filter(|l| *l != (x, y)) {
+                    mouse.call_noreply("RelMotion", &(x - lx, y - ly)).await?;
+                }
+                last = Some((x, y));
+            }
+            ClientMsg::MouseButton { button, pressed } => {
+                let n: u32 = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    MouseButton::Back => 5,
+                    MouseButton::Forward => 6,
+                };
+                if if pressed { buttons.insert(n) } else { buttons.remove(&n) } {
+                    mouse.call_noreply(if pressed { "Press" } else { "Release" }, &(n,)).await?;
+                }
+            }
+            ClientMsg::Wheel { dy, .. } => {
+                // QEMU knows no sideways wheel here.
+                wheel.1 += dy;
+                while i32::abs(wheel.1) >= 120 {
+                    let n: u32 = if wheel.1 < 0 { 3 } else { 4 };
+                    wheel.1 -= wheel.1.signum() * 120;
+                    mouse.call_noreply("Press", &(n,)).await?;
+                    mouse.call_noreply("Release", &(n,)).await?;
+                }
+            }
+            ClientMsg::Key { code, pressed } => {
+                if let Some(n) = key_number(code) {
+                    if if pressed { keys.insert(n) } else { keys.remove(&n) } {
+                        keyboard.call_noreply(if pressed { "Press" } else { "Release" }, &(n,)).await?;
+                    }
+                }
+            }
+            ClientMsg::ReleaseAll => {
+                for n in std::mem::take(&mut keys) {
+                    keyboard.call_noreply("Release", &(n,)).await?;
+                }
+                for n in std::mem::take(&mut buttons) {
+                    mouse.call_noreply("Release", &(n,)).await?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+const TEXT: &str = "text/plain;charset=utf-8";
+/// QEMU's number for what Ctrl+C fills, rather than what is merely selected.
+const COPIED: u32 = 0;
+
+/// Text the machine may ask for.
+#[derive(Default)]
+struct Offer {
+    text: Option<String>,
+    /// Both sides count what is copied. The agent ignores whoever is behind, so this is the number of the next one.
+    next: u32,
+}
+
+enum News {
+    /// Something was copied in the machine.
+    Copied,
+    /// Its agent has just started, for example at a login, and knows nothing.
+    Agent,
+}
+
+/// Shares text with the machine, which needs an agent for it: spice-vdagent, or the virtio-win tools on Windows.
+async fn clipboard(bus: &Connection, mut incoming: slip_clipboard::Incoming, changed: slip_clipboard::Changed) -> Result<()> {
+    let qemu = proxy(bus, "Clipboard", "Clipboard").await?;
+    let offer = Arc::new(Mutex::new(Offer::default()));
+    let (news_tx, mut news) = tokio::sync::mpsc::unbounded_channel();
+    let (mut calls, answers, state) = (MessageStream::from(bus), bus.clone(), offer.clone());
+    // The machine stands still until QEMU has its answers, so they never wait for anything.
+    let answering = tokio::spawn(async move {
+        while let Some(Ok(m)) = calls.next().await {
+            if m.message_type() == Type::MethodCall {
+                answer(&answers, &m, &state, &news_tx).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let grab = || async {
+        let serial = {
+            let mut o = offer.lock().unwrap_or_else(|e| e.into_inner());
+            o.next = o.next.wrapping_add(1);
+            o.next.wrapping_sub(1)
+        };
+        qemu.call::<_, _, ()>("Grab", &(COPIED, serial, vec![TEXT])).await
+    };
+    qemu.call::<_, _, ()>("Register", &()).await?;
+    let mut again = None;
+    loop {
+        let wait = async {
+            match again {
+                Some(t) => tokio::time::sleep_until(t).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            text = incoming.recv() => {
+                let Some(text) = text else { break };
+                offer.lock().unwrap_or_else(|e| e.into_inner()).text = Some(text);
+                grab().await?;
+            }
+            _ = wait => {
+                again = None;
+                if offer.lock().unwrap_or_else(|e| e.into_inner()).text.is_some() {
+                    grab().await?;
+                }
+            }
+            some = news.recv() => match some {
+                // It connects a few times in a row.
+                Some(News::Agent) => again = Some(tokio::time::Instant::now() + Duration::from_millis(500)),
+                Some(News::Copied) => {
+                    // Fails if it was replaced in the meantime, which is announced as well.
+                    if let Ok((_, data)) = qemu.call::<_, _, (String, Vec<u8>)>("Request", &(COPIED, vec![TEXT])).await {
+                        if let Some(t) = slip_clipboard::read_text(&data[..]) {
+                            changed(t);
+                        }
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    let _ = qemu.call::<_, _, ()>("Unregister", &()).await;
+    answering.abort();
+    Ok(())
+}
+
+/// Answers QEMU's questions about the viewer's clipboard.
+async fn answer(bus: &Connection, m: &Message, offer: &Mutex<Offer>, news: &tokio::sync::mpsc::UnboundedSender<News>) -> Result<()> {
+    let (h, body) = (m.header(), m.body());
+    let state = || offer.lock().unwrap_or_else(|e| e.into_inner());
+    match (h.interface().map_or("", |i| i.as_str()), h.member().map_or("", |m| m.as_str())) {
+        (PROPERTIES, "GetAll") => bus.reply(&h, &(HashMap::<&str, Variant>::new(),)).await?,
+        (_, "Request") => {
+            let text = state().text.clone().unwrap_or_default();
+            bus.reply(&h, &(TEXT, text.as_bytes())).await?;
+        }
+        (_, "Register") => {
+            state().next = 0;
+            let _ = news.send(News::Agent);
+            bus.reply(&h, &()).await?;
+        }
+        (_, "Grab") => {
+            bus.reply(&h, &()).await?;
+            let (which, serial, kinds): (u32, u32, Vec<String>) = body.deserialize()?;
+            if which == COPIED {
+                let mut o = state();
+                (o.next, o.text) = (serial.wrapping_add(1), None);
+                if kinds.iter().any(|k| k == TEXT) {
+                    let _ = news.send(News::Copied);
+                }
+            }
+        }
+        _ => bus.reply(&h, &()).await?,
+    };
+    Ok(())
+}
+
+/// Sound on its way from the machine, in the form the viewer gets it.
+static SOUND: Mutex<Option<mpsc::Sender<Vec<i16>>>> = Mutex::new(None);
+
+/// Passes on the sound of whichever machine is connected. Does not return.
+pub fn audio(mut on_samples: impl FnMut(&[i16])) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    while let Ok(samples) = rx.recv() {
+        on_samples(&samples);
+    }
+    Ok(())
+}
+
+/// One sound the machine plays. It may play several at once, but its card mixes them, so there is just one.
+#[derive(Clone, Copy)]
+struct Track {
+    rate: u32,
+    channels: usize,
+    /// Where the next sample is taken, in input frames.
+    at: f64,
+    last: [f32; 2],
+}
+
+impl Track {
+    /// Turns 16-bit samples of any rate into stereo at the viewer's rate.
+    fn convert(&mut self, data: &[u8]) -> Vec<i16> {
+        let step = f64::from(self.rate) / f64::from(slip_proto::audio::RATE);
+        let mut out = Vec::with_capacity(data.len());
+        for f in data.chunks_exact(2 * self.channels) {
+            let s = |c: usize| f32::from(i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]));
+            let now = [s(0), s(1.min(self.channels - 1))];
+            while self.at < 1.0 {
+                let mix = |c: usize| self.last[c] + (now[c] - self.last[c]) * self.at as f32;
+                out.extend([mix(0) as i16, mix(1) as i16]);
+                self.at += step;
+            }
+            (self.at, self.last) = (self.at - 1.0, now);
+        }
+        out
+    }
+}
+
+async fn sound(bus: &Connection) -> Result<()> {
+    let audio = proxy(bus, "Audio", "Audio").await?;
+    let mut tracks = HashMap::<u64, Track>::new();
+    let on = move |m: &Message| -> Result<()> {
+        let (h, body) = (m.header(), m.body());
+        match h.member().map_or("", |m| m.as_str()) {
+            "Init" => {
+                type Format = (u64, u8, bool, bool, u32, u8, u32, u32, bool);
+                let (id, bits, signed, float, rate, channels, _, _, big): Format = body.deserialize()?;
+                ensure!((bits, signed, float, big) == (16, true, false, false) && channels > 0 && rate > 0, "only 16-bit sound is supported");
+                tracks.insert(id, Track { rate, channels: channels.into(), at: 0.0, last: [0.0; 2] });
+            }
+            "Fini" => drop(tracks.remove(&body.deserialize::<(u64,)>()?.0)),
+            "Write" => {
+                let (id, data): (u64, &[u8]) = body.deserialize()?;
+                if let (Some(t), Some(to)) = (tracks.get_mut(&id), SOUND.lock().unwrap_or_else(|e| e.into_inner()).as_ref()) {
+                    let _ = to.send(t.convert(data));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    listen(&audio, "RegisterOutListener", on, |_| ()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_later_keyboards_are_marked() {
+        // Escape, A, the right Ctrl, and Delete between the letters and the numbers.
+        assert_eq!([1, 30, 97, 111].map(key_number), [Some(1), Some(30), Some(0x9d), Some(0xd3)]);
+        assert_eq!(key_number(500), None);
+    }
+
+    #[test]
+    fn sound_gets_the_right_length() {
+        let mut t = Track { rate: 44_100, channels: 1, at: 0.0, last: [0.0; 2] };
+        let second = [0x10u8, 0x20].repeat(44_100);
+        let n: usize = second.chunks(882).map(|c| t.convert(c).len()).sum();
+        assert!((95_990..=96_010).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn sixteen_bit_colours_reach_the_ends() {
+        let mut out = [0; 12];
+        copy(&[0xff, 0xff, 0, 0, 0x1f, 0], 6, RGB565, &mut out, 12, 3, 1).unwrap();
+        assert_eq!(out, [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_short_picture_is_refused() {
+        assert!(copy(&[0; 10], 8, XRGB, &mut [0; 16], 8, 2, 2).is_err());
+    }
+}

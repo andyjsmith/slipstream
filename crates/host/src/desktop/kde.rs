@@ -84,7 +84,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let max_screens = if cast.is_some() { slip_proto::MAX_SCREENS } else { 1 };
     let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], mapping: mapping.clone(), sinks: sinks.clone(), steady };
     Ok(Desktop {
-        name: "KDE Plasma (Wayland)",
+        name: "KDE Plasma (Wayland)".into(),
         screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
         max_screens,
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),

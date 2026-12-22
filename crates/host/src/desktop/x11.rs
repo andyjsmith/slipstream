@@ -50,7 +50,7 @@ pub fn open(nested: bool) -> Result<Desktop> {
     let guarded = Arc::downgrade(&asked);
     std::thread::spawn(move || guard(&guarded, nested));
     Ok(Desktop {
-        name: if nested { "Wayland desktop in X11" } else { "X11" },
+        name: if nested { "Wayland desktop in X11" } else { "X11" }.into(),
         screens,
         max_screens: if nested { 1 } else { slip_proto::MAX_SCREENS },
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),

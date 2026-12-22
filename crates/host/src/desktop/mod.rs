@@ -10,6 +10,8 @@ mod gnome;
 mod kde;
 #[cfg(target_os = "linux")]
 mod kde_cast;
+#[cfg(target_os = "linux")]
+pub mod qemu;
 #[cfg(windows)]
 pub mod virtual_display;
 #[cfg(windows)]
@@ -29,7 +31,7 @@ type Job<T> = Box<dyn FnOnce(T) -> Result<()> + Send>;
 
 /// An open desktop. The jobs block and get a thread each.
 pub struct Desktop {
-    pub name: &'static str,
+    pub name: std::borrow::Cow<'static, str>,
     pub screens: Vec<ScreenMode>,
     /// How many screens it can have.
     pub max_screens: usize,

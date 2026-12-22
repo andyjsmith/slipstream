@@ -55,7 +55,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps };
     let clip_rt = rt.clone();
     Ok(Desktop {
-        name: "GNOME (Wayland)",
+        name: "GNOME (Wayland)".into(),
         screens: one_screen(size.0, size.1),
         max_screens: slip_proto::MAX_SCREENS,
         capture: Box::new(move |s| native::capture(source, &c, &mut sinks.get_or_init(|| s).on(0))),

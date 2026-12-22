@@ -20,7 +20,7 @@ futures-util = "0.3"
 libc = "0.2"
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
-zbus = { version = "6", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "p2p"] }
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "xtest", "randr"] }
 
 [target."cfg(windows)".dependencies]

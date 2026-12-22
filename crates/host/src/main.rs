@@ -81,6 +81,10 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, requires = "inner")]
     open_session: Option<String>,
+    /// Share a virtual machine instead of this computer's desktop: the control socket of a QEMU with a D-Bus display
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "SOCKET", conflicts_with = "service")]
+    qemu: Option<PathBuf>,
     /// Do not share the clipboard
     #[arg(long)]
     no_clipboard: bool,

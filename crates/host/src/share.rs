@@ -172,7 +172,7 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     };
     {
         let mut i = host.info.lock().unwrap_or_else(|e| e.into_inner());
-        (i.max_screens, i.desktop) = (desktop.max_screens as u32, desktop.name.into());
+        (i.max_screens, i.desktop) = (desktop.max_screens as u32, desktop.name.clone().into());
     }
     let (capture, sinks) = (desktop.capture, sinks.clone());
     spawn("capture", Box::new(move || {
@@ -235,13 +235,21 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     Ok(done)
 }
 
+async fn open(args: &Args) -> Result<Desktop> {
+    #[cfg(target_os = "linux")]
+    if let Some(control) = &args.qemu {
+        return desktop::qemu::open(control).await;
+    }
+    desktop::open(args.fps).await
+}
+
 /// Opens the desktop again after its sharing ended, for example with GNOME's stop button.
-async fn reopen(fps: u32) -> Result<Desktop> {
+async fn reopen(args: &Args) -> Result<Desktop> {
     let mut tries = 0;
     loop {
         // A desktop that is shutting down needs a moment to do so.
         tokio::time::sleep(Duration::from_millis(700)).await;
-        match desktop::open(fps).await {
+        match open(args).await {
             Ok(d) => return Ok(d),
             Err(e) if tries == 5 => return Err(e.context("the desktop is gone")),
             Err(_) => tries += 1,
@@ -266,8 +274,8 @@ pub fn host_name() -> String {
 }
 
 pub async fn run(args: Args, door: Door) -> Result<()> {
-    let mut desktop = desktop::open(args.fps).await?;
-    let name = desktop.name;
+    let mut desktop = open(&args).await?;
+    let name = desktop.name.clone();
     let screens: Vec<_> = (0..MAX_SCREENS).map(|_| Arc::new(Screen::new(args.max_in_flight, args.fps))).collect();
     let (cursor_tx, cursor) = watch::channel(None);
     let sinks = Sinks { screens: screens.clone(), cursor: Arc::new(cursor_tx), pointer: Default::default() };
@@ -358,7 +366,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     v.conn.close(slip_net::close::STOPPED.into(), b"sharing was stopped on the desktop");
                 }
                 drop(std::mem::replace(&mut keep, Box::new(())));
-                let mut desktop = reopen(host.args.fps).await?;
+                let mut desktop = reopen(&host.args).await?;
                 keep = std::mem::replace(&mut desktop.keep, Box::new(()));
                 done = attach(&host, desktop, &sinks, true)?;
                 eprintln!("ready again");
@@ -475,7 +483,7 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
 fn audio_loop(host: &Host) -> Result<()> {
     let mut buf: Vec<i16> = Vec::with_capacity(audio::SAMPLES_PER_PACKET * 8);
     let (mut seq, mut quiet) = (0u32, 0u32);
-    native::audio(|samples| {
+    let on_samples = |samples: &[i16]| {
         buf.extend_from_slice(samples);
         while buf.len() >= audio::SAMPLES_PER_PACKET {
             let packet: Vec<i16> = buf.drain(..audio::SAMPLES_PER_PACKET).collect();
@@ -489,7 +497,12 @@ fn audio_loop(host: &Host) -> Result<()> {
                 let _ = v.conn.send_datagram(audio::encode(seq, &packet).into());
             }
         }
-    })
+    };
+    #[cfg(target_os = "linux")]
+    if host.args.qemu.is_some() {
+        return desktop::qemu::audio(on_samples);
+    }
+    native::audio(on_samples)
 }
 
 /// Checks who is there.
