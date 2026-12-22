@@ -102,3 +102,18 @@ Proxmox VMs with 4 CPUs, 4 GiB, no 3D and no AVX2 visible; Ubuntu 26.04; 1920x10
   container, limited by KWin drawing on the CPU.
 - KDE is not slower in WSL than elsewhere: the Firefox animation runs at 38-40 FPS on a VM with 4 CPUs too (KWin 6.6.7,
   2.5 CPUs busy in KWin). Blur is off there already. GNOME reaches 56 FPS with the same page.
+
+## Windows host (2026-12-21)
+
+Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a window moving at 1080p to 1306p:
+
+| Way of reading the screen | FPS | Time per read |
+| --- | --- | --- |
+| Desktop Duplication, MapDesktopSurface | 16 | 32 ms |
+| Desktop Duplication, copy to a staging texture | 14 | 39 ms |
+| Desktop Duplication as a signal, then BitBlt | 19 | 54 ms |
+| DwmFlush, then BitBlt | 14 | 55 ms |
+
+- Raising the GPU priority of the thread and process changes nothing. The CPU is 84% idle meanwhile, so the reads wait for
+  something. The display driver is the likely cause, not proven yet: compare with a virtual display driver.
+- With small changes on screen a read takes exactly one refresh (15.7 ms).

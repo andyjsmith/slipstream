@@ -2,8 +2,9 @@
 
 In order:
 
-1. **Windows 10/11 as a host**: sharing the main screen, input and sound come first. A desktop of its own at any size
-   needs a virtual display driver, which Windows only loads if it is signed.
+1. **Windows 10/11 as a host**: a prototype shares the main screen with input and sound. Next: a virtual display driver,
+   for any size and for more than the 15-37 FPS an old VM display driver gives; start at boot; admin prompts and lock
+   screen; hearing the sound on a machine that has an output; Windows 10.
 2. **GNOME's stop button** must only disconnect the viewer. Today the host ends with it and nobody can reconnect.
 3. **GNOME and KDE speed** without a GPU: find out where the time goes and what can be saved, and compare with X11.
 4. **Clipboard**: text both ways first, then images. Together with **reconnecting by itself** after a network drop.

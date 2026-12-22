@@ -30,7 +30,7 @@ Build with the packages listed in `docker/dev.Dockerfile`, then start a desktop:
     SLIP_HOST_BIN=$PWD/target/release/slip-host scripts/session.sh --desktop kde    # or gnome, xfce, mate
     target/release/slip-host --show-key     # give this key to the viewer
 
-`slip-viewer.exe HOST --key KEY` connects, on UDP port 47800. Anyone with the key controls the desktop, so keep it
+`slip-viewer.exe slip://HOST --key KEY` connects, on UDP port 47800. Anyone with the key controls the desktop, so keep it
 private. A binary built on Fedora 44 also runs on Ubuntu 26.04.
 
 - The host only sets upper limits: `--fps` (240) and `--bitrate-mbps` (500). Viewers choose within them.
@@ -39,6 +39,19 @@ private. A binary built on Fedora 44 also runs on Ubuntu 26.04.
   or for KDE on a graphics card without 3D, it runs apart from those services and snaps do not start.
 - KDE needs access to the graphics device. `session.sh` says which group to join if that is missing.
 - XFCE and MATE need Xvfb and xauth.
+
+## Share a Windows PC (prototype)
+
+    scripts/host-windows.sh          # builds dist/slip-host.exe from Linux or WSL, needs Docker
+
+Copy it to Windows 10 or 11 (tested on 11), then in a terminal there:
+
+    slip-host.exe --show-key         # the key for the viewer
+    slip-host.exe                    # shares the main screen; allow it in the firewall when asked
+
+- It shares the screen as it is, for whoever is logged in, and picks the closest size the screen offers.
+- Admin prompts, the lock screen and Ctrl+Alt+Del are out of reach unless it runs as the system account (untested).
+- The speed depends on the display driver. A VM with the QXL driver reaches only 15-37 FPS, with the CPU mostly idle.
 
 ## Layout
 
