@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: docker build -q -t slip-dev -f docker/dev.Dockerfile docker
       - run: scripts/dev.sh cargo test --locked --workspace
   linux:
@@ -19,26 +19,31 @@ jobs:
           - { kind: deb, image: "ubuntu:24.04" }
           - { kind: rpm, image: "fedora:44" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} packaging/linux.sh ${{ matrix.kind }}
       - uses: actions/upload-artifact@v4
         with: { name: "host-${{ matrix.kind }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
   viewer:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo test --release --locked -p slip-viewer
       - run: cargo build --release --locked -p slip-viewer
+      - run: driver/build.ps1 -Out dist/display
+      - uses: actions/upload-artifact@v4
+        with: { name: display, path: dist/display, if-no-files-found: error }
       - uses: actions/upload-artifact@v4
         with: { name: viewer-exe, path: target/release/slip-viewer.exe, if-no-files-found: error }
   windows:
     needs: viewer
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: scripts/host-windows.sh && scripts/get-virtual-display.sh
+      - uses: actions/checkout@v5
+      - run: scripts/host-windows.sh
       - uses: actions/download-artifact@v4
         with: { name: viewer-exe, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: display, path: dist/display }
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y nsis && packaging/windows.sh
       - uses: actions/upload-artifact@v4
         with:

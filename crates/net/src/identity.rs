@@ -41,7 +41,7 @@ pub(crate) fn fingerprint(cert: &[u8]) -> [u8; 32] {
 }
 
 /// Compares without revealing how many leading bytes matched.
-pub(crate) fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
+fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
     std::hint::black_box(a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y))) == 0
 }
 
@@ -79,6 +79,11 @@ impl Identity {
 
     pub fn pairing_key(&self) -> PairingKey {
         PairingKey { token: self.token, fingerprint: fingerprint(&self.cert) }
+    }
+
+    /// Whether this is the secret part of the pairing key.
+    pub fn is_token(&self, token: &[u8; 32]) -> bool {
+        same_secret(token, &self.token)
     }
 
     pub(crate) fn tls(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {

@@ -40,7 +40,6 @@ struct Inner {
     pts_us: u64,
     captured: u64,
     viewer: Option<Viewer>,
-    next_viewer: u64,
 }
 
 struct Viewer {
@@ -95,7 +94,6 @@ impl Screen {
                 pts_us: 0,
                 captured: 0,
                 viewer: None,
-                next_viewer: 1,
             }),
             wake: Condvar::new(),
             max_in_flight: max_in_flight.max(2),
@@ -152,17 +150,16 @@ impl Screen {
         }
     }
 
-    /// Makes a new viewer current, replacing any other, and returns its id.
-    pub fn attach(&self, settings: Settings) -> u64 {
-        let mut g = self.lock();
-        let id = g.next_viewer;
-        g.next_viewer += 1;
+    /// Starts over with this viewer, replacing any other.
+    pub fn attach(&self, id: u64, settings: Settings) {
         let now = Instant::now();
-        g.viewer =
+        self.lock().viewer =
             Some(Viewer { id, sent: 0, acked: 0, need_keyframe: true, settings, next_video: now, next_exact: now });
-        drop(g);
         self.wake.notify_all();
-        id
+    }
+
+    pub fn has(&self, id: u64) -> bool {
+        self.lock().viewer.as_ref().is_some_and(|v| v.id == id)
     }
 
     pub fn detach(&self, id: u64) {
@@ -341,7 +338,8 @@ fn copy_if_different(to: &mut [u8], w: usize, h: usize, f: &Captured<'_>, bx: us
             d | (u32::from_le_bytes([a[0], a[1], a[2], 0]) ^ u32::from_le_bytes([b[0], b[1], b[2], 0]))
         }) == 0
     };
-    let end = y1.min(f.first_row + f.bgra.len() / f.stride);
+    // The last row may lack its padding.
+    let end = y1.min(f.first_row + (f.bgra.len() + f.stride - f.width * 4) / f.stride);
     let Some(first) = (y0..end).find(|y| !same(*y, to)) else { return false };
     for y in first..end {
         to[y * w * 4 + x..][..len].copy_from_slice(&f.bgra[row(y)..][..len]);

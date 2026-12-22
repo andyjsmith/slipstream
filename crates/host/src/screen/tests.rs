@@ -35,7 +35,7 @@ fn only_real_changes_count_and_skipped_frames_add_up() {
     let s = Screen::new(8, 240);
     let mut px = vec![200u8; W * H * 4];
     let mut e = Encoding::new();
-    s.attach(settings(0, false));
+    s.attach(1, settings(0, false));
     s.update(&shot(&px, W, H, &[]));
     let Work::Video { seq: 0, keyframe: true, .. } = s.next(&mut e) else { panic!() };
     // Two captures before the encoder looks again: both changes must survive, and nothing else.
@@ -77,7 +77,8 @@ fn resting_blocks_are_sent_exactly_once() {
     let s = Screen::new(8, 240);
     let px: Vec<u8> = (0..W * H * 4).map(|i| (i % 251) as u8).collect();
     let mut e = Encoding::new();
-    let id = s.attach(settings(0, true));
+    s.attach(1, settings(0, true));
+    let id = 1;
     s.update(&shot(&px, W, H, &[]));
     let start = Instant::now();
     assert!(matches!(s.next(&mut e), Work::Video { .. }));
@@ -95,7 +96,7 @@ fn resting_blocks_are_sent_exactly_once() {
 fn a_new_size_starts_over() {
     let s = Screen::new(8, 240);
     let mut e = Encoding::new();
-    s.attach(settings(0, false));
+    s.attach(1, settings(0, false));
     s.update(&shot(&vec![0; W * H * 4], W, H, &[]));
     s.next(&mut e);
     s.update(&shot(&vec![7; 33 * 35 * 4], 33, 35, &[]));
@@ -107,7 +108,8 @@ fn a_new_size_starts_over() {
 fn a_full_pipe_waits_for_an_ack() {
     let s = Arc::new(Screen::new(2, 240));
     let mut px = vec![9u8; W * H * 4];
-    let id = s.attach(settings(0, false));
+    s.attach(1, settings(0, false));
+    let id = 1;
     let (tx, rx) = std::sync::mpsc::channel();
     let t = s.clone();
     std::thread::spawn(move || {
@@ -135,7 +137,8 @@ fn a_full_pipe_waits_for_an_ack() {
 #[test]
 fn frame_rate_follows_the_viewer() {
     let s = Arc::new(Screen::new(1000, 240));
-    let id = s.attach(settings(50, false));
+    s.attach(1, settings(50, false));
+    let id = 1;
     let t = s.clone();
     let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let c = count.clone();
@@ -171,7 +174,7 @@ fn encodes_a_keyframe_then_a_small_update() {
     let mut e = Encoding::new();
     let cfg = EncoderSettings { fps: 60, threads: 2, max_kbps: 100_000, quality: 20.0 };
     let mut x = Encoder::new(w, h, &cfg).unwrap();
-    s.attach(settings(0, false));
+    s.attach(1, settings(0, false));
     s.update(&shot(&px, w, h, &[]));
     s.next(&mut e);
     let (key, is_key) = x.encode(&mut e.picture, &mut e.unchanged, true).unwrap();

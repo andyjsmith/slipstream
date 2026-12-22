@@ -5,11 +5,11 @@ mod framing;
 mod identity;
 mod server;
 
-pub use client::{Client, FrameReceiver, Refused};
+pub use client::{Client, Dialed, FrameReceiver, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
 pub use identity::{Identity, PairingKey};
 pub use quinn;
-pub use server::{accept, listen, send_frame, Accepted};
+pub use server::{greet, listen, listen_on, send_frame, Accepted, Knock};
 
 use std::{sync::Arc, time::Duration};
 
@@ -22,6 +22,8 @@ pub mod close {
     pub const ERROR: u32 = 3;
     /// Someone ended the sharing on the desktop itself.
     pub const STOPPED: u32 = 4;
+    /// The viewer may not see this desktop any longer; the reason says why.
+    pub const NOT_ALLOWED: u32 = 5;
 }
 
 /// A decoded frame envelope as it arrived from the host.

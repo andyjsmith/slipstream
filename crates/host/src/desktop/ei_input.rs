@@ -72,7 +72,7 @@ impl Input {
 
     fn send(&mut self, msg: ClientMsg) {
         match msg {
-            ClientMsg::MouseMove { x, y } => self.with::<ei::PointerAbsolute>(|d, p| {
+            ClientMsg::MouseMove { x, y, .. } => self.with::<ei::PointerAbsolute>(|d, p| {
                 let wanted = d.regions().iter().find(|r| self.mapping_id.is_some() && r.mapping_id == self.mapping_id);
                 if let Some(r) = wanted.or(d.regions().first()) {
                     let at = |v: u16, start: u32, len: u32| {

@@ -3,7 +3,7 @@
 # Usage: session.sh [--desktop kde|gnome|xfce|mate] [slip-host options]
 #   Without --desktop, the first installed one of these is used, in this order.
 #   SLIP_SIZE=1920x1080   size until a viewer asks for another (KDE, XFCE and MATE)
-#   SLIP_MAX_SIZE=3840x2160  largest size on XFCE and MATE
+#   SLIP_MAX_SIZE=7680x4320  largest size of all screens together on XFCE and MATE
 #   SLIP_APP="foot"       run this program instead of the desktop's panels
 #   SLIP_SOFTWARE_GL=1    draw on the CPU even if there is a GPU
 #   SLIP_ISOLATED=1       stay apart from the user's own services even if nobody is logged in
@@ -183,7 +183,7 @@ start_x() {
   xauth -q -f "$XAUTHORITY" add :0 . "$cookie" 2>/dev/null
   # Window managers draw once per tick of the server's clock, 60 Hz by default. The host limits what is sent.
   local tick=(); Xvfb -help 2>&1 | grep -q -- -fakescreenfps && tick=(-fakescreenfps 240)
-  Xvfb "${tick[@]}" -displayfd 5 -screen 0 "${SLIP_MAX_SIZE:-3840x2160}x24" -auth "$XAUTHORITY" -nolisten tcp -dpi 96 \
+  Xvfb "${tick[@]}" -displayfd 5 -screen 0 "${SLIP_MAX_SIZE:-7680x4320}x24" -auth "$XAUTHORITY" -nolisten tcp -dpi 96 \
     5>"$SLIP_DIR/display" >"$LOGS/xvfb" 2>&1 &
   for _ in $(seq 40); do n=$(cat "$SLIP_DIR/display"); [ -n "$n" ] && break; sleep 0.25; done
   [ -n "$n" ] || { echo "Xvfb did not start:" >&2; tail -5 "$LOGS/xvfb" >&2; exit 1; }

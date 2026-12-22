@@ -352,7 +352,7 @@ fn ask_for_size(hwnd: HWND) {
         }
         let (width, height) = desktop_size((w, h));
         if s.asked.replace((width, height)) != Some((width, height)) {
-            let _ = s.input.send(ClientMsg::Resize { width, height });
+            let _ = s.input.send(ClientMsg::Screens(crate::app::screens(Some((width, height)))));
         }
     });
 }
@@ -452,7 +452,7 @@ fn mouse_move(lp: isize) {
     with(|s| {
         let (w, h) = client_size(s.hwnd);
         let (x, y) = to_remote(fit((w as i32, h as i32), s.picture), x, y);
-        let _ = s.input.send(ClientMsg::MouseMove { x, y });
+        let _ = s.input.send(ClientMsg::MouseMove { screen: 0, x, y });
     });
 }
 

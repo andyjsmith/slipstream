@@ -1,6 +1,6 @@
 //! KDE Plasma on Wayland, through the standard portal. Sizes are changed with KDE's own `kscreen-doctor`.
 
-use super::{Desktop, Mode};
+use super::{one_screen, Desktop};
 use crate::{
     codec::{CaptureSink, Captured},
     native::{self, CaptureControl, Source},
@@ -23,6 +23,14 @@ use std::{
 
 /// Must match the installed .desktop file; the portal remembers permission under this name.
 pub const APP_ID: &str = "io.github.slipstream.Host";
+
+/// What the screen should be.
+#[derive(Debug, Clone, Copy)]
+struct Mode {
+    width: u32,
+    height: u32,
+    fps: u32,
+}
 
 /// Before this version, KWin's virtual screen started the wait for the next frame only once the last
 /// one was drawn, so a 60 Hz screen really gave about 40 FPS. A faster screen makes up for it.
@@ -70,12 +78,14 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let seen = stream_size.clone();
     Ok(Desktop {
         name: "KDE Plasma (Wayland)",
-        size: (u32::try_from(w)?, u32::try_from(h)?),
-        capture: Box::new(move |sink| native::capture(source, &c, &mut Watch { sink, size: seen })),
+        screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
+        max_screens: 1,
+        capture: Box::new(move |sinks| native::capture(source, &c, &mut Watch { sink: sinks.on(0), size: seen })),
         input: Box::new(move |rx| super::run_ei(eis, mapping_id, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |m| {
-            let size = set_mode(m, steady)?;
+        set_mode: Box::new(move |screens, fps| {
+            let s = screens[0];
+            let size = set_mode(Mode { width: s.width, height: s.height, fps }, steady)?;
             // Older versions move a running stream to the new size by themselves, and end it if asked to.
             // KWin 6.8 leaves it at the old size until asked.
             for _ in 0..15 {

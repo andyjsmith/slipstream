@@ -1,10 +1,10 @@
 //! Any X11 desktop, such as XFCE and MATE: shared memory capture, XTest input, RandR sizes.
 
-use super::{Desktop, Mode};
+use super::{one_screen, Arrangement, Desktop, ScreenMode};
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::monotonic_us,
-    Sink,
+    Sink, Sinks,
 };
 use anyhow::{ensure, Context, Result};
 use slip_proto::{ClientMsg, CursorImage, MouseButton};
@@ -35,20 +35,25 @@ pub fn open() -> Result<Desktop> {
     ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit colour");
     // The server starts at the largest size it can ever have. SLIP_SIZE says what to begin with.
     if let Some((w, h)) = std::env::var("SLIP_SIZE").ok().as_deref().and_then(|s| s.split_once('x')) {
-        set_size(Mode { width: w.parse()?, height: h.parse()?, fps: 60 })?;
+        set_screens(&one_screen(w.parse()?, h.parse()?), 60)?;
     }
     let g = conn.get_geometry(root.root)?.reply()?;
     let fps = Arc::new(AtomicU32::new(60));
     let rate = fps.clone();
+    let screens = one_screen(g.width.into(), g.height.into());
+    let arranged = Arrangement::new(screens.clone());
+    let (for_capture, for_input) = (arranged.clone(), arranged.clone());
     Ok(Desktop {
         name: "X11",
-        size: (g.width.into(), g.height.into()),
-        capture: Box::new(move |sink| capture(sink, &rate)),
-        input: Box::new(input),
+        screens,
+        max_screens: slip_proto::MAX_SCREENS,
+        capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
+        input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: Box::new(slip_clipboard::x11::run),
-        set_mode: Box::new(move |m| {
-            fps.store(m.fps, Relaxed);
-            set_size(m)
+        set_mode: Box::new(move |screens, hz| {
+            fps.store(hz, Relaxed);
+            arranged.set(set_screens(screens, hz)?);
+            Ok(())
         }),
         keep: Box::new(()),
     })
@@ -91,7 +96,8 @@ impl Drop for Shared {
     }
 }
 
-fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
+fn capture(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()> {
+    let mut sink = sinks.on(0);
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     ensure!(conn.shm_query_version()?.reply()?.minor_version >= 2, "the X server cannot share memory");
@@ -109,6 +115,7 @@ fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
     let mut size = (g.width as usize, g.height as usize);
     let mut shm = Shared::new(&conn, size.0 * size.1 * 4)?;
     let (mut dirty, mut whole, mut next) = (true, true, Instant::now());
+    let mut shown: Vec<ScreenMode> = vec![];
     loop {
         // Wait for a change, then only as long as the frame rate asks for.
         let mut event = if dirty { conn.poll_for_event()? } else { Some(conn.wait_for_event()?) };
@@ -164,15 +171,50 @@ fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
             (dirty, whole) = (true, true);
             continue;
         }
-        sink.frame(Captured {
-            bgra: shm.bytes(stride * rows),
-            stride,
-            width: size.0,
-            height: size.1,
-            first_row: top as usize,
-            rects: &rects,
-            pts_us,
-        });
+        let bytes = shm.bytes(stride * rows);
+        let now = (0..slip_proto::MAX_SCREENS).map_while(|i| arranged.get(i));
+        // Until the arrangement fits the new size, the picture belongs to no screen in particular.
+        let fits = |s: &ScreenMode| s.x >= 0 && s.y >= 0 && s.x + s.width as i32 <= full.w && s.y + s.height as i32 <= full.h;
+        let screens: Vec<ScreenMode> = now.collect();
+        if screens.len() < 2 || !screens.iter().all(fits) {
+            whole |= screens.len() > 1;
+            sink.frame(Captured { bgra: bytes, stride, width: size.0, height: size.1, first_row: top as usize, rects: &rects, pts_us });
+            shown.clear();
+            continue;
+        }
+        if shown != screens {
+            // Each screen needs its whole picture once.
+            shown = screens;
+            (dirty, whole) = (true, true);
+            if (top, bottom) != (0, full.h) {
+                continue;
+            }
+            (dirty, whole) = (false, false);
+        }
+        for (i, s) in shown.iter().enumerate() {
+            let (w, h) = (s.width as i32, s.height as i32);
+            let mine: Vec<Rect> = rects.iter().filter_map(|r| {
+                let (x0, y0) = ((r.x - s.x).max(0), (r.y - s.y).max(0));
+                let (x1, y1) = ((r.x + r.w - s.x).min(w), (r.y + r.h - s.y).min(h));
+                (x0 < x1 && y0 < y1).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+            }).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            // Rows of this screen that were copied.
+            let (first, last) = ((top - s.y).max(0), (bottom - s.y).min(h));
+            let at = (s.y + first - top) as usize * stride + s.x as usize * 4;
+            let end = at + (last - first - 1) as usize * stride + w as usize * 4;
+            sinks.on(i).frame(Captured {
+                bgra: &bytes[at..end],
+                stride,
+                width: w as usize,
+                height: h as usize,
+                first_row: first as usize,
+                rects: &mine,
+                pts_us,
+            });
+        }
     }
 }
 
@@ -201,7 +243,7 @@ fn cursor(conn: &RustConnection, sink: &mut Sink) -> Result<()> {
     Ok(())
 }
 
-fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
+fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result<()> {
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let mut held = BTreeSet::<(u8, u8)>::new();
@@ -218,10 +260,10 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
             Ok(())
         };
         match msg {
-            ClientMsg::MouseMove { x, y } => {
-                let g = conn.get_geometry(root)?.reply()?;
-                let at = |v: u16, len: u16| (u32::from(v) * u32::from(len.saturating_sub(1)) / 65535) as i16;
-                fake(xproto::MOTION_NOTIFY_EVENT, 0, at(x, g.width), at(y, g.height))?;
+            ClientMsg::MouseMove { screen, x, y } => {
+                if let Some((x, y)) = arranged.pixel(screen, x, y) {
+                    fake(xproto::MOTION_NOTIFY_EVENT, 0, x as i16, y as i16)?;
+                }
             }
             ClientMsg::MouseButton { button, pressed } => {
                 let n = match button {
@@ -262,23 +304,65 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
     Ok(())
 }
 
-fn set_size(m: Mode) -> Result<()> {
+/// Makes the X screen large enough for all wanted screens and tells programs where each of them is. Returns their
+/// places, which start at 0, 0.
+fn set_screens(want: &[ScreenMode], fps: u32) -> Result<Vec<ScreenMode>> {
+    let (left, top) = (want.iter().map(|s| s.x).min().unwrap_or(0), want.iter().map(|s| s.y).min().unwrap_or(0));
+    let mut screens: Vec<_> = want.iter().map(|s| ScreenMode { x: s.x - left, y: s.y - top, ..*s }).collect();
+    let far = |f: fn(&ScreenMode) -> i32| screens.iter().map(f).max().unwrap_or(0);
+    let (w, h) = set_size(far(|s| s.x + s.width as i32), far(|s| s.y + s.height as i32), fps)?;
+    if let [one] = &mut screens[..] {
+        (one.width, one.height) = (w.into(), h.into());
+    }
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
-    let (w, h) = (u16::try_from(m.width)?, u16::try_from(m.height)?);
+    let ours = |i: usize| -> Result<u32> { Ok(conn.intern_atom(false, format!("slip-{i}").as_bytes())?.reply()?.atom) };
+    let output = *conn.randr_get_screen_resources_current(root)?.reply()?.outputs.first().context("no X output")?;
+    let old: Vec<u32> = conn.randr_get_monitors(root, true)?.reply()?.monitors.iter().map(|m| m.name).collect();
+    for (i, s) in screens.iter().enumerate().filter(|_| screens.len() > 1) {
+        let monitor = randr::MonitorInfo {
+            name: ours(i)?,
+            primary: i == 0,
+            automatic: false,
+            x: s.x as i16,
+            y: s.y as i16,
+            width: s.width as u16,
+            height: s.height as u16,
+            width_in_millimeters: s.width * 254 / 960,
+            height_in_millimeters: s.height * 254 / 960,
+            // The first one takes the place of the real output.
+            outputs: if i == 0 { vec![output] } else { vec![] },
+        };
+        conn.randr_set_monitor(root, monitor)?.check().context("X refused more screens")?;
+    }
+    let stale = if screens.len() > 1 { screens.len() } else { 0 };
+    for i in stale..slip_proto::MAX_SCREENS {
+        let name = ours(i)?;
+        if old.contains(&name) {
+            conn.randr_delete_monitor(root, name)?.check()?;
+        }
+    }
+    Ok(screens)
+}
+
+/// Changes the size of the whole X screen and returns what it became.
+fn set_size(w: i32, h: i32, fps: u32) -> Result<(u16, u16)> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let (w, h) = (u16::try_from(w)?, u16::try_from(h)?);
     let range = conn.randr_get_screen_size_range(root)?.reply()?;
     let (w, h) = (w.clamp(range.min_width, range.max_width), h.clamp(range.min_height, range.max_height));
     let res = conn.randr_get_screen_resources_current(root)?.reply()?;
     let (output, crtc) = (*res.outputs.first().context("no X output")?, *res.crtcs.first().context("no X screen")?);
     // Programs such as Firefox draw at the rate the mode states.
-    let fps = m.fps.clamp(1, 600);
+    let fps = fps.clamp(1, 600);
     let clock = (u64::from(w) * u64::from(h) * u64::from(fps)).min(u32::MAX.into()) as u32;
     let fits = |i: &&randr::ModeInfo| (i.width, i.height, i.dot_clock) == (w, h, clock) && (i.htotal, i.vtotal) == (w, h);
     let now = conn.randr_get_crtc_info(crtc, 0)?.reply()?;
     let g = conn.get_geometry(root)?.reply()?;
     let same_size = (g.width, g.height) == (w, h);
     let mode = match res.modes.iter().find(fits) {
-        Some(i) if i.id == now.mode && same_size => return Ok(()),
+        Some(i) if i.id == now.mode && same_size => return Ok((w, h)),
         Some(i) => i.id,
         None => {
             let name = format!("slip-{w}x{h}-{fps}");
@@ -311,5 +395,5 @@ fn set_size(m: Mode) -> Result<()> {
     };
     let r = change();
     conn.ungrab_server()?.check()?;
-    r
+    r.map(|()| (w, h))
 }

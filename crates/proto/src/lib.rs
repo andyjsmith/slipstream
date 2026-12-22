@@ -1,9 +1,11 @@
 //! Wire messages shared by the host and every client.
 //!
 //! Stream layout on one QUIC connection:
-//! - one bidirectional control stream opened by the client: [`ClientHello`], then [`ServerMsg`]s back
+//! - one bidirectional control stream opened by the client: [`ClientHello`], then [`ServerMsg`]s back. The first is
+//!   [`ServerMsg::Welcome`], [`ServerMsg::Rejected`] or [`ServerMsg::Handoff`], after any number of [`ServerMsg::Wait`]
 //! - unidirectional client streams carrying [`ClientMsg`]s (input and feedback travel separately)
-//! - one unidirectional server stream per picture update: [`FrameHeader`], video bytes, exact pixels
+//! - one unidirectional server stream per picture update: [`FrameHeader`], video bytes, exact pixels.
+//!   Every screen has its own sequence of updates
 //! - datagrams from the server carry sound, see [`audio`]
 
 use anyhow::{ensure, Context, Result};
@@ -13,8 +15,10 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 3;
-pub const ALPN: &[u8] = b"slip/2";
+pub const PROTOCOL_VERSION: u32 = 4;
+/// Changes with the version, so that the two sides never misread each other.
+pub const ALPN: &[u8] = b"slip/4";
+pub const MAX_SCREENS: usize = 4;
 /// Addresses may be written as slip://host or slip://host:port.
 pub const SCHEME: &str = "slip://";
 pub const DEFAULT_PORT: u16 = 47800;
@@ -47,23 +51,74 @@ impl Default for Settings {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// One screen of the remote desktop and its place there, in pixels. The first screen is the main one, at 0, 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenMode {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// How large things are drawn, in percent. 0 leaves it to the desktop.
+    pub scale: u32,
+}
+
+/// Puts the main screen at 0, 0 and makes sizes something every desktop and encoder can handle.
+pub fn tidy_screens(screens: &mut Vec<ScreenMode>) {
+    screens.truncate(MAX_SCREENS);
+    let Some((x, y)) = screens.first().map(|s| (s.x, s.y)) else { return };
+    for s in screens {
+        (s.x, s.y) = (s.x.saturating_sub(x).clamp(-32768, 32767), s.y.saturating_sub(y).clamp(-32768, 32767));
+        (s.width, s.height) = (s.width.clamp(320, 7680) & !1, s.height.clamp(200, 4320) & !1);
+        s.scale = if s.scale == 0 { 0 } else { s.scale.clamp(100, 500) };
+    }
+}
+
+/// How the viewer proves that it may connect.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Auth {
+    /// The secret part of a host's pairing key.
+    Token([u8; 32]),
+    /// An account on the host's system.
+    Password { user: String, password: String },
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Token(_) => f.write_str("Token(..)"),
+            Self::Password { user, .. } => write!(f, "Password({user:?}, ..)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientHello {
     pub version: u32,
-    pub token: [u8; 32],
+    pub auth: Auth,
     pub codecs: Vec<Codec>,
     pub settings: Settings,
-    /// Desktop size to start with; `None` keeps the current one.
-    pub size: Option<(u32, u32)>,
+    /// Screens to start with; none keeps what the desktop has.
+    pub screens: Vec<ScreenMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamInfo {
-    pub width: u32,
-    pub height: u32,
     /// The host's frame rate limit.
     pub max_fps: u32,
     pub codec: Codec,
+    /// How many screens the desktop can have.
+    pub max_screens: u32,
+    /// The computer's name.
+    pub host: String,
+    /// The kind of desktop, for people to read.
+    pub desktop: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RejectKind {
+    /// Wrong user name, password or key. Another one may work.
+    Login,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +134,11 @@ pub struct CursorImage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerMsg {
     Welcome(StreamInfo),
-    Rejected(String),
+    Rejected { kind: RejectKind, why: String },
+    /// The login was right, but the desktop needs a moment to start. Another message follows.
+    Wait(String),
+    /// Connect again from the same local port. The user's own desktop answers there, with this key.
+    Handoff { token: [u8; 32], fingerprint: [u8; 32] },
     /// `None` hides the cursor.
     Cursor(Option<CursorImage>),
     /// New text on the desktop's clipboard.
@@ -97,8 +156,8 @@ pub enum MouseButton {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// Position across the desktop, 0..=65535 on each axis.
-    MouseMove { x: u16, y: u16 },
+    /// Position across one screen, 0..=65535 on each axis.
+    MouseMove { screen: u8, x: u16, y: u16 },
     MouseButton { button: MouseButton, pressed: bool },
     /// 120 units per wheel notch. Positive y scrolls down, positive x scrolls right.
     Wheel { dx: i32, dy: i32 },
@@ -107,17 +166,19 @@ pub enum ClientMsg {
     /// Release everything held, for example when the viewer loses focus.
     ReleaseAll,
     /// The frame has been decoded and handed to the display.
-    Ack { seq: u64 },
-    RequestKeyframe,
+    Ack { screen: u8, seq: u64 },
+    RequestKeyframe { screen: u8 },
     Settings(Settings),
-    /// Ask for another desktop size. The pictures that follow say what it became.
-    Resize { width: u32, height: u32 },
+    /// Ask for other sizes, or another number of screens. The pictures that follow say what it became.
+    Screens(Vec<ScreenMode>),
     /// New text on the viewer's clipboard.
     Clipboard(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameHeader {
+    pub screen: u8,
+    /// Counts up from 0 on each screen.
     pub seq: u64,
     pub keyframe: bool,
     /// Time from the desktop drawing the frame to the host starting to send it.
@@ -170,6 +231,23 @@ mod tests {
             assert_eq!(strip_scheme(a), "box:1");
         }
         assert_eq!(strip_scheme("é"), "é");
+    }
+
+    #[test]
+    fn screens_are_made_sensible() {
+        let s = |x, y, width, height, scale| ScreenMode { x, y, width, height, scale };
+        let mut v = vec![s(-1920, 100, 1921, 1081, 0), s(0, 0, 10, 99999, 20)];
+        tidy_screens(&mut v);
+        assert_eq!(v, [s(0, 0, 1920, 1080, 0), s(1920, -100, 320, 4320, 100)]);
+        let mut many = vec![s(0, 0, 800, 600, 0); 9];
+        tidy_screens(&mut many);
+        assert_eq!(many.len(), MAX_SCREENS);
+    }
+
+    #[test]
+    fn passwords_stay_out_of_logs() {
+        let a = Auth::Password { user: "ann".into(), password: "secret".into() };
+        assert_eq!(format!("{a:?}"), "Password(\"ann\", ..)");
     }
 
     #[test]

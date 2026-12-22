@@ -40,26 +40,23 @@ private. A binary built on Fedora 44 also runs on Ubuntu 26.04.
 - KDE needs access to the graphics device. `session.sh` says which group to join if that is missing.
 - XFCE and MATE need Xvfb and xauth.
 
-## Share a Windows PC (prototype)
+## Share a Windows PC
 
-    scripts/host-windows.sh          # builds dist/slip-host.exe from Linux or WSL, needs Docker
+Run `slip-host-…-setup.exe` on Windows 10 or 11 (tested on 11). It installs a service that starts with Windows, and the
+virtual display. Then connect and log in with a Windows account:
 
-Copy it to Windows 10 or 11 (tested on 11), then in a terminal there:
+- Administrators always get in. Others only while nobody else is logged in; they are cut off once somebody is.
+- The lock screen, the login screen and admin prompts are shown and can be used.
+- The desktop follows the viewer's window, on up to four screens. Real monitors stay off while the service runs, and come
+  back when it stops.
+- The log is `C:\ProgramData\Slipstream\host.log`. `slip-host.exe --show-key --config-dir C:\ProgramData\Slipstream`, run as
+  administrator, shows a pairing key that works instead of an account.
+- The installer adds a certificate to those Windows trusts, because it has to accept our display driver. Each build makes
+  its own and throws the private key away. Leave out "Virtual display" to avoid that. The host then shares the main screen
+  in the sizes Windows offers, and a VM's emulated graphics card can limit it to 15-37 FPS.
 
-    slip-host.exe --show-key         # the key for the viewer
-    slip-host.exe                    # shares the main screen; allow it in the firewall when asked
-
-For a screen of any size and full speed in a VM, also install the virtual display, in a terminal run as administrator:
-
-    slip-host.exe --install-display display     # the folder scripts/get-virtual-display.sh put in dist/
-
-- With it, the desktop follows the viewer's window, and real monitors stay off while the host runs. They come back when it
-  stops, at the latest after a restart. `--remove-display` removes it. The host needs administrator rights to offer sizes
-  that are not on the driver's list.
-- Without it, the host shares the main screen and picks the closest size on offer. The emulated graphics card of a VM can
-  then limit it to 15-37 FPS.
-- Admin prompts, the lock screen and Ctrl+Alt+Del are out of reach unless it runs as the system account (untested).
-- The driver is the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT licence).
+To build it: `scripts/host-windows.sh` makes the host from Linux or WSL with Docker, `driver/build.ps1 -Out dist/display`
+makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windows.sh` the installers, with NSIS.
 
 ## Layout
 
@@ -68,6 +65,7 @@ For a screen of any size and full speed in a VM, also install the virtual displa
 | `crates/proto` | Messages shared by both sides |
 | `crates/net` | QUIC transport, pairing key, frame ordering |
 | `crates/host` | Linux host: one backend per kind of desktop, capture, x264, exact pixels, sound |
+| `driver` | Virtual display driver for the Windows host |
 | `crates/viewer` | Windows viewer: Media Foundation decoding, Direct3D 11 display |
 | `crates/probe` | Headless test client that measures frame pacing |
 | `scripts/bench.sh` | End-to-end test of typing and window dragging |

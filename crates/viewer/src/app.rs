@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use slip_net::{quinn::{Connection, ConnectionError}, write_msg, Client, Frame, PairingKey};
-use slip_proto::{tiles, ClientMsg, ServerMsg, Settings};
+use slip_proto::{tiles, ClientMsg, ScreenMode, ServerMsg, Settings};
 use std::{
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc},
     time::{Duration, Instant},
@@ -48,9 +48,9 @@ pub fn run(args: Args) -> Result<()> {
     // The desktop starts at the size it will be shown at.
     let shown_at = if args.fullscreen { window::monitor_size(handle.hwnd()) } else { window::client_size(handle.hwnd()) };
     let size = prefs.auto_resize.then(|| desktop_size(shown_at));
-    let client = rt.block_on(Client::connect(addr, &args.key, prefs.settings, size))?;
+    let client = rt.block_on(Client::connect(addr, &args.key, prefs.settings, &screens(size)))?;
     println!("connected to {addr}, which allows up to {} FPS", client.info.max_fps);
-    window::connected(handle.hwnd(), (client.info.width, client.info.height), size, client.info.max_fps);
+    window::connected(handle.hwnd(), size.unwrap_or(shown_at), size, client.info.max_fps);
 
     let (paste, paste_rx) = unbounded_channel();
     std::thread::Builder::new().name("clipboard".into()).spawn(move || {
@@ -171,7 +171,7 @@ impl Sessions {
             while self.feedback.try_recv().is_ok() {}
             let attempt = async {
                 let addr = crate::resolve(&self.host).await?;
-                Client::connect(addr, &self.key, self.wanted.0, self.wanted.1).await
+                Client::connect(addr, &self.key, self.wanted.0, &screens(self.wanted.1)).await
             };
             match attempt.await {
                 Ok(c) => {
@@ -225,11 +225,16 @@ impl Sessions {
     }
 }
 
+/// A single screen of this size, or whatever the desktop has.
+pub fn screens(size: Option<(u32, u32)>) -> Vec<ScreenMode> {
+    size.map(|(width, height)| ScreenMode { width, height, ..Default::default() }).into_iter().collect()
+}
+
 /// Remembers what the next connection should start with.
 fn note(wanted: &mut (Settings, Option<(u32, u32)>), msg: &ClientMsg) {
     match msg {
         ClientMsg::Settings(s) => wanted.0 = *s,
-        ClientMsg::Resize { width, height } => wanted.1 = Some((*width, *height)),
+        ClientMsg::Screens(s) => wanted.1 = s.first().map(|s| (s.width, s.height)),
         _ => {}
     }
 }
@@ -320,7 +325,7 @@ fn show(
                                 eprintln!("frame {}: {e:#}; asking for a fresh picture", f.header.seq);
                                 video.reset();
                                 waiting_for_key = true;
-                                let _ = feedback.send(ClientMsg::RequestKeyframe);
+                                let _ = feedback.send(ClientMsg::RequestKeyframe { screen: 0 });
                             }
                         }
                     }
@@ -328,7 +333,7 @@ fn show(
                         video.exact(&h.tiles, &tiles::unpack(&h.tiles, h.width, h.height, pixels)?)?;
                         paint = true;
                     }
-                    let _ = feedback.send(ClientMsg::Ack { seq: h.seq });
+                    let _ = feedback.send(ClientMsg::Ack { screen: h.screen, seq: h.seq });
                 }
             }
         }

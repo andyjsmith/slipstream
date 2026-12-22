@@ -34,6 +34,13 @@ Section "Slipstream ${PART}"
   SectionIn RO
   SetShellVarContext all
   SetOutPath "$INSTDIR"
+!ifdef HOST
+  ; An older version may be running.
+  ${If} ${FileExists} "$INSTDIR\slip-host.exe"
+    nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-service'
+    Pop $0
+  ${EndIf}
+!endif
   File "${ROOT}/dist/slip-${PART}.exe"
   File /oname=LICENSE.txt "${ROOT}/LICENSE"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -43,14 +50,17 @@ Section "Slipstream ${PART}"
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 !ifdef HOST
-  ; Only on private and work networks.
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Slipstream host" dir=in action=allow protocol=UDP localport=47800 profile=private,domain program="$INSTDIR\slip-host.exe"'
-  CreateShortcut "$SMPROGRAMS\Slipstream host.lnk" "$INSTDIR\slip-host.exe"
 !endif
 SectionEnd
 
 !ifdef HOST
+; Windows treats new networks as public, those of VMs too. Its own Remote Desktop is reachable there as well.
+Section "Reachable on public networks too"
+  nsExec::Exec 'netsh advfirewall firewall set rule name="Slipstream host" new profile=any'
+SectionEnd
+
 Section "Virtual display (any screen size, much faster in VMs)"
   SetOutPath "$INSTDIR\display"
   File "${ROOT}/dist/display/*.*"
@@ -61,14 +71,23 @@ Section "Virtual display (any screen size, much faster in VMs)"
     MessageBox MB_ICONEXCLAMATION "The virtual display was not installed. The host works without it, with the screen sizes Windows offers." /SD IDOK
   ${EndIf}
 SectionEnd
+
+Section "Service (starts with Windows, shows the login screen too)"
+  nsExec::ExecToLog '"$INSTDIR\slip-host.exe" --install-service'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "The service was not installed. See the details for the reason." /SD IDOK
+    SetErrorLevel 1
+  ${EndIf}
+SectionEnd
 !endif
 
 Section "Uninstall"
   SetShellVarContext all
 !ifdef HOST
+  nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-service'
   nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-display'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
-  Delete "$SMPROGRAMS\Slipstream host.lnk"
   RMDir /r "$INSTDIR\display"
 !endif
   Delete "$INSTDIR\slip-${PART}.exe"

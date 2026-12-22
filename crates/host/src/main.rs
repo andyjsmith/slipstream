@@ -2,11 +2,14 @@
 
 mod codec;
 mod desktop;
+mod login;
 #[cfg_attr(windows, path = "native_windows.rs")]
 mod native;
 mod screen;
+#[cfg_attr(windows, path = "service_windows.rs")]
+mod service;
 mod share;
-use share::Sink;
+use share::{Sink, Sinks};
 
 use clap::Parser;
 use std::{net::IpAddr, path::PathBuf};
@@ -51,9 +54,39 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long)]
     remove_display: bool,
+    /// Install the service, which starts the host with Windows. All further options are for that host
+    #[cfg(windows)]
+    #[arg(long)]
+    install_service: bool,
+    /// Stop and remove the service
+    #[cfg(windows)]
+    #[arg(long)]
+    remove_service: bool,
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    service: bool,
+    /// Started by the service
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    at_screen: bool,
+    /// Run as the system's service, which lets users log in and gives each a desktop of their own
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    service: bool,
+    /// Serve only viewers that the system's service passes on through this socket
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true)]
+    inner: Option<PathBuf>,
+    /// Open a session for this user, whose password is read from the input
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, requires = "inner")]
+    open_session: Option<String>,
     /// Do not share the clipboard
     #[arg(long)]
     no_clipboard: bool,
+    /// Let viewers in only with the pairing key, not with an account of this computer
+    #[arg(long)]
+    no_login: bool,
     /// Log speed and bandwidth once a second
     #[arg(long)]
     stats: bool,
@@ -79,6 +112,29 @@ fn main() -> anyhow::Result<()> {
         if args.remove_display {
             return virtual_display::remove();
         }
+        if args.remove_service {
+            return service::remove();
+        }
+        if args.install_service {
+            return service::install(&std::env::args().skip(1).filter(|a| a != "--install-service").collect::<Vec<_>>());
+        }
+        if args.service {
+            return service::run();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(path) = args.inner.clone() {
+        if let Some(user) = &args.open_session {
+            return service::open_session(user, &path);
+        }
+        let door = share::Door::Inner(service::inner_listener(&path)?);
+        return tokio::runtime::Runtime::new()?.block_on(share::run(args, door));
+    }
+    #[cfg(target_os = "linux")]
+    if args.service {
+        let dir = args.config_dir.clone().unwrap_or("/var/lib/slipstream".into());
+        let id = slip_net::Identity::load_or_create(&dir)?;
+        return tokio::runtime::Runtime::new()?.block_on(service::run(args, id));
     }
     let dir = args.config_dir.clone().map_or_else(config_dir, Ok)?;
     let id = slip_net::Identity::load_or_create(&dir)?;
@@ -88,5 +144,5 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     native::prepare();
-    tokio::runtime::Runtime::new()?.block_on(share::run(args, id))
+    tokio::runtime::Runtime::new()?.block_on(share::run(args, share::Door::Network(id)))
 }

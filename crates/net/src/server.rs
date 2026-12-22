@@ -1,10 +1,10 @@
-use crate::{framing::{read_msg, write_msg}, identity::same_secret, Identity};
-use anyhow::{bail, Context, Result};
+use crate::{framing::{read_msg, write_msg}, Identity};
+use anyhow::{anyhow, Context, Result};
 use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, SendStream};
-use slip_proto::{ClientHello, FrameHeader, ServerMsg, StreamInfo, ALPN, PROTOCOL_VERSION};
+use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, PROTOCOL_VERSION};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-pub fn listen(addr: SocketAddr, id: &Identity) -> Result<Endpoint> {
+pub(crate) fn config(id: &Identity) -> Result<quinn::ServerConfig> {
     let (cert, key) = id.tls();
     let mut tls = rustls::ServerConfig::builder_with_provider(crate::crypto())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -13,50 +13,92 @@ pub fn listen(addr: SocketAddr, id: &Identity) -> Result<Endpoint> {
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(crate::transport());
-    Endpoint::server(cfg, addr).with_context(|| format!("listen on {addr}"))
+    Ok(cfg)
 }
 
-/// A client that presented the right token.
+pub fn listen(addr: SocketAddr, id: &Identity) -> Result<Endpoint> {
+    Endpoint::server(config(id)?, addr).with_context(|| format!("listen on {addr}"))
+}
+
+/// Listens on a socket that is already open. Needs a tokio runtime.
+pub fn listen_on(socket: std::net::UdpSocket, id: &Identity) -> Result<Endpoint> {
+    let rt = quinn::default_runtime().context("not in a runtime")?;
+    Ok(Endpoint::new(Default::default(), Some(config(id)?), socket, rt)?)
+}
+
+/// A client that has said who it is, but is not let in yet.
+pub struct Knock {
+    pub conn: Connection,
+    control: SendStream,
+    pub hello: ClientHello,
+}
+
+/// A client that was let in.
 pub struct Accepted {
     pub conn: Connection,
     pub control: SendStream,
     pub hello: ClientHello,
 }
 
-/// Completes the handshake and checks the token before anything else is allowed.
-pub async fn accept(incoming: Incoming, id: &Identity, info: &StreamInfo) -> Result<Accepted> {
+/// Completes the handshake and reads the greeting. The caller must check [`ClientHello::auth`] before anything else.
+pub async fn greet(incoming: Incoming, codec: Codec) -> Result<Knock> {
     let conn = tokio::time::timeout(Duration::from_secs(5), incoming).await.context("handshake timed out")??;
     let hello = async {
-        let (mut tx, mut rx) = conn.accept_bi().await?;
+        let (control, mut rx) = conn.accept_bi().await?;
         let hello: ClientHello = read_msg(&mut rx).await?.context("client sent no hello")?;
-        let problem = if !same_secret(&hello.token, &id.pairing_key().token) {
-            Some("wrong pairing key".to_string())
-        } else if hello.version != PROTOCOL_VERSION {
-            Some(format!("host speaks protocol {PROTOCOL_VERSION}, viewer speaks {}", hello.version))
-        } else if !hello.codecs.contains(&info.codec) {
-            Some(format!("viewer cannot decode {:?}", info.codec))
-        } else {
-            None
-        };
-        if let Some(why) = problem {
-            write_msg(&mut tx, &ServerMsg::Rejected(why.clone())).await?;
-            tx.finish()?;
-            // Give the client a moment to read the reason before the connection goes away.
-            let _ = tokio::time::timeout(Duration::from_secs(1), tx.stopped()).await;
-            bail!("rejected {}: {why}", conn.remote_address());
-        }
-        write_msg(&mut tx, &ServerMsg::Welcome(info.clone())).await?;
-        Ok((tx, hello))
+        anyhow::Ok((control, hello))
     };
-    match tokio::time::timeout(Duration::from_secs(5), hello).await.context("client sent no hello in time") {
-        Ok(Ok((control, hello))) => {
-            control.set_priority(10)?;
-            Ok(Accepted { conn, control, hello })
-        }
+    let (control, hello) = match tokio::time::timeout(Duration::from_secs(5), hello).await.context("client sent no hello in time") {
+        Ok(Ok(r)) => r,
         Ok(Err(e)) | Err(e) => {
-            conn.close(crate::close::REJECTED.into(), b"rejected");
-            Err(e)
+            conn.close(crate::close::REJECTED.into(), b"no greeting");
+            return Err(e);
         }
+    };
+    let problem = if hello.version != PROTOCOL_VERSION {
+        Some(format!("host speaks protocol {PROTOCOL_VERSION}, viewer speaks {}", hello.version))
+    } else if !hello.codecs.contains(&codec) {
+        Some(format!("viewer cannot decode {codec:?}"))
+    } else {
+        None
+    };
+    let knock = Knock { conn, control, hello };
+    match problem {
+        Some(why) => Err(knock.reject(RejectKind::Other, &why).await),
+        None => Ok(knock),
+    }
+}
+
+impl Knock {
+    /// Tells the client that the login was right but takes a moment.
+    pub async fn wait(&mut self, what: &str) -> Result<()> {
+        write_msg(&mut self.control, &ServerMsg::Wait(what.into())).await
+    }
+
+    pub async fn welcome(mut self, info: StreamInfo) -> Result<Accepted> {
+        write_msg(&mut self.control, &ServerMsg::Welcome(info)).await?;
+        self.control.set_priority(10)?;
+        Ok(Accepted { conn: self.conn, control: self.control, hello: self.hello })
+    }
+
+    /// Sends the client away, and returns an error that says so.
+    pub async fn reject(self, kind: RejectKind, why: &str) -> anyhow::Error {
+        let from = self.conn.remote_address();
+        self.last(ServerMsg::Rejected { kind, why: why.into() }).await;
+        anyhow!("rejected {from}: {why}")
+    }
+
+    /// Sends the client on to another endpoint, which must be ready on the same address.
+    pub async fn handoff(self, to: &crate::PairingKey) {
+        self.last(ServerMsg::Handoff { token: to.token, fingerprint: to.fingerprint }).await;
+    }
+
+    async fn last(mut self, msg: ServerMsg) {
+        if write_msg(&mut self.control, &msg).await.is_ok() && self.control.finish().is_ok() {
+            // Give the client a moment to read it before the connection goes away.
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.control.stopped()).await;
+        }
+        self.conn.close(crate::close::REJECTED.into(), b"not here");
     }
 }
 

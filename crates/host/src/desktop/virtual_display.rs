@@ -1,74 +1,87 @@
-//! A screen without hardware, from the open-source Virtual Display Driver. It has any size the viewer wants, and
-//! Windows draws it several times faster than the emulated graphics cards of most virtual machines.
+//! Screens without hardware, from Slipstream's own display driver (see `driver/`). They take any size at any moment,
+//! and Windows draws them several times faster than the emulated graphics cards of most virtual machines.
 
-use super::Mode;
+use super::ScreenMode;
 use anyhow::{bail, ensure, Context, Result};
-use std::{fmt::Write, path::Path, time::{Duration, Instant}};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::{w, GUID, HSTRING, PCWSTR},
     Win32::{
         Devices::{DeviceAndDriverInstallation::*, Display::*},
-        Foundation::{ERROR_SUCCESS, HWND},
-        Graphics::Gdi::*,
-        System::Registry::*,
+        Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LUID, POINTL},
+        Graphics::Gdi::DISPLAYCONFIG_PATH_ACTIVE,
+        Security::Cryptography::*,
+        Storage::FileSystem::*,
+        System::IO::DeviceIoControl,
     },
 };
 
-const HARDWARE_ID: &str = "Root\\MttVDD";
-const NAME: &str = "Virtual Display Driver";
-/// Sizes always on offer, so that common ones need no restart of the device. The driver multiplies them by the rates,
-/// and its monitor never appears with about a hundred modes or more.
-const SIZES: [(u32, u32); 6] = [(1280, 720), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600), (3840, 2160)];
-const RATES: [u32; 5] = [60, 120, 144, 165, 240];
+const HARDWARE_ID: &str = "Root\\SlipDisplay";
+/// These three must match the driver.
+const INTERFACE: GUID = GUID::from_u128(0x8e1c5b7c_0c1b_4b36_9c55_7f0d5b1e8a41);
+const IOCTL_SET_SCREEN: u32 = 0x22 << 16 | 2 << 14 | 0x800 << 2;
+pub const MAX_SCREENS: usize = 4;
 
-fn text(s: &[u16]) -> String {
+pub fn text(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
 }
 
-/// Windows' name for the virtual screen's adapter, such as `\\.\DISPLAY2`, if the driver is there.
-pub fn find() -> Option<HSTRING> {
-    (0..).map_while(|i| {
-        let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        // SAFETY: the structure states its size.
-        unsafe { EnumDisplayDevicesW(None, i, &mut d, 0) }.as_bool().then_some(d)
-    }).find(|d| text(&d.DeviceString) == NAME).map(|d| text(&d.DeviceName).into())
-}
+/// The way to the running driver.
+struct Driver(HANDLE);
 
-pub fn dev_mode() -> DEVMODEW {
-    DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() }
-}
-
-fn settings_dir() -> std::path::PathBuf {
-    Path::new(&std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into())).join("Slipstream\\display")
-}
-
-/// Tells the driver which sizes to offer. It reads this when the device starts.
-fn write_settings(extra: Option<(u32, u32)>, rate: u32) -> Result<()> {
-    let mut s = String::from("<?xml version='1.0' encoding='utf-8'?>\n<vdd_settings>\n<monitors><count>1</count></monitors>\n");
-    s += "<gpu><friendlyname>default</friendlyname></gpu>\n<global>\n";
-    let mut rates = RATES.to_vec();
-    if !rates.contains(&rate) {
-        rates.push(rate);
+impl Drop for Driver {
+    fn drop(&mut self) {
+        // SAFETY: opened by `Driver::open` and closed once.
+        let _ = unsafe { CloseHandle(self.0) };
     }
-    for r in rates {
-        writeln!(s, "<g_refresh_rate>{r}</g_refresh_rate>")?;
-    }
-    s += "</global>\n<resolutions>\n";
-    for (w, h) in extra.into_iter().filter(|e| !SIZES.contains(e)).chain(SIZES) {
-        writeln!(s, "<resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>")?;
-    }
-    s += "</resolutions>\n<logging><SendLogsThroughPipe>false</SendLogsThroughPipe><logging>false</logging>\
-          <debuglogging>false</debuglogging></logging>\n\
-          <colour><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><ColourFormat>RGB</ColourFormat></colour>\n\
-          <cursor><HardwareCursor>true</HardwareCursor><CursorMaxX>256</CursorMaxX><CursorMaxY>256</CursorMaxY>\
-          <AlphaCursorSupport>true</AlphaCursorSupport><XorCursorSupportLevel>2</XorCursorSupportLevel></cursor>\n</vdd_settings>\n";
-    let dir = settings_dir();
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("vdd_settings.xml"), s).with_context(|| format!("write to {}", dir.display()))
 }
 
-/// The device node of the virtual screen.
-fn device() -> Result<u32> {
+/// The path of the driver's control device, if it is installed and running.
+fn interface() -> Option<Vec<u16>> {
+    // SAFETY: the buffer is as long as stated, and holds a list that ends with an empty string.
+    unsafe {
+        let (mut len, flags) = (0, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        if CM_Get_Device_Interface_List_SizeW(&mut len, &INTERFACE, PCWSTR::null(), flags) != CR_SUCCESS || len < 2 {
+            return None;
+        }
+        let mut list = vec![0u16; len as usize];
+        (CM_Get_Device_Interface_ListW(&INTERFACE, PCWSTR::null(), &mut list, flags) == CR_SUCCESS && list[0] != 0).then_some(list)
+    }
+}
+
+pub fn installed() -> bool {
+    interface().is_some()
+}
+
+impl Driver {
+    fn open() -> Result<Self> {
+        let path = interface().context("the virtual display is not running")?;
+        // SAFETY: the path ends with a zero.
+        let h = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+                OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None,
+            )
+        };
+        Ok(Self(h.context("cannot control the virtual display: administrator rights are needed")?))
+    }
+
+    /// Adds or changes a screen, or takes it away if there is no size.
+    fn set(&self, index: usize, size: Option<(u32, u32)>, hz: u32) -> Result<()> {
+        let (w, h) = size.unwrap_or_default();
+        let (request, mut n) = ([index as u32, w, h, hz], 0);
+        // SAFETY: the buffer is as long as stated.
+        unsafe { DeviceIoControl(self.0, IOCTL_SET_SCREEN, Some(request.as_ptr().cast()), 16, None, 0, Some(&mut n), None) }
+            .with_context(|| format!("the virtual display refused {w}x{h}"))
+    }
+}
+
+/// The nodes of installed virtual display devices.
+fn nodes() -> Result<Vec<u32>> {
+    let mut found = vec![];
     // SAFETY: every buffer is passed with its size, and names end with a zero.
     unsafe {
         let (filter, flags) = (w!("ROOT\\DISPLAY"), CM_GETIDLIST_FILTER_ENUMERATOR);
@@ -83,39 +96,40 @@ fn device() -> Result<u32> {
                 && CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_HARDWAREID, None, Some(buf.as_mut_ptr().cast()), &mut size, 0) == CR_SUCCESS
                 && text(&buf).eq_ignore_ascii_case(HARDWARE_ID)
             {
-                return Ok(node);
+                found.push(node);
             }
         }
     }
-    bail!("the virtual display is not installed")
+    Ok(found)
 }
 
-fn restart() -> Result<()> {
-    let node = device()?;
-    // SAFETY: a valid device node; the device is enabled again whatever happens in between.
-    unsafe {
-        let off = CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK);
-        let on = CM_Enable_DevNode(node, 0);
-        ensure!(off == CR_SUCCESS && on == CR_SUCCESS, "cannot restart the virtual display (codes {}, {}): administrator rights are needed", off.0, on.0);
+/// Makes Windows trust the driver's certificate, which was made for this one build and cannot sign anything else.
+fn trust(cert: &[u8]) -> Result<()> {
+    for store in [w!("Root"), w!("TrustedPublisher")] {
+        // SAFETY: the store is closed after use, and the certificate is passed with its length.
+        unsafe {
+            let flags = CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT);
+            let s = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, CERT_QUERY_ENCODING_TYPE(0), None, flags, Some(store.as_ptr().cast()))
+                .context("administrator rights are needed")?;
+            let r = CertAddEncodedCertificateToStore(Some(s), X509_ASN_ENCODING, cert, CERT_STORE_ADD_REPLACE_EXISTING, None);
+            let _ = CertCloseStore(Some(s), 0);
+            r.context("cannot store the driver's certificate")?;
+        }
     }
     Ok(())
 }
 
-/// Installs the driver found in `dir` and creates the device. Windows asks whether to trust the driver's publisher.
+/// Installs the driver found in `dir` and creates the device.
 pub fn install(dir: &Path) -> Result<()> {
-    let inf = std::path::absolute(dir.join("MttVDD.inf"))?;
+    let inf = std::path::absolute(dir.join("slipdisplay.inf"))?;
     ensure!(inf.exists(), "{} is missing", inf.display());
-    let path = HSTRING::from(settings_dir().as_os_str());
-    write_settings(None, 60)?;
+    if let Ok(cert) = std::fs::read(dir.join("slipdisplay.cer")) {
+        trust(&cert)?;
+    }
     // SAFETY: valid strings and buffers with their sizes; the device list is freed at the end.
     unsafe {
-        let r = RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE, w!("SOFTWARE\\MikeTheTech\\VirtualDisplayDriver"), w!("VDDPATH"), REG_SZ.0,
-            Some(path.as_ptr().cast()), (path.len() as u32 + 1) * 2,
-        );
-        ensure!(r == ERROR_SUCCESS, "administrator rights are needed (code {})", r.0);
         let mut created = None;
-        if device().is_err() {
+        if nodes()?.is_empty() {
             let list = SetupDiCreateDeviceInfoList(Some(&GUID_DEVCLASS_DISPLAY), None)?;
             let mut d = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
             SetupDiCreateDeviceInfoW(list, w!("Display"), &GUID_DEVCLASS_DISPLAY, w!("Slipstream display"), None, DICD_GENERATE_ID, Some(&mut d))?;
@@ -138,10 +152,21 @@ pub fn install(dir: &Path) -> Result<()> {
 
 /// Removes the device. The driver files stay in Windows' store and do nothing.
 pub fn remove() -> Result<()> {
-    // SAFETY: a valid device node.
-    let r = unsafe { CM_Uninstall_DevNode(device()?, 0) };
-    ensure!(r == CR_SUCCESS, "cannot remove the virtual display (code {}): administrator rights are needed", r.0);
+    for node in nodes()? {
+        // SAFETY: a valid device node.
+        let r = unsafe { CM_Uninstall_DevNode(node, 0) };
+        ensure!(r == CR_SUCCESS, "cannot remove the virtual display (code {}): administrator rights are needed", r.0);
+    }
     Ok(())
+}
+
+/// Takes all virtual screens away.
+pub fn off() {
+    if let Ok(d) = Driver::open() {
+        for i in 0..MAX_SCREENS {
+            let _ = d.set(i, None, 0);
+        }
+    }
 }
 
 /// The screens in use and how they are arranged.
@@ -153,9 +178,9 @@ impl Layout {
             let (mut p, mut m) = (0, 0);
             // SAFETY: the arrays are as long as stated.
             unsafe {
-                ensure!(GetDisplayConfigBufferSizes(flags, &mut p, &mut m) == ERROR_SUCCESS, "cannot read the screen layout");
+                ensure!(GetDisplayConfigBufferSizes(flags, &mut p, &mut m).is_ok(), "cannot read the screen layout");
                 let (mut paths, mut modes) = (vec![Default::default(); p as usize], vec![Default::default(); m as usize]);
-                if QueryDisplayConfig(flags, &mut p, paths.as_mut_ptr(), &mut m, modes.as_mut_ptr(), None) == ERROR_SUCCESS {
+                if QueryDisplayConfig(flags, &mut p, paths.as_mut_ptr(), &mut m, modes.as_mut_ptr(), None).is_ok() {
                     paths.truncate(p as usize);
                     modes.truncate(m as usize);
                     return Ok(Self(paths, modes));
@@ -170,74 +195,217 @@ impl Layout {
         Self::query(QDC_ONLY_ACTIVE_PATHS)
     }
 
-    /// Applies the layout without saving it, so that a restart of Windows brings the real screens back.
-    pub fn apply(&self) -> Result<()> {
-        let flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    /// Applies the layout. Windows returns to a saved one whenever the same screens are connected.
+    pub fn apply(&self, save: bool) -> Result<()> {
+        let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+        if save {
+            flags |= SDC_SAVE_TO_DATABASE;
+        }
         // SAFETY: both arrays belong together.
         let r = unsafe { SetDisplayConfig(Some(&self.0), (!self.1.is_empty()).then_some(&self.1[..]), flags) };
         ensure!(r == 0, "Windows refused the screen layout (code {r})");
         Ok(())
     }
-}
 
-/// Makes the virtual screen the only one.
-fn only(name: &HSTRING) -> Result<()> {
-    let is_ours = |p: &DISPLAYCONFIG_PATH_INFO| {
-        let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-        s.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-        s.header.size = size_of_val(&s) as u32;
-        (s.header.adapterId, s.header.id) = (p.sourceInfo.adapterId, p.sourceInfo.id);
-        // SAFETY: the structure states its type and size.
-        unsafe { DisplayConfigGetDeviceInfo(&mut s.header) == 0 && text(&s.viewGdiDeviceName) == name.to_string() }
-    };
-    let now = Layout::current()?;
-    if now.0.len() == 1 && is_ours(&now.0[0]) {
-        return Ok(());
-    }
-    let all = Layout::query(QDC_ALL_PATHS)?;
-    let mut path = *all.0.iter().find(|p| p.targetInfo.targetAvailable.as_bool() && is_ours(p)).context("the virtual display is not ready")?;
-    path.flags = DISPLAYCONFIG_PATH_ACTIVE;
-    // Windows then picks a mode, which the caller replaces.
-    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    Layout(vec![path], vec![]).apply()
-}
-
-/// The offered mode of exactly this size with the lowest rate that is enough.
-fn matching(name: &HSTRING, want: Mode) -> Option<DEVMODEW> {
-    let all = (0..).map_while(|i| {
-        let mut m = dev_mode();
-        // SAFETY: a valid name, and the structure states its size.
-        unsafe { EnumDisplaySettingsW(name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut m) }.as_bool().then_some(m)
-    });
-    all.filter(|m| (m.dmPelsWidth, m.dmPelsHeight, m.dmBitsPerPel) == (want.width, want.height, 32))
-        // Enough first, then as little as possible; otherwise as much as possible.
-        .max_by_key(|m| if m.dmDisplayFrequency >= want.fps { (1, -(m.dmDisplayFrequency as i64)) } else { (0, m.dmDisplayFrequency.into()) })
-}
-
-/// Gives the virtual screen a mode and turns the others off.
-pub fn set_mode(want: Mode) -> Result<()> {
-    let start = Instant::now();
-    let mut name = find().context("the virtual display is gone")?;
-    if matching(&name, want).is_none() {
-        write_settings(Some((want.width, want.height)), want.fps)?;
-        restart()?;
-    }
-    // A restarted device takes a moment to come back, possibly under another name.
-    let mode = loop {
-        let ready = find().map(|n| (only(&n), n));
-        match ready {
-            Some((Ok(()), n)) => {
-                name = n;
-                if let Some(m) = matching(&name, want) {
-                    break m;
-                }
-            }
-            Some((Err(e), _)) if start.elapsed() > Duration::from_secs(8) => return Err(e),
-            _ => {}
+    /// Position and size of an active path's part of the desktop.
+    fn area(&self, p: &DISPLAYCONFIG_PATH_INFO) -> Option<DISPLAYCONFIG_SOURCE_MODE> {
+        // SAFETY: an active path's index leads to a source mode, which the type confirms.
+        unsafe {
+            let m = self.1.get(p.sourceInfo.Anonymous.modeInfoIdx as usize)?;
+            (m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE).then_some(m.Anonymous.sourceMode)
         }
-        ensure!(start.elapsed() < Duration::from_secs(8), "the virtual display does not offer {}x{}", want.width, want.height);
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    super::windows::apply_mode(&name, mode)
+    }
+
+    /// Whether these are exactly our screens, as wanted.
+    fn is(&self, want: &[ScreenMode], hz: u32) -> bool {
+        self.0.len() == want.len()
+            && self.0.iter().all(|p| {
+                let r = p.targetInfo.refreshRate;
+                let rate = (f64::from(r.Numerator) / f64::from(r.Denominator.max(1))).round() as u32;
+                index(p).and_then(|i| want.get(i)).zip(self.area(p)).is_some_and(|(w, a)| {
+                    (a.width, a.height, a.position.x, a.position.y) == (w.width, w.height, w.x, w.y) && rate == hz
+                })
+            })
+    }
+}
+
+/// Asks Windows for one of its display structures.
+fn info<T: Default>(kind: i32, adapter: LUID, id: u32) -> Option<T> {
+    let mut t = T::default();
+    // SAFETY: every structure used here starts with this header, which states the size.
+    unsafe {
+        let h = (&raw mut t).cast::<DISPLAYCONFIG_DEVICE_INFO_HEADER>();
+        *h = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind), size: size_of::<T>() as u32, adapterId: adapter, id };
+        (DisplayConfigGetDeviceInfo(h) == 0).then_some(t)
+    }
+}
+
+/// Which of our screens a path leads to, if any. The driver puts the number into the product code.
+fn index(p: &DISPLAYCONFIG_PATH_INFO) -> Option<usize> {
+    let t: DISPLAYCONFIG_TARGET_DEVICE_NAME = info(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0, p.targetInfo.adapterId, p.targetInfo.id)?;
+    let i = usize::from(t.edidProductCodeId).checked_sub(0x5100)?;
+    (i < MAX_SCREENS && text(&t.monitorFriendlyDeviceName) == "Slipstream").then_some(i)
+}
+
+/// Shows the desktop on our screens only, straight in the wanted sizes. False while a screen has not appeared.
+fn show(want: &[ScreenMode], hz: u32) -> Result<bool> {
+    let all = Layout::query(QDC_ALL_PATHS)?;
+    let (mut paths, mut modes) = (vec![], vec![]);
+    for (i, w) in want.iter().enumerate() {
+        let fits = |p: &&DISPLAYCONFIG_PATH_INFO| {
+            p.targetInfo.targetAvailable.as_bool() && p.sourceInfo.id == i as u32 && index(p) == Some(i)
+        };
+        let Some(mut p) = all.0.iter().find(fits).copied() else { return Ok(false) };
+        let rate = |per: u32| DISPLAYCONFIG_RATIONAL { Numerator: hz * per, Denominator: 1 };
+        let size = DISPLAYCONFIG_2DREGION { cx: w.width, cy: w.height };
+        p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        p.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
+        p.targetInfo.Anonymous.modeInfoIdx = modes.len() as u32 + 1;
+        p.targetInfo.refreshRate = rate(1);
+        p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+        p.targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
+        p.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+        modes.push(DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            id: p.sourceInfo.id,
+            adapterId: p.sourceInfo.adapterId,
+            Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                    width: w.width,
+                    height: w.height,
+                    pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                    position: POINTL { x: w.x, y: w.y },
+                },
+            },
+        });
+        // The exact signal, because Windows does not list the driver's newest size until the next time.
+        let signal = DISPLAYCONFIG_VIDEO_SIGNAL_INFO {
+            pixelRate: u64::from(hz) * u64::from(w.width) * u64::from(w.height),
+            hSyncFreq: rate(w.height),
+            vSyncFreq: rate(1),
+            activeSize: size,
+            totalSize: size,
+            Anonymous: DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0 { videoStandard: 255 | 1 << 16 },
+            scanLineOrdering: DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE,
+        };
+        modes.push(DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
+            id: p.targetInfo.id,
+            adapterId: p.targetInfo.adapterId,
+            Anonymous: DISPLAYCONFIG_MODE_INFO_0 { targetMode: DISPLAYCONFIG_TARGET_MODE { targetVideoSignalInfo: signal } },
+        });
+        paths.push(p);
+    }
+    // Saving this is safe: without the host our screens are gone, and Windows goes by what it knows about the others.
+    Layout(paths, modes).apply(true)?;
+    Ok(true)
+}
+
+/// What Windows calls scaling, in percent.
+const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// Windows states scaling as steps from what it recommends, and recommends something else for every size. Reading and
+/// setting these is how its own Settings app does it.
+#[repr(C)]
+#[derive(Default)]
+struct Scaling {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min: i32,
+    now: i32,
+    max: i32,
+}
+
+fn scale(p: &DISPLAYCONFIG_PATH_INFO) -> Option<u32> {
+    let s: Scaling = info(-3, p.sourceInfo.adapterId, p.sourceInfo.id)?;
+    SCALES.get(usize::try_from(s.now - s.min).ok()?).copied()
+}
+
+fn set_scale(p: &DISPLAYCONFIG_PATH_INFO, percent: u32) {
+    #[repr(C)]
+    struct Set {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        steps: i32,
+    }
+    let Some(s) = info::<Scaling>(-3, p.sourceInfo.adapterId, p.sourceInfo.id) else { return };
+    let near = (0..SCALES.len()).min_by_key(|i| SCALES[*i].abs_diff(percent)).unwrap_or(0);
+    let steps = (near as i32 + s.min).clamp(s.min, s.max);
+    if steps != s.now {
+        let header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(-4), size: size_of::<Set>() as u32, ..s.header };
+        // SAFETY: the structure states its size. Failure leaves the scaling as it is.
+        unsafe { DisplayConfigSetDeviceInfo(&Set { header, steps }.header) };
+    }
+}
+
+/// Keeps each screen's scaling as it was last wanted, by the viewer or in Windows' settings.
+#[derive(Default)]
+pub struct Scales([Option<Kept>; MAX_SCREENS]);
+
+#[derive(Clone, Copy)]
+struct Kept {
+    wanted: u32,
+    /// What Windows made of it. A small screen does not get a large scale, but must not lose it for later either.
+    got: u32,
+    /// What the viewer asked for last.
+    asked: u32,
+}
+
+/// Whether the screens are as wanted and stay so for a moment.
+fn settled(want: &[ScreenMode], hz: u32) -> bool {
+    (0..8).all(|i| {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Layout::current().is_ok_and(|l| l.is(want, hz))
+    })
+}
+
+/// Arranges the desktop on virtual screens and turns all others off.
+pub fn set(want: &[ScreenMode], hz: u32, scales: &mut Scales) -> Result<()> {
+    // Windows takes orders about the screens only from the desktop that is showing, such as the login screen.
+    super::windows::follow_desktop();
+    ensure!((1..=MAX_SCREENS).contains(&want.len()), "up to {MAX_SCREENS} screens are possible");
+    let now = Layout::current()?;
+    // Whoever changed the scaling in Windows' settings wants to keep it.
+    for p in &now.0 {
+        if let (Some(i), Some(s)) = (index(p), scale(p)) {
+            if let Some(k) = scales.0[i].as_mut().filter(|k| k.got != s) {
+                (k.wanted, k.got) = (s, s);
+            }
+        }
+    }
+    if !now.is(want, hz) {
+        let driver = Driver::open()?;
+        // All screens are connected from the start, used or not: whenever one comes or goes, Windows arranges them anew
+        // by its own ideas.
+        for i in 0..MAX_SCREENS {
+            driver.set(i, want.get(i).map(|w| (w.width, w.height)).or(Some((1920, 1080))), hz)?;
+        }
+        let start = Instant::now();
+        loop {
+            let shown = show(want, hz);
+            // The new sizes take a moment to get around, and may make Windows arrange the screens anew.
+            if matches!(shown, Ok(true)) && settled(want, hz) {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                shown?;
+                bail!("the virtual display did not take the new size");
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    for p in &Layout::current()?.0 {
+        let Some(i) = index(p).filter(|i| *i < want.len()) else { continue };
+        let asked = want[i].scale;
+        let wanted = match scales.0[i] {
+            Some(k) if k.asked == asked || asked == 0 => Some(k.wanted),
+            _ if asked != 0 => Some(asked),
+            _ => scale(p),
+        };
+        if let Some(wanted) = wanted {
+            set_scale(p, wanted);
+            scales.0[i] = Some(Kept { wanted, got: scale(p).unwrap_or(wanted), asked });
+        }
+    }
+    Ok(())
 }

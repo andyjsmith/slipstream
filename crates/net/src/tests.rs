@@ -1,9 +1,18 @@
 use super::*;
-use slip_proto::{ClientMsg, Codec, FrameHeader, StreamInfo};
+use slip_proto::{Auth, ClientMsg, Codec, FrameHeader, RejectKind, StreamInfo};
 use tokio::sync::mpsc;
 
 fn info() -> StreamInfo {
-    StreamInfo { width: 1920, height: 1080, max_fps: 60, codec: Codec::H264 }
+    StreamInfo { max_fps: 60, codec: Codec::H264, max_screens: 1, host: "h".into(), desktop: "d".into() }
+}
+
+/// Lets in who has the token, as the host does.
+async fn accept(incoming: quinn::Incoming, id: &Identity) -> anyhow::Result<Accepted> {
+    let k = greet(incoming, Codec::H264).await?;
+    match &k.hello.auth {
+        Auth::Token(t) if id.is_token(t) => k.welcome(info()).await,
+        _ => Err(k.reject(RejectKind::Login, "wrong pairing key").await),
+    }
 }
 
 fn frame(seq: u64, keyframe: bool) -> Frame {
@@ -56,7 +65,7 @@ async fn full_exchange_over_loopback() {
     let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
     let addr = ep.local_addr().unwrap();
     let host = tokio::spawn(async move {
-        let a = accept(ep.accept().await.unwrap(), &id, &info()).await.unwrap();
+        let a = accept(ep.accept().await.unwrap(), &id).await.unwrap();
         let big = vec![7u8; 3_000_000];
         for seq in 0..20 {
             let h = FrameHeader { seq, keyframe: seq == 0, ..Default::default() };
@@ -67,7 +76,7 @@ async fn full_exchange_over_loopback() {
         assert!(read_msg::<ClientMsg>(&mut s).await.unwrap().is_none());
         msg
     });
-    let c = Client::connect(addr, &key, Default::default(), None).await.unwrap();
+    let c = Client::connect(addr, &key, Default::default(), &[]).await.unwrap();
     assert_eq!(c.info, info());
     let mut frames = c.frames();
     for seq in 0..20 {
@@ -76,9 +85,9 @@ async fn full_exchange_over_loopback() {
         assert_eq!(f.data.len(), if seq % 5 == 0 { 3_000_000 } else { 100 });
     }
     let mut s = c.conn.open_uni().await.unwrap();
-    write_msg(&mut s, &ClientMsg::Ack { seq: 19 }).await.unwrap();
+    write_msg(&mut s, &ClientMsg::Ack { screen: 0, seq: 19 }).await.unwrap();
     s.finish().unwrap();
-    assert_eq!(host.await.unwrap(), ClientMsg::Ack { seq: 19 });
+    assert_eq!(host.await.unwrap(), ClientMsg::Ack { screen: 0, seq: 19 });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -88,15 +97,61 @@ async fn wrong_token_and_wrong_certificate_are_refused() {
     let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
     let addr = ep.local_addr().unwrap();
     let host = tokio::spawn(async move {
-        let first = accept(ep.accept().await.unwrap(), &id, &info()).await.is_err();
-        let second = accept(ep.accept().await.unwrap(), &id, &info()).await.is_err();
+        let first = accept(ep.accept().await.unwrap(), &id).await.is_err();
+        let second = accept(ep.accept().await.unwrap(), &id).await.is_err();
         first && second
     });
     let bad_token = PairingKey { token: [1; 32], ..good.clone() };
-    let e = Client::connect(addr, &bad_token, Default::default(), None).await.err().unwrap();
+    let e = Client::connect(addr, &bad_token, Default::default(), &[]).await.err().unwrap();
     assert!(e.to_string().contains("wrong pairing key"), "{e:#}");
     let bad_cert = PairingKey { fingerprint: [1; 32], ..good };
-    let e = Client::connect(addr, &bad_cert, Default::default(), None).await.err().unwrap();
-    assert!(format!("{e:#}").contains("does not match"), "{e:#}");
+    let e = Client::connect(addr, &bad_cert, Default::default(), &[]).await.err().unwrap();
+    assert!(e.is::<WrongHost>(), "{e:#}");
     assert!(host.await.unwrap());
+}
+
+#[tokio::test]
+async fn screens_do_not_hold_each_other_up() {
+    let (tx, rx) = mpsc::channel(8);
+    let on = |screen, mut f: Frame| {
+        f.header.screen = screen;
+        f
+    };
+    // Screen 1 lacks its frame 1; screen 0 goes on. Then screen 1 starts over.
+    for f in [on(1, frame(0, true)), on(1, frame(2, false)), on(0, frame(0, true)), on(0, frame(1, false)), on(1, frame(0, true)), on(9, frame(0, true))] {
+        tx.send(f).await.unwrap();
+    }
+    drop(tx);
+    let mut r = FrameReceiver::new(rx);
+    let mut got = vec![];
+    while let Some(f) = r.recv().await {
+        got.push((f.header.screen, f.header.seq));
+    }
+    assert_eq!(got, [(1, 0), (0, 0), (0, 1), (1, 0)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_leads_to_the_other_endpoint_from_the_same_port() {
+    let (door, desk) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let ep = listen(([127, 0, 0, 1], 0).into(), &door).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let host = tokio::spawn(async move {
+        let mut k = greet(ep.accept().await.unwrap(), Codec::H264).await.unwrap();
+        let first = k.conn.remote_address();
+        assert_eq!(k.hello.auth, Auth::Password { user: "ann".into(), password: "pw".into() });
+        k.wait("starting").await.unwrap();
+        ep.set_server_config(Some(server::config(&desk).unwrap()));
+        let key = desk.pairing_key();
+        tokio::spawn(async move { k.handoff(&key).await });
+        let a = accept(ep.accept().await.unwrap(), &desk).await.unwrap();
+        assert_eq!(a.conn.remote_address(), first);
+        a.conn.closed().await;
+    });
+    let d = Client::dial(addr, None).await.unwrap();
+    let mut waits = vec![];
+    let auth = Auth::Password { user: "ann".into(), password: "pw".into() };
+    let c = d.login(auth, Default::default(), &[], |w| waits.push(w.to_string())).await.unwrap();
+    assert_eq!((waits, c.info.clone()), (vec!["starting".to_string()], info()));
+    c.conn.close(0u32.into(), b"");
+    host.await.unwrap();
 }

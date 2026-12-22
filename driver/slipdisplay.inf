@@ -1,0 +1,64 @@
+; Slipstream's virtual display
+[Version]
+PnpLockdown = 1
+Signature = "$Windows NT$"
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Class = Display
+ClassVer = 2.0
+Provider = %Name%
+CatalogFile = slipdisplay.cat
+DriverVer = 01/01/2026,1.0.0.0
+
+[Manufacturer]
+%Name% = Standard,NTamd64
+
+[Standard.NTamd64]
+%Device% = Install, Root\SlipDisplay
+
+[SourceDisksFiles]
+slipdisplay.dll = 1
+
+[SourceDisksNames]
+1 = %Name%
+
+[DestinationDirs]
+Files = 12,UMDF
+
+[Files]
+slipdisplay.dll
+
+[Install.NT]
+CopyFiles = Files
+
+[Install.NT.hw]
+AddReg = Settings
+
+[Settings]
+HKR,,"UpperFilters",0x00010000,"IndirectKmd"
+HKR,"WUDF","DeviceGroupId",0,"SlipDisplayGroup"
+; Only Windows itself and administrators may add screens.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[Install.NT.Services]
+AddService = WUDFRd,0x000001fa,Reflector
+
+[Install.NT.Wdf]
+UmdfService = SlipDisplay,Library
+UmdfServiceOrder = SlipDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[Library]
+UmdfLibraryVersion = 2.25.0
+ServiceBinary = %12%\UMDF\slipdisplay.dll
+UmdfExtensions = IddCx0102
+
+[Reflector]
+DisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[Strings]
+Name = "Slipstream"
+Device = "Slipstream display"

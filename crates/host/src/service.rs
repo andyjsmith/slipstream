@@ -1,0 +1,395 @@
+//! The system service on Linux. It runs as root, checks logins, and gives every user a desktop session of their own.
+//!
+//! The service itself never touches a desktop. It starts `slip-session` as the user, the way a login screen would, and
+//! once someone is let in it passes that user's host an open socket. From then on the viewer talks to the user's own
+//! process directly: the kernel prefers a socket that is connected to the sender over the one that listens to all.
+
+use crate::{
+    login::Login,
+    share::{Host, host_name},
+    Args,
+};
+use anyhow::{bail, ensure, Context, Result};
+use slip_net::{Accepted, Identity, Knock, PairingKey};
+use slip_proto::{Auth, Codec, RejectKind};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString},
+    io::{Read, Write},
+    mem::MaybeUninit,
+    net::{SocketAddr, UdpSocket},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{fs::{DirBuilderExt, MetadataExt}, net::{UnixListener, UnixStream}, process::CommandExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+
+/// One folder per user, which only root and that user can enter.
+const RUN: &str = "/run/slipstream";
+
+struct User {
+    name: String,
+    uid: u32,
+    gid: u32,
+    home: PathBuf,
+    shell: PathBuf,
+}
+
+fn user(name: &str) -> Option<User> {
+    let mut buf = vec![0 as libc::c_char; 16384];
+    let (mut p, mut found) = (MaybeUninit::<libc::passwd>::uninit(), std::ptr::null_mut());
+    let c = CString::new(name).ok()?;
+    // SAFETY: the buffer is as long as stated, and the result is read only if the call says it is valid.
+    unsafe {
+        if libc::getpwnam_r(c.as_ptr(), p.as_mut_ptr(), buf.as_mut_ptr(), buf.len(), &mut found) != 0 || found.is_null() {
+            return None;
+        }
+        let p = p.assume_init();
+        let text = |s| CStr::from_ptr(s).to_string_lossy().into_owned();
+        let shell = Some(text(p.pw_shell)).filter(|s| !s.is_empty()).unwrap_or("/bin/sh".into());
+        Some(User { name: text(p.pw_name), uid: p.pw_uid, gid: p.pw_gid, home: text(p.pw_dir).into(), shell: shell.into() })
+    }
+}
+
+/// Opens a UDP socket that shares its address with others of this service. With `to`, it only hears that one sender.
+fn socket(at: SocketAddr, to: Option<SocketAddr>) -> Result<UdpSocket> {
+    let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
+    // SAFETY: a fresh socket, owned from here on; options are plain integers.
+    let s = unsafe {
+        let fd = libc::socket(family, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        ensure!(fd >= 0, "cannot open a socket");
+        let on: libc::c_int = 1;
+        for option in [libc::SO_REUSEADDR, libc::SO_REUSEPORT] {
+            libc::setsockopt(fd, libc::SOL_SOCKET, option, (&raw const on).cast(), 4);
+        }
+        UdpSocket::from_raw_fd(fd)
+    };
+    let mut raw = MaybeUninit::<libc::sockaddr_storage>::zeroed();
+    // SAFETY: the storage has room for either kind of address.
+    let bound = unsafe {
+        let len = match at {
+            SocketAddr::V4(a) => {
+                let r = raw.as_mut_ptr().cast::<libc::sockaddr_in>();
+                (*r).sin_family = libc::AF_INET as _;
+                (*r).sin_port = a.port().to_be();
+                (*r).sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+                size_of::<libc::sockaddr_in>()
+            }
+            SocketAddr::V6(a) => {
+                let r = raw.as_mut_ptr().cast::<libc::sockaddr_in6>();
+                (*r).sin6_family = libc::AF_INET6 as _;
+                (*r).sin6_port = a.port().to_be();
+                (*r).sin6_addr.s6_addr = a.ip().octets();
+                size_of::<libc::sockaddr_in6>()
+            }
+        };
+        libc::bind(s.as_raw_fd(), raw.as_ptr().cast(), len as u32)
+    };
+    ensure!(bound == 0, "listen on {at}: {}", std::io::Error::last_os_error());
+    if let Some(to) = to {
+        s.connect(to)?;
+    }
+    Ok(s)
+}
+
+/// Sends an open file along with some bytes.
+fn send_with_fd(s: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
+    let mut control = [0u64; 4];
+    let mut part = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+    // SAFETY: the message points at live buffers of the stated sizes, and the control buffer has room for one file.
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&mut part, 1);
+        (m.msg_control, m.msg_controllen) = (control.as_mut_ptr().cast(), libc::CMSG_SPACE(4) as _);
+        let c = libc::CMSG_FIRSTHDR(&m);
+        ((*c).cmsg_level, (*c).cmsg_type, (*c).cmsg_len) = (libc::SOL_SOCKET, libc::SCM_RIGHTS, libc::CMSG_LEN(4) as _);
+        libc::CMSG_DATA(c).cast::<i32>().write_unaligned(fd);
+        ensure!(libc::sendmsg(s.as_raw_fd(), &m, libc::MSG_NOSIGNAL) == data.len() as isize, "cannot pass on the connection");
+    }
+    Ok(())
+}
+
+fn receive_with_fd(s: &UnixStream, data: &mut [u8]) -> Result<OwnedFd> {
+    let mut control = [0u64; 4];
+    let mut part = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+    // SAFETY: as above. The received file is owned right away.
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&mut part, 1);
+        (m.msg_control, m.msg_controllen) = (control.as_mut_ptr().cast(), 32);
+        let n = libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC);
+        let c = libc::CMSG_FIRSTHDR(&m);
+        ensure!(!c.is_null() && (*c).cmsg_type == libc::SCM_RIGHTS, "no socket came along");
+        let fd = OwnedFd::from_raw_fd(libc::CMSG_DATA(c).cast::<i32>().read_unaligned());
+        ensure!(n == data.len() as isize, "the message is cut short");
+        Ok(fd)
+    }
+}
+
+/// Which user is at the other end.
+fn peer(s: &UnixStream) -> Option<u32> {
+    let (mut c, mut len) = (libc::ucred { pid: 0, uid: 0, gid: 0 }, size_of::<libc::ucred>() as u32);
+    // SAFETY: the structure is as large as stated.
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut c).cast(), &mut len) };
+    (r == 0).then_some(c.uid)
+}
+
+/// The side of the user's host: takes the sockets that the service passes on.
+pub fn inner(listener: UnixListener, host: Arc<Host>, viewers: mpsc::Sender<Accepted>) -> Result<()> {
+    let rt = tokio::runtime::Handle::current();
+    std::thread::Builder::new().name("service".into()).spawn(move || {
+        for s in listener.incoming().flatten() {
+            let (host, viewers, _rt) = (host.clone(), viewers.clone(), rt.enter());
+            let take = || -> Result<()> {
+                ensure!(peer(&s) == Some(0), "only the system service may ask");
+                s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                // A key for this one connection.
+                let id = Identity::generate()?;
+                let key = id.pairing_key();
+                (&s).write_all(&[key.token, key.fingerprint].concat())?;
+                let mut go = [0u8; 1];
+                let socket = UdpSocket::from(receive_with_fd(&s, &mut go)?);
+                socket.set_nonblocking(true)?;
+                let endpoint = slip_net::listen_on(socket, &id)?;
+                rt.spawn(async move {
+                    let accept = async {
+                        let knock = slip_net::greet(endpoint.accept().await.context("the socket closed")?, Codec::H264).await?;
+                        match &knock.hello.auth {
+                            Auth::Token(t) if id.is_token(t) => knock.welcome(host.info()).await,
+                            _ => Err(knock.reject(RejectKind::Login, "Wrong key.").await),
+                        }
+                    };
+                    match tokio::time::timeout(Duration::from_secs(10), accept).await.context("the viewer did not come") {
+                        Ok(Ok(a)) => {
+                            let conn = a.conn.clone();
+                            let _ = viewers.send(a).await;
+                            conn.closed().await;
+                        }
+                        Ok(Err(e)) | Err(e) => eprintln!("viewer: {e:#}"),
+                    }
+                    endpoint.wait_idle().await;
+                });
+                Ok(())
+            };
+            if let Err(e) = take() {
+                eprintln!("service: {e:#}");
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Listens for the service on a socket that belongs to this user.
+pub fn inner_listener(path: &Path) -> Result<UnixListener> {
+    let _ = std::fs::remove_file(path);
+    UnixListener::bind(path).with_context(|| format!("listen on {}", path.display()))
+}
+
+type Sessions = Arc<Mutex<HashMap<u32, Arc<tokio::sync::Mutex<Option<Child>>>>>>;
+
+/// The service itself.
+pub async fn run(args: Args, id: Identity) -> Result<()> {
+    // SAFETY: cannot fail.
+    ensure!(unsafe { libc::geteuid() } == 0, "the service has to run as root");
+    let addr: SocketAddr = (args.bind, args.port).into();
+    let listening = socket(addr, None)?;
+    listening.set_nonblocking(true)?;
+    let endpoint = slip_net::listen_on(listening, &id)?;
+    eprintln!("slip-host service on {addr}: waiting for logins to {}", host_name());
+    let sessions = Sessions::default();
+    let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let incoming = incoming.context("network endpoint closed")?;
+                let (sessions, from) = (sessions.clone(), incoming.remote_address());
+                tokio::spawn(async move {
+                    if let Err(e) = welcome(incoming, addr, &sessions).await {
+                        eprintln!("{from}: {e:#}");
+                    }
+                });
+            }
+            _ = stop.recv() => break,
+            _ = tokio::signal::ctrl_c() => break,
+        }
+    }
+    // Ends the desktops too; each session tidies up after itself.
+    let all: Vec<_> = sessions.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    for s in &all {
+        if let Some(c) = s.lock().await.as_ref() {
+            // SAFETY: a child of ours that was not waited for yet, so the number still belongs to it.
+            unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+        }
+    }
+    for s in all {
+        if let Some(mut c) = s.lock().await.take() {
+            let _ = tokio::task::spawn_blocking(move || c.wait()).await;
+        }
+    }
+    Ok(())
+}
+
+async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions: &Sessions) -> Result<()> {
+    let mut knock = slip_net::greet(incoming, Codec::H264).await?;
+    let from = knock.conn.remote_address();
+    let Auth::Password { user: name, password } = knock.hello.auth.clone() else {
+        return Err(knock.reject(RejectKind::Login, "Log in with an account of this computer.").await);
+    };
+    let (n, p) = (name.clone(), password.clone());
+    let checked = tokio::task::spawn_blocking(move || crate::login::check_with(&n, &p, |n, p| Login::new(n, p).map(|l| l.user.clone()))).await?;
+    let user = match checked.map(|n| user(&n)) {
+        Ok(Some(u)) if u.uid != 0 => u,
+        Ok(_) => return Err(knock.reject(RejectKind::Login, "This account cannot have a desktop.").await),
+        Err(why) => return Err(knock.reject(RejectKind::Login, &why).await),
+    };
+    eprintln!("{from}: {} logged in", user.name);
+    let slot = sessions.lock().unwrap_or_else(|e| e.into_inner()).entry(user.uid).or_default().clone();
+    // One start at a time for each user. Whoever comes second finds the session running.
+    let mut session = slot.lock().await;
+    match reach(&user, &password, &mut session, &mut knock).await {
+        Ok((s, key)) => {
+            let conn = knock.conn.clone();
+            knock.handoff(&key).await;
+            // Until here the client's packets belong to the old connection.
+            let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+            send_with_fd(&s, &[1], socket(addr, Some(from))?.as_raw_fd())
+        }
+        Err(e) => {
+            eprintln!("{}: {e:#}", user.name);
+            Err(knock.reject(RejectKind::Other, &format!("Your desktop did not start: {e:#}")).await)
+        }
+    }
+}
+
+/// Finds the user's host, starting a session if there is none, and gets a key for one connection.
+async fn reach(user: &User, password: &str, session: &mut Option<Child>, knock: &mut Knock) -> Result<(UnixStream, PairingKey)> {
+    let dir = Path::new(RUN).join(user.uid.to_string());
+    let path = dir.join("host");
+    let ask = || -> Result<(UnixStream, PairingKey)> {
+        let mut s = UnixStream::connect(&path)?;
+        ensure!(peer(&s) == Some(user.uid), "someone else answers for {}", user.name);
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let (mut token, mut fingerprint) = ([0u8; 32], [0u8; 32]);
+        s.read_exact(&mut token)?;
+        s.read_exact(&mut fingerprint)?;
+        Ok((s, PairingKey { token, fingerprint }))
+    };
+    if let Ok(found) = ask() {
+        return Ok(found);
+    }
+    let running = |c: &mut Option<Child>| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+    if !running(session) {
+        knock.wait("Starting your desktop...").await?;
+        prepare(&dir, user)?;
+        *session = Some(start(user, password, &path)?);
+    }
+    let begun = Instant::now();
+    loop {
+        if let Ok(found) = ask() {
+            return Ok(found);
+        }
+        if !running(session) {
+            let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+            bail!("{}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the session ended at once"));
+        }
+        ensure!(begun.elapsed() < Duration::from_secs(60), "it takes too long");
+        ensure!(knock.conn.close_reason().is_none(), "the viewer left");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn prepare(dir: &Path, user: &User) -> Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(RUN)?;
+    if !dir.exists() {
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+        std::os::unix::fs::chown(dir, Some(user.uid), Some(user.gid))?;
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    ensure!(m.is_dir() && m.uid() == user.uid, "{} is not the user's", dir.display());
+    Ok(())
+}
+
+/// Starts the helper that opens the session. It gets the password on its input, never on its command line.
+fn start(user: &User, password: &str, path: &Path) -> Result<Child> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--open-session", &user.name, "--inner"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().context("no input")?.write_all(password.as_bytes())?;
+    Ok(child)
+}
+
+/// The helper: opens a login session, runs the desktop in it as the user, and closes it afterwards. A process of its
+/// own, because the system books a session on whoever opens it.
+pub fn open_session(name: &str, path: &Path) -> Result<()> {
+    let mut password = String::new();
+    std::io::stdin().read_to_string(&mut password)?;
+    let user = user(name).context("no such user")?;
+    let mut login = Login::new(name, &password).map_err(anyhow::Error::msg)?;
+    drop(password);
+    // SAFETY: cannot fail in a way that matters.
+    unsafe { libc::setsid() };
+    let env = login.open_session(&[("XDG_SESSION_CLASS", "user"), ("XDG_SESSION_TYPE", "wayland")]).map_err(anyhow::Error::msg)?;
+    let log = {
+        let p = path.with_file_name("log");
+        let _ = std::fs::remove_file(&p);
+        let f = std::fs::File::options().write(true).create_new(true).open(&p)?;
+        std::os::unix::fs::fchown(&f, Some(user.uid), Some(user.gid))?;
+        f
+    };
+    let locale = ["/etc/locale.conf", "/etc/default/locale"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let locale = locale.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()));
+    let script = format!("exec slip-session --inner '{}'", path.display());
+    let (gid, uid, cname) = (user.gid, user.uid, CString::new(user.name.clone())?);
+    let mut c = Command::new(&user.shell);
+    c.args(["-l", "-c", &script])
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin")
+        .envs(locale.filter(|(k, _)| k == "LANG" || k == "LANGUAGE" || k.starts_with("LC_")))
+        .envs(env)
+        .envs([("USER", &user.name), ("LOGNAME", &user.name)])
+        .env("HOME", &user.home)
+        .env("SHELL", &user.shell)
+        .current_dir(if user.home.is_dir() { &user.home } else { Path::new("/") })
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // SAFETY: only system calls that are allowed between fork and exec, on data made before.
+    unsafe {
+        c.pre_exec(move || {
+            let ok = libc::initgroups(cname.as_ptr(), gid as _) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0;
+            if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    let mut child = c.spawn().with_context(|| format!("run {}", user.shell.display()))?;
+    let pid = child.id() as i32;
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = over.clone();
+    // Passes the wish to stop on to the desktop, and waits for it to end.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let guard = std::thread::spawn(move || {
+        rt.block_on(async {
+            use tokio::signal::unix::{signal, SignalKind};
+            let Ok(mut s) = signal(SignalKind::terminate()) else { return };
+            loop {
+                tokio::select! {
+                    // SAFETY: the child is waited for only below, after which `over` is set.
+                    _ = s.recv() => if !seen.load(std::sync::atomic::Ordering::SeqCst) { unsafe { libc::kill(pid, libc::SIGTERM); } },
+                    () = tokio::time::sleep(Duration::from_millis(300)) => if seen.load(std::sync::atomic::Ordering::SeqCst) { return },
+                }
+            }
+        });
+    });
+    let status = child.wait()?;
+    over.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = guard.join();
+    drop(login);
+    ensure!(status.success(), "the session ended with {status}");
+    Ok(())
+}

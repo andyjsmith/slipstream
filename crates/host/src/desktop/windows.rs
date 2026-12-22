@@ -1,12 +1,14 @@
 //! The Windows desktop as it is on the main screen: Desktop Duplication for the picture, SendInput for input.
 
-use super::{cursor_shape::{to_bgra, Kind}, virtual_display::{self, dev_mode, Layout}, Desktop, Mode};
+use super::{
+    cursor_shape::{to_bgra, Kind}, one_screen, virtual_display::{self, Layout, Scales}, Arrangement, Desktop, ScreenMode,
+};
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::{counter_us, monotonic_us},
-    Sink,
+    Sink, Sinks,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use slip_proto::{keys, ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::BTreeSet,
@@ -25,57 +27,87 @@ use windows::{
 };
 
 pub fn open(fps: u32) -> Result<Desktop> {
-    let before = Layout::current()?;
-    let keep = Box::new(Restore(before));
-    if virtual_display::find().is_some() {
+    let keep = Box::new(Restore(Layout::current()?));
+    let ours = virtual_display::installed();
+    let mut scales = Scales::default();
+    if ours {
         // Tried again as soon as a viewer says which size it wants.
-        if let Err(e) = virtual_display::set_mode(Mode { width: 1920, height: 1080, fps: fps.min(60) }) {
+        if let Err(e) = virtual_display::set(&one_screen(1920, 1080), fps.min(60), &mut scales) {
             eprintln!("cannot use the virtual display: {e:#}");
         }
     }
-    let (_, _, d) = main_output()?;
-    let r = d.DesktopCoordinates;
+    let screens = outputs()?;
+    let arranged = Arrangement::new(screens.clone());
+    let (for_capture, for_input) = (arranged.clone(), arranged.clone());
     let fps = Arc::new(AtomicU32::new(60));
     let rate = fps.clone();
     Ok(Desktop {
         name: "Windows",
-        size: ((r.right - r.left) as u32, (r.bottom - r.top) as u32),
-        capture: Box::new(move |sink| capture(sink, &rate)),
+        max_screens: if ours { virtual_display::MAX_SCREENS } else { screens.len().min(slip_proto::MAX_SCREENS) },
+        screens: screens[..1].to_vec(),
+        capture: Box::new(move |sinks| capture_all(&sinks, &rate, &for_capture)),
         clipboard: Box::new(slip_clipboard::windows::run),
-        input: Box::new(input),
-        set_mode: Box::new(move |m| {
-            fps.store(m.fps, Relaxed);
-            set_mode(m)
+        input: Box::new(move |rx| input(rx, &for_input)),
+        set_mode: Box::new(move |want, hz| {
+            fps.store(hz, Relaxed);
+            if virtual_display::installed() {
+                virtual_display::set(want, hz, &mut scales)?;
+            } else if let [one] = want {
+                closest_mode(*one, hz)?;
+            }
+            arranged.set(outputs()?.into_iter().take(want.len()).collect());
+            Ok(())
         }),
         keep,
     })
 }
 
-/// The screen at the origin, which is always the main one, and the graphics card it belongs to.
-fn main_output() -> Result<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)> {
-    // SAFETY: COM calls without special requirements.
+/// Every screen in use.
+fn all_outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)>> {
+    let mut all = vec![];
+    // SAFETY: plain COM calls; a fresh factory sees screens that appeared since.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
         for a in (0..).map_while(|i| factory.EnumAdapters1(i).ok()) {
             for o in (0..).map_while(|i| a.EnumOutputs(i).ok()) {
                 let d = o.GetDesc()?;
-                if d.AttachedToDesktop.as_bool() && (d.DesktopCoordinates.left, d.DesktopCoordinates.top) == (0, 0) {
-                    return Ok((a, o.cast()?, d));
+                // The same screen can show up under a second adapter that draws for it.
+                let known = |x: &(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)| x.2.DeviceName == d.DeviceName;
+                if d.AttachedToDesktop.as_bool() && !all.iter().any(known) {
+                    all.push((a.clone(), o.cast()?, d));
                 }
             }
         }
     }
-    bail!("no screen found: run this in a logged-in session, not as a service")
+    let at = |d: &DXGI_OUTPUT_DESC| (d.DesktopCoordinates.left, d.DesktopCoordinates.top);
+    // The main screen is always at 0, 0. The others follow by name, which keeps virtual ones in order.
+    all.sort_by_key(|(.., d)| (at(d) != (0, 0), d.DeviceName));
+    ensure!(!all.is_empty(), "no screen found: run this in a logged-in session, not as a service");
+    Ok(all)
+}
+
+fn outputs() -> Result<Vec<ScreenMode>> {
+    Ok(all_outputs()?.iter().map(|(.., d)| {
+        let r = d.DesktopCoordinates;
+        ScreenMode { x: r.left, y: r.top, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, scale: 0 }
+    }).collect())
+}
+
+fn output_at(s: ScreenMode) -> Result<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)> {
+    let here = |d: &DXGI_OUTPUT_DESC| (d.DesktopCoordinates.left, d.DesktopCoordinates.top) == (s.x, s.y);
+    all_outputs()?.into_iter().find(|(.., d)| here(d)).context("the screen is gone")
 }
 
 /// Lets the current thread reach the desktop now shown, which differs for logins and admin prompts.
 /// Windows grants that only to the system account; otherwise nothing changes.
-fn follow_desktop() {
+pub(super) fn follow_desktop() {
+    thread_local!(static HELD: std::cell::Cell<Option<HDESK>> = const { std::cell::Cell::new(None) });
     // SAFETY: the handle stays open while the thread uses it, and the one it replaces is closed after.
     unsafe {
         if let Ok(now) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0)) {
-            if SetThreadDesktop(now).is_err() {
-                let _ = CloseDesktop(now);
+            let done = if SetThreadDesktop(now).is_ok() { HELD.replace(Some(now)) } else { Some(now) };
+            if let Some(d) = done {
+                let _ = CloseDesktop(d);
             }
         }
     }
@@ -92,8 +124,8 @@ struct Duplication {
 }
 
 impl Duplication {
-    fn new() -> Result<Self> {
-        let (adapter, output, _) = main_output()?;
+    fn new(screen: ScreenMode) -> Result<Self> {
+        let (adapter, output, _) = output_at(screen)?;
         // SAFETY: COM calls with valid arguments and result pointers.
         unsafe {
             let (mut device, mut context) = (None, None);
@@ -190,26 +222,42 @@ impl Duplication {
     }
 }
 
-fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
+fn capture_all(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()> {
     // SAFETY: no preconditions. A sleeping screen has no picture to share.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-    let mut complained = false;
+    std::thread::scope(|s| {
+        for i in 0..slip_proto::MAX_SCREENS {
+            s.spawn(move || capture(sinks.on(i), fps, arranged, i));
+        }
+    });
+    Ok(())
+}
+
+fn capture(mut sink: Sink, fps: &AtomicU32, arranged: &Arrangement, index: usize) {
+    let (mut complained, mut failed) = (false, 0);
     let mut shape = None;
     loop {
         // Mode changes, the lock screen and admin prompts all end a duplication. It can start again once they are over.
+        let Some(screen) = arranged.get(index) else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
         follow_desktop();
-        let lost = match Duplication::new() {
+        let lost = match Duplication::new(screen) {
             Ok(mut d) => {
+                failed = 0;
                 if std::mem::take(&mut complained) {
                     eprintln!("the screen is available again");
                 }
-                duplicate(&mut d, &mut sink, fps, &mut shape)
+                duplicate(&mut d, &mut sink, fps, &mut shape, &|| arranged.get(index) == Some(screen))
             }
             Err(e) => {
-                if !std::mem::replace(&mut complained, true) {
+                // It is normal for a moment while sizes change.
+                failed += 1;
+                if failed == 20 && !std::mem::replace(&mut complained, true) {
                     eprintln!("the screen is not available now: {e:#}");
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(if failed < 20 { 15 } else { 250 }));
                 continue;
             }
         };
@@ -222,14 +270,18 @@ fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
 }
 
 /// Passes on changes until Windows takes the duplication away, which is reported as an error.
-fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut Option<CursorImage>) -> Result<()> {
+fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut Option<CursorImage>, current: &dyn Fn() -> bool) -> Result<()> {
     let (w, h) = d.size;
     let full = Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
-    let (mut whole, mut next) = (true, Instant::now());
+    let started = Instant::now();
+    let (mut whole, mut next) = (true, started);
     loop {
         let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+        if !current() {
+            return Err(windows::core::Error::from(DXGI_ERROR_ACCESS_LOST).into());
+        }
         // SAFETY: valid result pointers. Every acquired frame is released below or by dropping `d`.
-        match unsafe { d.dup.AcquireNextFrame(500, &mut info, &mut frame) } {
+        match unsafe { d.dup.AcquireNextFrame(100, &mut info, &mut frame) } {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
             r => r?,
         }
@@ -238,6 +290,13 @@ fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut 
         }
         if info.LastMouseUpdateTime != 0 {
             sink.cursor(shape.clone().filter(|_| info.PointerPosition.Visible.as_bool()));
+        }
+        // The first picture is often black, with the real one right behind it.
+        if whole && info.LastPresentTime == 0 && started.elapsed() < Duration::from_millis(150) {
+            drop(frame);
+            // SAFETY: the frame acquired above.
+            unsafe { d.dup.ReleaseFrame()? };
+            continue;
         }
         let drew = whole || info.LastPresentTime != 0;
         if drew {
@@ -265,7 +324,7 @@ fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut 
     }
 }
 
-fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
+fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result<()> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Held {
         Key(u16),
@@ -315,7 +374,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
         }
     }
     // SAFETY: no preconditions.
-    let screen = || unsafe { (GetSystemMetrics(SM_CXSCREEN).max(1), GetSystemMetrics(SM_CYSCREEN).max(1)) };
+    let metric = |i| unsafe { GetSystemMetrics(i) };
     let mut held = BTreeSet::new();
     while let Some(msg) = rx.blocking_recv() {
         let mut set = |h: Held, down: bool| {
@@ -326,14 +385,15 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
             }
         };
         match msg {
-            ClientMsg::MouseMove { x, y } => {
-                let (w, h) = screen();
+            ClientMsg::MouseMove { screen, x, y } => {
+                let Some((x, y)) = arranged.pixel(screen, x, y) else { continue };
                 // Windows rounds down when it turns these units into pixels, so aim at the pixel's middle.
-                let at = |v: u16, len: i32| {
-                    let (len, px) = (i64::from(len), i64::from(v) * (i64::from(len) - 1) / 65535);
+                let at = |px: i32, start, len| {
+                    let (px, len) = (i64::from(px - metric(start)), i64::from(metric(len).max(1)));
                     ((px * 2 + 1) * 32768 / len) as i32
                 };
-                send(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, at(x, w), at(y, h), 0));
+                let (dx, dy) = (at(x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN), at(y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
+                send(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dx, dy, 0));
             }
             ClientMsg::MouseButton { button, pressed } => {
                 let n = match button {
@@ -365,12 +425,9 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
     Ok(())
 }
 
-/// Uses the virtual display if it is installed. Otherwise switches to the closest size the screen offers.
-fn set_mode(want: Mode) -> Result<()> {
-    if virtual_display::find().is_some() {
-        return virtual_display::set_mode(want);
-    }
-    let (.., d) = main_output()?;
+/// Switches the main screen to the closest size it offers.
+fn closest_mode(want: ScreenMode, fps: u32) -> Result<()> {
+    let (.., d) = output_at(ScreenMode::default())?;
     let name = HSTRING::from_wide(&d.DeviceName[..d.DeviceName.iter().position(|c| *c == 0).unwrap_or(d.DeviceName.len())]);
     // How much of the two sizes overlap, from 0 to 1.
     let fit = |m: &DEVMODEW| {
@@ -378,7 +435,7 @@ fn set_mode(want: Mode) -> Result<()> {
         let both = area(m.dmPelsWidth.min(want.width), m.dmPelsHeight.min(want.height));
         both / (area(m.dmPelsWidth, m.dmPelsHeight) + area(want.width, want.height) - both)
     };
-    let rate = |m: &DEVMODEW| m.dmDisplayFrequency.min(want.fps);
+    let rate = |m: &DEVMODEW| m.dmDisplayFrequency.min(fps);
     let mut best = current_mode(&name)?;
     for i in 0.. {
         let mut m = dev_mode();
@@ -393,6 +450,10 @@ fn set_mode(want: Mode) -> Result<()> {
     apply_mode(&name, best)
 }
 
+fn dev_mode() -> DEVMODEW {
+    DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() }
+}
+
 fn current_mode(name: &HSTRING) -> Result<DEVMODEW> {
     let mut m = dev_mode();
     // SAFETY: a valid name, and the structure states its size.
@@ -401,7 +462,7 @@ fn current_mode(name: &HSTRING) -> Result<DEVMODEW> {
 }
 
 /// Changes a screen's mode without saving it.
-pub fn apply_mode(name: &HSTRING, mut m: DEVMODEW) -> Result<()> {
+fn apply_mode(name: &HSTRING, mut m: DEVMODEW) -> Result<()> {
     let key = |m: &DEVMODEW| (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency);
     if key(&current_mode(name)?) == key(&m) {
         return Ok(());
@@ -417,10 +478,12 @@ pub fn apply_mode(name: &HSTRING, mut m: DEVMODEW) -> Result<()> {
 struct Restore(Layout);
 impl Drop for Restore {
     fn drop(&mut self) {
+        follow_desktop();
         // SAFETY: no arguments means the saved settings.
         unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
-        if let Err(e) = self.0.apply() {
+        if let Err(e) = self.0.apply(false) {
             eprintln!("could not bring the screens back: {e:#}");
         }
+        virtual_display::off();
     }
 }

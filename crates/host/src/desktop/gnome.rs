@@ -1,7 +1,7 @@
 //! GNOME on Wayland, through Mutter's own interfaces, which GNOME's built-in remote desktop uses too.
 //! They offer a virtual screen that takes the size the capture asks for.
 
-use super::{Desktop, Mode};
+use super::{one_screen, Desktop};
 use crate::native::{self, CaptureControl, Source};
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
@@ -50,12 +50,14 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let c = control.clone();
     Ok(Desktop {
         name: "GNOME (Wayland)",
-        size,
-        capture: Box::new(move |mut sink| native::capture(source, &c, &mut sink)),
+        screens: one_screen(size.0, size.1),
+        max_screens: 1,
+        capture: Box::new(move |sinks| native::capture(source, &c, &mut sinks.on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping_id, rx)),
         clipboard: Box::new(move |rx, changed| rt.block_on(clipboard(clip, rx, changed))),
-        set_mode: Box::new(move |m: Mode| {
-            ensure!(control.request((m.width, m.height), m.fps), "the capture is not running yet");
+        set_mode: Box::new(move |screens, fps| {
+            let s = screens[0];
+            ensure!(control.request((s.width, s.height), fps), "the capture is not running yet");
             Ok(())
         }),
         keep: Box::new((bus, session, casting, stream)),

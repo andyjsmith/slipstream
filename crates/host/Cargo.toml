@@ -24,8 +24,8 @@ x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "xtest", "ran
 [target."cfg(windows)".dependencies]
 windows = { version = "0.62", features = [
     "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
-    "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_StationsAndDesktops", "Win32_System_Threading",
+    "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_Audio", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance", "Win32_System_Power", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_StationsAndDesktops", "Win32_System_Threading",
     "Win32_System_Variant", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -36,21 +36,37 @@ pkg-config = "0.3"
 [package.metadata.deb]
 maintainer = "Slipstream contributors"
 extended-description = "Shares a KDE, GNOME, XFCE or MATE desktop with the Slipstream viewer."
-depends = "$auto, pipewire, wireplumber, dbus, bubblewrap"
+depends = "$auto, pipewire, wireplumber, dbus, bubblewrap, libpam-systemd"
 recommends = "pipewire-pulse"
 suggests = "xvfb, xauth"
 section = "net"
+conf-files = ["/etc/pam.d/slipstream"]
+maintainer-scripts = "../../packaging/deb"
+systemd-units = { unit-name = "slip-host", enable = true, start = true }
 assets = [
     ["target/release/slip-host", "usr/bin/", "755"],
     ["../../scripts/session.sh", "usr/bin/slip-session", "755"],
+    ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
     ["../../README.md", "usr/share/doc/slip-host/", "644"],
     ["../../LICENSE", "usr/share/doc/slip-host/copyright", "644"],
 ]
 
 [package.metadata.generate-rpm]
+post_install_script = """
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+if [ "$1" = 1 ]; then systemctl enable slip-host.service; [ ! -d /run/systemd/system ] || systemctl start slip-host.service; fi || :
+"""
+pre_uninstall_script = """
+if [ "$1" = 0 ]; then systemctl disable --now slip-host.service; fi || :
+"""
+post_uninstall_script = """
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; [ "$1" = 0 ] || systemctl try-restart slip-host.service; fi || :
+"""
 assets = [
     { source = "target/release/slip-host", dest = "/usr/bin/slip-host", mode = "755" },
     { source = "../../scripts/session.sh", dest = "/usr/bin/slip-session", mode = "755" },
+    { source = "../../packaging/pam.fedora", dest = "/etc/pam.d/slipstream", mode = "644", config = "noreplace" },
+    { source = "../../packaging/deb/slip-host.service", dest = "/usr/lib/systemd/system/slip-host.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/slip-host/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/slip-host/LICENSE", mode = "644" },
 ]
