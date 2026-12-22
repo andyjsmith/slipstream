@@ -7,6 +7,8 @@ V=8.0.1; P=${1:?where to install}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"
 curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$V.tar.xz" | tar xJ --strip-components=1
 GPU=(); [ "$(uname)" = Darwin ] && GPU=(--enable-videotoolbox --enable-hwaccel=h264_videotoolbox) || GPU=(--enable-vaapi --enable-hwaccel=h264_vaapi)
+CPU=${MAC_CPU:-$(uname -m)}
+[ "$CPU" = "$(uname -m)" ] || GPU+=(--enable-cross-compile --target-os=darwin --arch="$CPU" --cc="clang -arch $CPU")
 ./configure --prefix="$P" --enable-static --disable-shared --enable-pic --disable-everything --disable-programs --disable-doc --disable-autodetect \
   --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --disable-network --disable-debug \
   --enable-decoder=h264 --enable-parser=h264 "${GPU[@]}" >/dev/null

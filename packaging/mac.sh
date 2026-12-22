@@ -1,18 +1,22 @@
 #!/bin/bash
-# Builds the macOS viewer for this Mac's processor into dist/, as Slipstream.app in a disk image. Not signed by Apple.
+# Builds the macOS viewer into dist/, as Slipstream.app in a disk image: mac.sh [arm64|x86_64]   by default for this Mac.
+# A Mac with Apple's processor builds both, and tests the one for Intel if Rosetta is there. Not signed by Apple.
 set -euo pipefail
 cd "$(dirname "$0")/.."; export CARGO_PROFILE_RELEASE_STRIP=true MACOSX_DEPLOYMENT_TARGET=12.0; mkdir -p dist
+CPU=${1:-$(uname -m)}; TARGET=${CPU/arm64/aarch64}-apple-darwin; OUT=target/$TARGET/release
 command -v nasm >/dev/null || brew install -q nasm
 command -v pkg-config >/dev/null || brew install -q pkgconf
-F=$PWD/target/ffmpeg; docker/ffmpeg.sh "$F"
-export PKG_CONFIG_PATH=$F/lib/pkgconfig SLIP_STATIC_FFMPEG=1
-cargo test --release --locked -p slip-viewer -p slip-client -p slip-capi
-cargo build --release --locked -p slip-viewer -p slip-capi
-install_name_tool -id @rpath/libslipstream.dylib target/release/libslipstream.dylib
-packaging/library.sh "mac-$(uname -m)" target/release/libslipstream.dylib
+! command -v rustup >/dev/null || rustup -q target add "$TARGET"
+F=$PWD/target/ffmpeg-$CPU; MAC_CPU=$CPU docker/ffmpeg.sh "$F"
+export PKG_CONFIG_PATH=$F/lib/pkgconfig SLIP_STATIC_FFMPEG=1 PKG_CONFIG_ALLOW_CROSS=1
+runs() { arch "-$CPU" /usr/bin/true 2>/dev/null; }
+if runs; then cargo test --release --locked --target "$TARGET" -p slip-viewer -p slip-client -p slip-capi; fi
+cargo build --release --locked --target "$TARGET" -p slip-viewer -p slip-capi
+install_name_tool -id @rpath/libslipstream.dylib $OUT/libslipstream.dylib
+packaging/library.sh "mac-$CPU" $OUT/libslipstream.dylib
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/dmg/Slipstream.app/Contents; mkdir -p "$A/MacOS" "$A/Resources" "$D/icon.iconset"
-cp target/release/slip-viewer "$A/MacOS/"; cp LICENSE "$A/Resources/"
+cp $OUT/slip-viewer "$A/MacOS/"; cp LICENSE "$A/Resources/"
 for n in 16 32 128 256 512; do sips -z $n $n packaging/icon.png --out "$D/icon.iconset/icon_${n}x$n.png" >/dev/null; done
 iconutil -c icns "$D/icon.iconset" -o "$A/Resources/icon.icns"
 cat > "$A/Info.plist" <<P
@@ -34,6 +38,6 @@ P
 # Macs with Apple's processors only start programs with some signature; this one says nothing about who made it.
 codesign --force --deep -s - "$D/dmg/Slipstream.app"
 ln -s /Applications "$D/dmg/Applications"
-hdiutil create -quiet -ov -volname Slipstream -srcfolder "$D/dmg" -format UDZO "dist/slip-viewer-$V-$(uname -m).dmg"
-"$A/MacOS/slip-viewer" --version
+hdiutil create -quiet -ov -volname Slipstream -srcfolder "$D/dmg" -format UDZO "dist/slip-viewer-$V-$CPU.dmg"
+if runs; then "$A/MacOS/slip-viewer" --version; else echo "not tried: this Mac cannot run programs for $CPU"; fi
 ls -l dist/*.dmg

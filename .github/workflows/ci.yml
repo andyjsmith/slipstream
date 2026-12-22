@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: docker build -q -t slip-dev -f docker/dev.Dockerfile docker
       - run: scripts/dev.sh cargo test --locked --workspace
   linux:
@@ -19,16 +19,16 @@ jobs:
           - { kind: deb, image: "debian:12" }
           - { kind: rpm, image: "fedora:44" }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} packaging/linux.sh ${{ matrix.kind }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "host-${{ matrix.kind }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
   viewer-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 packaging/appimage.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: viewer-linux
           path: |
@@ -36,18 +36,14 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
   viewer-mac:
-    strategy:
-      matrix:
-        include:
-          - { cpu: arm64, os: macos-15 }
-          - { cpu: x86_64, os: macos-15-intel }
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
-      - run: packaging/mac.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v7
+      - run: packaging/mac.sh arm64
+      - run: packaging/mac.sh x86_64
+      - uses: actions/upload-artifact@v7
         with:
-          name: viewer-mac-${{ matrix.cpu }}
+          name: viewer-mac
           path: |
             dist/*.dmg
             dist/*.tar.gz
@@ -55,22 +51,22 @@ jobs:
   display:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: driver/build.ps1 -Out dist/display
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: display, path: dist/display, if-no-files-found: error }
       - run: cargo test --locked -p slip-viewer -p slip-client -p slip-capi
   windows:
     needs: display
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # The build runs as root in a container, so this folder is made first.
       - run: mkdir -p dist && scripts/windows.sh && sudo chown -R "$USER" dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: display, path: dist/display }
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y nsis && packaging/windows.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
