@@ -73,13 +73,16 @@ impl Input {
     fn send(&mut self, msg: ClientMsg) {
         match msg {
             ClientMsg::MouseMove { screen, x, y } => {
-                let id = self.mapping.lock().unwrap_or_else(|e| e.into_inner()).get(usize::from(screen)).cloned().flatten();
+                let screens = self.mapping.lock().unwrap_or_else(|e| e.into_inner());
+                let (id, place) = screens.get(usize::from(screen)).or(screens.first()).cloned().unwrap_or_default();
+                drop(screens);
                 // GNOME has a device for each screen, others have one with several regions.
                 let on = |d: &Device| d.regions().iter().any(|r| id.is_some() && r.mapping_id == id);
                 let device = self.devices.iter().find(|d| on(d) && d.interface::<ei::PointerAbsolute>().is_some());
                 let found = device.or_else(|| self.devices.iter().find(|d| d.interface::<ei::PointerAbsolute>().is_some()));
                 let Some((d, p)) = found.and_then(|d| Some((d, d.interface::<ei::PointerAbsolute>()?))) else { return };
                 let wanted = d.regions().iter().find(|r| id.is_some() && r.mapping_id == id);
+                let wanted = wanted.or_else(|| d.regions().iter().find(|r| (r.x as i32, r.y as i32) == place));
                 if let Some(r) = wanted.or(d.regions().first()) {
                     let at = |v: u16, start: u32, len: u32| {
                         start as f32 + (f32::from(v) / 65535.0 * len as f32).min(len as f32 - 0.01)

@@ -3080,6 +3080,8 @@ dependencies = [
  "slip-net",
  "slip-proto",
  "tokio",
+ "wayland-client",
+ "wayland-protocols-plasma",
  "windows",
  "x11rb",
  "zbus",

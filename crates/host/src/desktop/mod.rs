@@ -8,6 +8,8 @@ mod ei_input;
 mod gnome;
 #[cfg(target_os = "linux")]
 mod kde;
+#[cfg(target_os = "linux")]
+mod kde_cast;
 #[cfg(windows)]
 pub mod virtual_display;
 #[cfg(windows)]
@@ -166,9 +168,9 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     bail!("no desktop found: run this inside one, or start one with session.sh")
 }
 
-/// What the desktop calls each screen when it comes to placing the pointer.
+/// How to find each screen when it comes to placing the pointer: by what the desktop calls it, or else by where it is.
 #[cfg(target_os = "linux")]
-type Mapping = Arc<Mutex<Vec<Option<String>>>>;
+type Mapping = Arc<Mutex<Vec<(Option<String>, (i32, i32))>>>;
 
 #[cfg(target_os = "linux")]
 /// Runs the libei input loop, which is not thread-safe, on the calling thread.

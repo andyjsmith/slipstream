@@ -48,11 +48,11 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
     let size = (1920, 1080);
     let source = Source { fd: None, node, serial: None, max_fps: fps, size: Some(size) };
-    let mapping = Mapping::new(Mutex::new(vec![first.mapping_id.clone()]));
+    let mapping = Mapping::new(Mutex::new(vec![(first.mapping_id.clone(), (0, 0))]));
     let (c, map) = (first.control.clone(), mapping.clone());
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps };
     let clip_rt = rt.clone();
     Ok(Desktop {
         name: "GNOME (Wayland)",
@@ -97,6 +97,8 @@ struct Screens {
     streams: Vec<Stream>,
     mapping: Mapping,
     sinks: Arc<OnceLock<Sinks>>,
+    /// GNOME never changes the rate that a screen starts with.
+    top_fps: u32,
 }
 
 /// Name, width, height, rate, preferred scale, possible scales and more.
@@ -122,7 +124,7 @@ impl Screens {
             let s = Stream::record(&self.bus, &self.casting).await?;
             let mut added = s.proxy.receive_signal("PipeWireStreamAdded").await?;
             s.proxy.call::<_, _, ()>("Start", &()).await.context("GNOME did not share another screen")?;
-            let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: fps, size: Some((m.width, m.height)) };
+            let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: self.top_fps, size: Some((m.width, m.height)) };
             let (control, mut sink) = (s.control.clone(), sinks.on(i));
             std::thread::Builder::new().name(format!("capture {i}")).spawn(move || {
                 // Ends when GNOME stops the stream. The first screen's end is the desktop's.
@@ -130,7 +132,7 @@ impl Screens {
             })?;
             self.streams.push(s);
         }
-        *self.mapping.lock().unwrap_or_else(|e| e.into_inner()) = self.streams.iter().map(|s| s.mapping_id.clone()).collect();
+        *self.mapping.lock().unwrap_or_else(|e| e.into_inner()) = self.streams.iter().map(|s| (s.mapping_id.clone(), (0, 0))).collect();
         self.arrange(want).await
     }
 

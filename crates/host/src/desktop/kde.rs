@@ -1,10 +1,13 @@
 //! KDE Plasma on Wayland, through the standard portal. Sizes are changed with KDE's own `kscreen-doctor`.
 
-use super::{one_screen, Desktop};
+use super::{
+    kde_cast::{Cast, Extra},
+    one_screen, scaled_places, Desktop, Mapping, ScreenMode,
+};
 use crate::{
     codec::{CaptureSink, Captured},
     native::{self, CaptureControl, Source},
-    Sink,
+    Sink, Sinks,
 };
 use anyhow::{ensure, Context, Result};
 use ashpd::{
@@ -17,12 +20,15 @@ use ashpd::{
 use slip_proto::CursorImage;
 use std::{
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 /// Must match the installed .desktop file; the portal remembers permission under this name.
 pub const APP_ID: &str = "io.github.slipstream.Host";
+
+/// The start of the names of screens added here.
+const EXTRA: &str = "slipstream-";
 
 /// What the screen should be.
 #[derive(Debug, Clone, Copy)]
@@ -70,35 +76,113 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         max_fps: fps.max(240),
         size: None,
     };
-    let mapping = Arc::new(Mutex::new(vec![stream.mapping_id().map(Into::into)]));
+    let mapping = Arc::new(Mutex::new(vec![(stream.mapping_id().map(Into::into), (0, 0))]));
     let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context("no input access")?;
-    let control = CaptureControl::default();
-    let c = control.clone();
-    let stream_size = Arc::new(Mutex::new((0, 0)));
-    let seen = stream_size.clone();
+    let first = Shown { control: CaptureControl::default(), size: Default::default() };
+    let sinks = Arc::new(OnceLock::new());
+    let cast = Cast::open().map_err(|e| eprintln!("only one screen: {e:#}")).ok();
+    let max_screens = if cast.is_some() { slip_proto::MAX_SCREENS } else { 1 };
+    let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], mapping: mapping.clone(), sinks: sinks.clone(), steady };
     Ok(Desktop {
         name: "KDE Plasma (Wayland)",
         screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
-        max_screens: 1,
-        capture: Box::new(move |sinks| native::capture(source, &c, &mut Watch { sink: sinks.on(0), size: seen })),
+        max_screens,
+        capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |screens, fps| {
-            let s = screens[0];
-            let size = set_mode(Mode { width: s.width, height: s.height, fps }, steady)?;
-            // Older versions move a running stream to the new size by themselves, and end it if asked to.
-            // KWin 6.8 leaves it at the old size until asked.
-            for _ in 0..15 {
-                if *stream_size.lock().unwrap_or_else(|e| e.into_inner()) == size {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            control.request(size, fps.max(240));
-            Ok(())
-        }),
+        set_mode: Box::new(move |want, fps| screens.set(want, fps)),
         keep: Box::new((remote, session)),
     })
+}
+
+/// A screen whose pictures are being taken.
+#[derive(Clone)]
+struct Shown {
+    control: CaptureControl,
+    /// The size of the latest one.
+    size: Arc<Mutex<(u32, u32)>>,
+}
+
+impl Shown {
+    fn watch(&self, source: Source, sink: Sink) -> Result<()> {
+        native::capture(source, &self.control, &mut Watch { sink, size: self.size.clone() })
+    }
+}
+
+/// Adds, removes and arranges screens. The first is there from the start.
+struct Screens {
+    cast: Option<Cast>,
+    shown: Vec<Shown>,
+    extra: Vec<Extra>,
+    mapping: Mapping,
+    sinks: Arc<OnceLock<Sinks>>,
+    steady: bool,
+}
+
+impl Screens {
+    fn set(&mut self, want: &[ScreenMode], fps: u32) -> Result<()> {
+        let sinks = self.sinks.get().context("the capture is not running yet")?.clone();
+        let want = &want[..if self.cast.is_some() { want.len() } else { 1 }];
+        self.extra.truncate(want.len() - 1);
+        self.shown.truncate(want.len());
+        let first = outputs()?.into_iter().map(|o| o.name).find(|n| !n.contains(EXTRA)).context("no screen")?;
+        if let Some(cast) = &mut self.cast {
+            for (i, m) in want.iter().enumerate().skip(1 + self.extra.len()) {
+                self.extra.push(cast.add(&format!("{EXTRA}{i}"), (m.width, m.height))?);
+            }
+        }
+        let names: Vec<String> = std::iter::once(first).chain(self.extra.iter().map(|e| e.name.clone())).collect();
+        let mut sizes = vec![];
+        for (name, m) in names.iter().zip(want) {
+            sizes.push(set_mode(name, Mode { width: m.width, height: m.height, fps }, self.steady)?);
+        }
+        let scales: Vec<f64> = want.iter().map(|m| f64::from(if m.scale == 0 { 100 } else { m.scale }) / 100.0).collect();
+        // KWin rounds widths, and the screens still have to touch.
+        let rounded: Vec<f64> = (0..want.len()).map(|i| scales[i] * f64::from(want[i].width) / f64::from(sizes[i].0)).collect();
+        let places = scaled_places(want, &rounded);
+        let mut args = vec![];
+        for (i, name) in names.iter().enumerate() {
+            let (x, y) = places[i];
+            args.push(format!("output.{name}.position.{x},{y}"));
+            args.push(format!("output.{name}.priority.{}", i + 1));
+            if want[i].scale != 0 {
+                args.push(format!("output.{name}.scale.{}", scales[i]));
+            }
+        }
+        if names.len() > 1 || want[0].scale != 0 {
+            kscreen(&args)?;
+        }
+        {
+            let mut mapping = self.mapping.lock().unwrap_or_else(|e| e.into_inner());
+            mapping.truncate(1);
+            mapping[0].1 = places[0];
+            mapping.extend(places[1..].iter().map(|p| (None, *p)));
+        }
+        // Only now, as KWin keeps a stream at the rate that the screen has when it starts.
+        for i in self.shown.len()..want.len() {
+            let cast = self.cast.as_mut().context("only one screen")?;
+            let node = cast.picture(&mut self.extra[i - 1])?;
+            let source = Source { fd: None, node, serial: None, max_fps: fps.max(240), size: None };
+            let new = Shown { control: CaptureControl::default(), size: Default::default() };
+            let (it, sink) = (new.clone(), sinks.on(i));
+            // Ends with the screen. The first one's end is the desktop's.
+            std::thread::Builder::new().name(format!("capture {i}")).spawn(move || drop(it.watch(source, sink)))?;
+            self.shown.push(new);
+        }
+        // Older versions move a running stream to the new size by themselves, and end it if asked to.
+        // KWin 6.8 leaves it at the old size until asked.
+        let late = |s: &Shown, size| *s.size.lock().unwrap_or_else(|e| e.into_inner()) != size;
+        for _ in 0..15 {
+            if !self.shown.iter().zip(&sizes).any(|(s, size)| late(s, *size)) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for (s, size) in self.shown.iter().zip(sizes).filter(|(s, size)| late(s, *size)) {
+            s.control.request(size, fps.max(240));
+        }
+        Ok(())
+    }
 }
 
 /// Notes the size of the pictures on their way through.
@@ -140,8 +224,8 @@ struct Output {
     current: u32,
 }
 
-/// Reads the first screen from `kscreen-doctor -o`.
-fn parse(text: &str) -> Option<Output> {
+/// Reads the screens from `kscreen-doctor -o`.
+fn parse(text: &str) -> Vec<Output> {
     let mut plain = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -151,10 +235,13 @@ fn parse(text: &str) -> Option<Output> {
             plain.push(c);
         }
     }
-    let mut lines = plain.lines();
-    let name = lines.find_map(|l| l.strip_prefix("Output:"))?.split_whitespace().nth(1)?.to_string();
-    let rest: Vec<&str> = lines.take_while(|l| !l.starts_with("Output:")).map(str::trim).collect();
-    let line = rest.iter().find_map(|l| l.strip_prefix("Modes:"))?;
+    plain.split("Output:").skip(1).filter_map(parse_one).collect()
+}
+
+fn parse_one(text: &str) -> Option<Output> {
+    let mut lines = text.lines();
+    let name = lines.next()?.split_whitespace().nth(1)?.to_string();
+    let line = lines.find_map(|l| l.trim().strip_prefix("Modes:"))?;
     let id = |m: &str| m.split(':').next()?.parse().ok();
     let current = line.split_whitespace().find(|m| m.contains('*')).and_then(id)?;
     let modes = line.split_whitespace().filter_map(|m| {
@@ -168,6 +255,10 @@ fn parse(text: &str) -> Option<Output> {
     Some(Output { name, current, custom: modes.len().saturating_sub(1), modes })
 }
 
+fn outputs() -> Result<Vec<Output>> {
+    Ok(parse(&kscreen(&["-o".into()])?))
+}
+
 fn find(o: &Output, m: Mode) -> Option<u32> {
     // KWin rounds widths to 8 pixels and rates to what display timings allow.
     let near = o.modes.iter().filter(|(_, w, h, hz)| {
@@ -177,17 +268,17 @@ fn find(o: &Output, m: Mode) -> Option<u32> {
 }
 
 fn raise_rate(fps: u32) -> Result<()> {
-    let o = parse(&kscreen(&["-o".into()])?).context("cannot read the screen list")?;
+    let o = outputs()?.into_iter().next().context("cannot read the screen list")?;
     let &(_, width, height, _) = o.modes.iter().find(|m| m.0 == o.current).context("no current mode")?;
-    set_mode(Mode { width, height, fps }, true).map(drop)
+    set_mode(&o.name, Mode { width, height, fps }, true).map(drop)
 }
 
 /// Returns the size the screen really got.
-fn set_mode(mut m: Mode, steady: bool) -> Result<(u32, u32)> {
+fn set_mode(name: &str, mut m: Mode, steady: bool) -> Result<(u32, u32)> {
     if !steady {
         m.fps = (m.fps * 5 / 2).min(240);
     }
-    let read = || parse(&kscreen(&["-o".into()])?).context("cannot read the screen list");
+    let read = || outputs()?.into_iter().find(|o| o.name == name).with_context(|| format!("the screen {name} is gone"));
     let mut o = read()?;
     if find(&o, m).is_none() {
         // Old sizes would pile up in KDE's settings with every resize.
@@ -214,14 +305,16 @@ mod tests {
 
     #[test]
     fn reads_kscreen_output() {
-        let text = "\x1b[01;32mOutput: \x1b[0;0m1 Virtual-0 bc68\n\tenabled\n\t\x1b[01;34mModes: \x1b[0;0m 1:\x1b[01;32m1920x1080@60.00*\x1b[0;0m!  2:1920x1080@143.88 \n\tCustom modes:\n";
-        let o = parse(text).unwrap();
+        let text = "\x1b[01;32mOutput: \x1b[0;0m1 Virtual-0 bc68\n\tenabled\n\t\x1b[01;34mModes: \x1b[0;0m 1:\x1b[01;32m1920x1080@60.00*\x1b[0;0m!  2:1920x1080@143.88 \n\tCustom modes:\nOutput: 2 Virtual-b\n\tModes: 1:800x600@60.00*\n";
+        let all = parse(text);
+        assert_eq!((all.len(), all[1].name.as_str(), all[1].modes.len()), (2, "Virtual-b", 1));
+        let o = &all[0];
         assert_eq!((o.name.as_str(), o.custom, o.current), ("Virtual-0", 1, 1));
         assert_eq!(o.modes, [(1, 1920, 1080, 60.0), (2, 1920, 1080, 143.88)]);
         let mode = |width, height, fps| Mode { width, height, fps };
-        assert_eq!(find(&o, mode(1920, 1080, 144)), Some(2));
-        assert_eq!(find(&o, mode(1916, 1080, 60)), Some(1));
-        assert_eq!(find(&o, mode(1280, 1080, 60)), None);
-        assert_eq!(parse("nothing"), None);
+        assert_eq!(find(o, mode(1920, 1080, 144)), Some(2));
+        assert_eq!(find(o, mode(1916, 1080, 60)), Some(1));
+        assert_eq!(find(o, mode(1280, 1080, 60)), None);
+        assert_eq!(parse("nothing"), []);
     }
 }

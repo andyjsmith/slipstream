@@ -272,7 +272,7 @@ case $DESKTOP in
     share_env
     # The portal only accepts an app whose Exec program exists.
     data=${XDG_DATA_HOME:-$HOME/.local/share}/applications; mkdir -p "$data"
-    printf '[Desktop Entry]\nType=Application\nName=Slipstream Host\nExec=%s\nNoDisplay=true\n' \
+    printf '[Desktop Entry]\nType=Application\nName=Slipstream Host\nExec=%s\nNoDisplay=true\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1\n' \
       "$(command -v "$HOST")" > "$data/io.github.slipstream.Host.desktop"
     # This desktop exists to be shared, and starting it is the consent, so nobody has to click a dialog in it.
     gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
