@@ -136,7 +136,10 @@ impl Screens {
         for (name, m) in names.iter().zip(want) {
             sizes.push(set_mode(name, Mode { width: m.width, height: m.height, fps }, self.steady)?);
         }
-        let scales: Vec<f64> = want.iter().map(|m| f64::from(if m.scale == 0 { 100 } else { m.scale }) / 100.0).collect();
+        // Where the desktop keeps its own scale, that is the one which says how much room a screen takes.
+        let now = if want.len() > 1 && want.iter().any(|m| m.scale == 0) { outputs()? } else { vec![] };
+        let kept = |name: &String| now.iter().find(|o| o.name == *name).map_or(1.0, |o| o.scale);
+        let scales: Vec<f64> = names.iter().zip(want).map(|(n, m)| if m.scale == 0 { kept(n) } else { f64::from(m.scale) / 100.0 }).collect();
         // KWin rounds widths, and the screens still have to touch.
         let rounded: Vec<f64> = (0..want.len()).map(|i| scales[i] * f64::from(want[i].width) / f64::from(sizes[i].0)).collect();
         let places = scaled_places(want, &rounded);
@@ -222,6 +225,7 @@ struct Output {
     modes: Vec<(u32, u32, u32, f32)>,
     custom: usize,
     current: u32,
+    scale: f64,
 }
 
 /// Reads the screens from `kscreen-doctor -o`.
@@ -251,8 +255,9 @@ fn parse_one(text: &str) -> Option<Output> {
         Some((id.parse().ok()?, w.parse().ok()?, h.parse().ok()?, hz.trim_end_matches(['*', '!']).parse().ok()?))
     });
     let modes = modes.collect::<Vec<_>>();
+    let scale = lines.find_map(|l| l.trim().strip_prefix("Scale:")?.trim().parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0);
     // Every mode but the built-in one is ours.
-    Some(Output { name, current, custom: modes.len().saturating_sub(1), modes })
+    Some(Output { name, current, scale, custom: modes.len().saturating_sub(1), modes })
 }
 
 fn outputs() -> Result<Vec<Output>> {
@@ -305,9 +310,10 @@ mod tests {
 
     #[test]
     fn reads_kscreen_output() {
-        let text = "\x1b[01;32mOutput: \x1b[0;0m1 Virtual-0 bc68\n\tenabled\n\t\x1b[01;34mModes: \x1b[0;0m 1:\x1b[01;32m1920x1080@60.00*\x1b[0;0m!  2:1920x1080@143.88 \n\tCustom modes:\nOutput: 2 Virtual-b\n\tModes: 1:800x600@60.00*\n";
+        let text = "\x1b[01;32mOutput: \x1b[0;0m1 Virtual-0 bc68\n\tenabled\n\t\x1b[01;34mModes: \x1b[0;0m 1:\x1b[01;32m1920x1080@60.00*\x1b[0;0m!  2:1920x1080@143.88 \n\tCustom modes:\nOutput: 2 Virtual-b\n\tModes: 1:800x600@60.00*\n\tScale: 1.5\n";
         let all = parse(text);
         assert_eq!((all.len(), all[1].name.as_str(), all[1].modes.len()), (2, "Virtual-b", 1));
+        assert_eq!((all[0].scale, all[1].scale), (1.0, 1.5));
         let o = &all[0];
         assert_eq!((o.name.as_str(), o.custom, o.current), ("Virtual-0", 1, 1));
         assert_eq!(o.modes, [(1, 1920, 1080, 60.0), (2, 1920, 1080, 143.88)]);

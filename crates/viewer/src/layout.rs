@@ -40,6 +40,15 @@ pub fn to_remote(a: Area, x: i32, y: i32) -> (u16, u16) {
     (c(x - a.x, a.w), c(y - a.y, a.h))
 }
 
+/// Which of these windows a spot is over, and where in it. While a button is down, all of the mouse's
+/// movement is told to the window it was pressed in, even over another one.
+pub fn window_under(windows: &[Area], told: usize, (x, y): (f64, f64)) -> (usize, (f64, f64)) {
+    let inside = |a: &Area, x: f64, y: f64| x >= 0.0 && y >= 0.0 && x < f64::from(a.w) && y < f64::from(a.h);
+    let Some(from) = windows.get(told).filter(|a| !inside(a, x, y)) else { return (told, (x, y)) };
+    let there = |a: &Area| (x + f64::from(from.x) - f64::from(a.x), y + f64::from(from.y) - f64::from(a.y));
+    windows.iter().map(there).enumerate().find(|(i, (x, y))| inside(&windows[*i], *x, *y)).unwrap_or((told, (x, y)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +72,17 @@ mod tests {
         assert_eq!(to_remote(a, 0, 80), (0, 0));
         assert_eq!(to_remote(a, 2559, 1519), (65535, 65535));
         assert_eq!(to_remote(a, -50, 9000), (0, 65535));
+    }
+    #[test]
+    fn drags_go_on_over_other_windows() {
+        let at = |x, y, w, h| Area { x, y, w, h };
+        let w = [at(0, 0, 1920, 1080), at(1920, 0, 2560, 1440), at(-1280, 200, 1280, 1024)];
+        assert_eq!(window_under(&w, 0, (1919.0, 5.0)), (0, (1919.0, 5.0)));
+        assert_eq!(window_under(&w, 0, (1920.0, 5.0)), (1, (0.0, 5.0)));
+        assert_eq!(window_under(&w, 0, (-1.0, 300.0)), (2, (1279.0, 100.0)));
+        assert_eq!(window_under(&w, 1, (-1.0, 5.0)), (0, (1919.0, 5.0)));
+        // Beside all of them it stays, to be held at the edge.
+        assert_eq!(window_under(&w, 0, (-1.0, 5.0)), (0, (-1.0, 5.0)));
+        assert_eq!(window_under(&w[..1], 0, (3000.0, 5.0)), (0, (3000.0, 5.0)));
     }
 }

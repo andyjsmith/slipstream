@@ -22,6 +22,9 @@ struct Args {
     /// Hold the left button at this point and drag in circles, as "x,y" in 0..1
     #[arg(long, value_parser = point)]
     drag: Option<(f32, f32)>,
+    /// Drag to this point and back instead. From 1 on, x is on the next screen
+    #[arg(long, value_parser = point)]
+    drag_to: Option<(f32, f32)>,
     /// Let go after this many seconds of dragging
     #[arg(long, default_value_t = f32::MAX)]
     drag_seconds: f32,
@@ -93,7 +96,8 @@ static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn at(x: f32, y: f32) -> ClientMsg {
     let c = |v: f32| (v.clamp(0.0, 1.0) * 65535.0) as u16;
-    ClientMsg::MouseMove { screen: ON.load(std::sync::atomic::Ordering::Relaxed), x: c(x), y: c(y) }
+    let next = (x.ceil() - 1.0).max(0.0);
+    ClientMsg::MouseMove { screen: ON.load(std::sync::atomic::Ordering::Relaxed) + next as u8, x: c(x - next), y: c(y) }
 }
 
 /// Evdev code and shift state for the characters the typing test needs.
@@ -130,7 +134,7 @@ async fn main() -> Result<()> {
     }
     let mut dump = a.dump.as_ref().map(std::fs::File::create).transpose()?;
 
-    let drag_seconds = a.drag_seconds;
+    let (drag_seconds, drag_to) = (a.drag_seconds, a.drag_to);
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
     let middle = a.type_file.is_some();
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
@@ -179,7 +183,11 @@ async fn main() -> Result<()> {
                     break;
                 }
                 let t = start.elapsed().as_secs_f32() * 3.0;
-                write_msg(&mut input, &at(x + 0.15 * t.sin(), y + 0.15 * (1.0 - t.cos()))).await?;
+                let (dx, dy) = match drag_to {
+                    Some(to) => ((to.0 - x) * (1.0 - t.cos()) / 2.0, (to.1 - y) * (1.0 - t.cos()) / 2.0),
+                    None => (0.15 * t.sin(), 0.15 * (1.0 - t.cos())),
+                };
+                write_msg(&mut input, &at(x + dx, y + dy)).await?;
             }
         }
         std::future::pending::<()>().await;

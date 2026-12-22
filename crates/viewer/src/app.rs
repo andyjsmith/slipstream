@@ -2,7 +2,7 @@
 
 use crate::{
     keys,
-    layout::{desktop_size, fit_below, to_remote},
+    layout::{desktop_size, fit_below, to_remote, window_under, Area},
     prefs::Prefs,
     screen::{self, Job, Options, Overlay, Report},
     system,
@@ -56,6 +56,17 @@ fn displays(w: &Window) -> Vec<MonitorHandle> {
     all
 }
 
+/// Makes a new window part of the main one: one button in the taskbar, and both are minimized, restored and
+/// brought to the front together.
+#[cfg(windows)]
+fn belonging_to(main: &Window, a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::{platform::windows::WindowAttributesExtWindows, raw_window_handle::{HasWindowHandle, RawWindowHandle}};
+    match main.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => a.with_owner_window(h.hwnd.get()).with_skip_taskbar(true),
+        _ => a,
+    }
+}
+
 impl Pane {
     fn new(el: &ActiveEventLoop, attributes: winit::window::WindowAttributes, i: usize, app: &App) -> Result<Self> {
         let window = Arc::new(el.create_window(attributes).context("cannot open a window")?);
@@ -70,6 +81,11 @@ impl Pane {
         let to = jobs.clone();
         app.shared.show_on(i, Some(Box::new(move |u| to.send(Job::Picture(u)).is_ok())));
         Ok(Self { window, jobs, done, picture: None, place: None })
+    }
+
+    /// Where its upper left corner is among all displays.
+    fn corner(&self) -> (i32, i32) {
+        self.window.inner_position().ok().or(self.place).map(|p| (p.x, p.y)).unwrap_or_default()
     }
 
     fn close(self) {
@@ -267,6 +283,8 @@ impl App {
                 }
                 self.arrange(el);
             }
+            // On Windows, the others go along with the main one.
+            Act::Minimize if cfg!(windows) => self.main().set_minimized(true),
             Act::Minimize => self.panes.iter().for_each(|p| p.window.set_minimized(true)),
             Act::CtrlAltDel => {
                 for (code, pressed) in [(29, true), (56, true), (111, true), (111, false), (56, false), (29, false)] {
@@ -357,6 +375,8 @@ impl App {
             let at = m.position();
             let a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon())
                 .with_position(m.position()).with_fullscreen(Some(Fullscreen::Borderless(Some(m))));
+            #[cfg(windows)]
+            let a = belonging_to(self.main(), a);
             match Pane::new(el, a, self.panes.len(), self) {
                 Ok(p) => self.panes.push(Pane { place: Some(at), ..p }),
                 Err(e) => eprintln!("a display stays unused: {e:#}"),
@@ -371,8 +391,7 @@ impl App {
         if self.panes.is_empty() || (!p.auto_resize && self.panes.len() == 1) {
             return vec![];
         }
-        let place = |p: &Pane| p.window.inner_position().ok().or(p.place).map(|p| (p.x, p.y)).unwrap_or_default();
-        let (x0, y0) = place(&self.panes[0]);
+        let (x0, y0) = self.panes[0].corner();
         self.panes.iter().enumerate().map(|(i, pane)| {
             let w = &pane.window;
             // Full screen comes later, but the bar is known to be there or not.
@@ -382,7 +401,7 @@ impl App {
             let factor = w.scale_factor();
             let top = if soon { 0 } else if connecting { (ui::BAR as f64 * factor).round() as u32 } else { self.top(i) };
             let (width, height) = desktop_size((size.width, size.height.saturating_sub(top)));
-            let (x, y) = if i == 0 { (0, 0) } else { (place(pane).0 - x0, place(pane).1 - y0) };
+            let (x, y) = if i == 0 { (0, 0) } else { (pane.corner().0 - x0, pane.corner().1 - y0) };
             let scale = match p.scale {
                 0 => (factor * 100.0).round() as u32,
                 1 => 0,
@@ -483,13 +502,14 @@ impl App {
     }
 
     fn mouse_at(&mut self, pane: usize, at: PhysicalPosition<f64>) {
-        self.pointer = (pane, at);
+        let before = std::mem::replace(&mut self.pointer, (pane, at)).0;
         // What began on one side stays there until the buttons are up.
         let was = self.on_controls;
         if self.buttons == 0 {
             self.on_controls = self.is_control(pane, at);
         }
-        if was != self.on_controls {
+        // Each window has a cursor of its own, which may have changed since the mouse was there.
+        if was != self.on_controls || before != pane {
             self.show_cursor();
         }
         if self.full && pane == 0 && self.buttons == 0 && self.ui.desktop() {
@@ -507,6 +527,14 @@ impl App {
         }
         if self.on_controls {
             return;
+        }
+        let (mut pane, mut at) = (pane, at);
+        if self.buttons != 0 && self.panes.len() > 1 {
+            let windows: Vec<_> = self.panes.iter().map(|p| {
+                let ((x, y), size) = (p.corner(), p.window.inner_size());
+                Area { x, y, w: size.width as i32, h: size.height as i32 }
+            }).collect();
+            (pane, (at.x, at.y)) = window_under(&windows, pane, (at.x, at.y));
         }
         let p = &self.panes[pane];
         let size = p.window.inner_size();
