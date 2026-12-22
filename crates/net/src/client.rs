@@ -2,7 +2,7 @@ use crate::{framing::{read_msg, write_msg}, identity::fingerprint, Frame, Pairin
 use anyhow::{bail, ensure, Context, Result};
 use quinn::{crypto::rustls::QuicClientConfig, Connection, ConnectionError, Endpoint, RecvStream};
 use slip_proto::{
-    Auth, ClientHello, Codec, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, MAX_FRAME, MAX_SCREENS, PROTOCOL_VERSION,
+    Auth, ClientHello, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, MAX_FRAME, MAX_SCREENS,
 };
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -135,12 +135,10 @@ async fn dial(endpoint: Endpoint, addr: SocketAddr, known: Option<[u8; 32]>) -> 
 impl Dialed {
     /// Logs in. `wait` is told what the host is busy with if it takes longer.
     pub async fn login(
-        mut self, auth: Auth, settings: Settings, screens: &[ScreenMode], mut wait: impl FnMut(&str),
+        mut self, mut hello: ClientHello, mut wait: impl FnMut(&str),
     ) -> Result<Client> {
-        let mut auth = auth;
         for _ in 0..2 {
             let (mut tx, mut control) = self.conn.open_bi().await?;
-            let hello = ClientHello { version: PROTOCOL_VERSION, auth, codecs: vec![Codec::H264], settings, screens: screens.to_vec() };
             write_msg(&mut tx, &hello).await?;
             let next = loop {
                 match read_msg(&mut control).await?.context("host closed the connection")? {
@@ -163,7 +161,7 @@ impl Dialed {
                     r => break r.context("the desktop did not answer")?,
                 }
             };
-            auth = Auth::Token(next.0);
+            hello.auth = Auth::Token(next.0);
         }
         bail!("the host keeps sending us on")
     }
@@ -178,7 +176,8 @@ impl Client {
 
     /// Connects with a pairing key, which both identifies the host and lets the viewer in.
     pub async fn connect(addr: SocketAddr, key: &PairingKey, settings: Settings, screens: &[ScreenMode]) -> Result<Self> {
-        Self::dial(addr, Some(key.fingerprint)).await?.login(Auth::Token(key.token), settings, screens, |_| {}).await
+        let hello = ClientHello { settings, screens: screens.to_vec(), ..ClientHello::new(Auth::Token(key.token)) };
+        Self::dial(addr, Some(key.fingerprint)).await?.login(hello, |_| {}).await
     }
 
     /// Starts receiving frames, delivered in decode order.

@@ -18,6 +18,7 @@ ashpd = { version = "0.14", default-features = false, features = ["tokio", "scre
 reis = { version = "0.7", features = ["tokio"] }
 futures-util = "0.3"
 libc = "0.2"
+serde_json = "1"
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "p2p"] }
@@ -53,6 +54,21 @@ assets = [
     ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
     ["../../README.md", "usr/share/doc/slip-host/", "644"],
     ["../../LICENSE", "usr/share/doc/slip-host/copyright", "644"],
+]
+
+# For Proxmox nodes, which share virtual machines and have no desktop.
+[package.metadata.deb.variants.proxmox]
+name = "slip-proxmox"
+extended-description = "Lets the Slipstream viewer open the screens of virtual machines on a Proxmox node, without anything installed in them."
+depends = "$auto, qemu-server"
+recommends = ""
+conflicts = "slip-host"
+assets = [
+    ["target/release/slip-host", "usr/bin/", "755"],
+    ["../../scripts/proxmox.sh", "usr/bin/slip-proxmox", "755"],
+    ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
+    ["../../README.md", "usr/share/doc/slip-proxmox/", "644"],
+    ["../../LICENSE", "usr/share/doc/slip-proxmox/copyright", "644"],
 ]
 
 [package.metadata.generate-rpm]

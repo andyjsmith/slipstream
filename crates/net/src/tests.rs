@@ -150,7 +150,7 @@ async fn a_handoff_leads_to_the_other_endpoint_from_the_same_port() {
     let d = Client::dial(addr, None).await.unwrap();
     let mut waits = vec![];
     let auth = Auth::Password { user: "ann".into(), password: "pw".into() };
-    let c = d.login(auth, Default::default(), &[], |w| waits.push(w.to_string())).await.unwrap();
+    let c = d.login(slip_proto::ClientHello::new(auth), |w| waits.push(w.to_string())).await.unwrap();
     assert_eq!((waits, c.info.clone()), (vec!["starting".to_string()], info()));
     c.conn.close(0u32.into(), b"");
     host.await.unwrap();

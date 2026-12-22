@@ -15,11 +15,11 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/4";
+pub const ALPN: &[u8] = b"slip/5";
 pub const MAX_SCREENS: usize = 4;
-/// Addresses may be written as slip://host or slip://host:port.
+/// Addresses may be written as slip://host or slip://host:port, followed by /machine for a virtual machine there.
 pub const SCHEME: &str = "slip://";
 pub const DEFAULT_PORT: u16 = 47800;
 /// Largest control message. Cursor images are the biggest thing sent this way.
@@ -94,11 +94,19 @@ impl std::fmt::Debug for Auth {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientHello {
     pub version: u32,
+    /// A virtual machine on the host, or empty for the host itself.
+    pub machine: String,
     pub auth: Auth,
     pub codecs: Vec<Codec>,
     pub settings: Settings,
     /// Screens to start with; none keeps what the desktop has.
     pub screens: Vec<ScreenMode>,
+}
+
+impl ClientHello {
+    pub fn new(auth: Auth) -> Self {
+        Self { version: PROTOCOL_VERSION, machine: String::new(), auth, codecs: vec![Codec::H264], settings: Settings::default(), screens: vec![] }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +216,11 @@ pub fn strip_scheme(address: &str) -> &str {
     rest.trim_end_matches('/')
 }
 
+/// Splits an address into the host and the virtual machine on it, which is empty if none is given.
+pub fn split_machine(address: &str) -> (&str, &str) {
+    strip_scheme(address).split_once('/').unwrap_or((strip_scheme(address), ""))
+}
+
 pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
     postcard::from_bytes(body).context("malformed message")
 }
@@ -231,6 +244,8 @@ mod tests {
             assert_eq!(strip_scheme(a), "box:1");
         }
         assert_eq!(strip_scheme("é"), "é");
+        assert_eq!(split_machine("slip://node:1/101/"), ("node:1", "101"));
+        assert_eq!(split_machine("node/"), ("node", ""));
     }
 
     #[test]

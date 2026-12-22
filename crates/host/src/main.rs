@@ -3,6 +3,8 @@
 mod codec;
 mod desktop;
 mod login;
+#[cfg(target_os = "linux")]
+mod machines;
 #[cfg_attr(windows, path = "native_windows.rs")]
 mod native;
 mod screen;
@@ -94,6 +96,24 @@ pub struct Args {
     /// Log speed and bandwidth once a second
     #[arg(long)]
     stats: bool,
+}
+
+impl Args {
+    /// Whether this shares a virtual machine rather than a desktop.
+    fn is_machine(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.qemu.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Whether the service started this for a virtual machine, and would do so again.
+    fn is_served_machine(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.qemu.is_some() && self.inner.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
 }
 
 fn config_dir() -> anyhow::Result<PathBuf> {

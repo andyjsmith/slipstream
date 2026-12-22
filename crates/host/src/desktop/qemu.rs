@@ -35,12 +35,13 @@ const XRGB: u32 = 0x2002_0888;
 const ARGB: u32 = 0x2002_8888;
 const RGB565: u32 = 0x1002_0565;
 
-/// Waits until the machine runs, and opens its screen.
-pub async fn open(control: &Path) -> Result<Desktop> {
+/// Opens the machine's screen. With `wait`, only once it runs.
+pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     let mut waiting = false;
     let bus = loop {
         match connect(control).await {
             Ok(bus) => break bus,
+            Err(e) if !wait => return Err(e),
             Err(e) if !waiting => {
                 eprintln!("waiting for the virtual machine: {e:#}");
                 waiting = true;
@@ -83,6 +84,7 @@ pub async fn open(control: &Path) -> Result<Desktop> {
     let fps = Arc::new(AtomicU32::new(60));
     let (rate, for_input, rt) = (fps.clone(), canvas.clone(), tokio::runtime::Handle::current());
     let (input_rt, clip_rt, clip_bus) = (rt.clone(), rt.clone(), bus.clone());
+    let mut fixed = false;
     Ok(Desktop {
         name: if name.is_empty() { "Virtual machine".into() } else { format!("Virtual machine {name}").into() },
         screens: one_screen(size.0.max(1), size.1.max(1)),
@@ -93,7 +95,16 @@ pub async fn open(control: &Path) -> Result<Desktop> {
         set_mode: Box::new(move |screens, hz| {
             fps.store(hz, Relaxed);
             let Some(s) = screens.first() else { return Ok(()) };
-            rt.block_on(resize(&console, s))
+            match rt.block_on(resize(&console, s)) {
+                // Standard VGA. Asking again would not help, and the viewer scales the picture.
+                Err(e) if format!("{e:#}").contains("Error.Unsupported") => {
+                    if !std::mem::replace(&mut fixed, true) {
+                        eprintln!("this graphics card does not follow the viewer's window: the virtio one does");
+                    }
+                    Ok(())
+                }
+                r => r,
+            }
         }),
         keep: Box::new(bus),
     })
@@ -112,7 +123,7 @@ async fn proxy(bus: &Connection, object: &str, interface: &str) -> Result<Proxy<
 async fn resize(console: &Proxy<'static>, s: &ScreenMode) -> Result<()> {
     let mm = |n: u32| (n * 254 / 960).min(u16::MAX.into()) as u16;
     let info = (mm(s.width), mm(s.height), 0i32, 0i32, s.width, s.height);
-    console.call::<_, _, ()>("SetUIInfo", &info).await.context("this graphics card has a fixed list of sizes")
+    console.call::<_, _, ()>("SetUIInfo", &info).await.context("set the size of the screen")
 }
 
 /// Asks QEMU through its control socket to take one end of a new connection to its display.
@@ -123,7 +134,7 @@ async fn connect(control: &Path) -> Result<Connection> {
         let (ours, theirs) = UnixStream::pair()?;
         qmp.command(r#"{"execute":"getfd","arguments":{"fdname":"slipstream"}}"#, Some(&theirs))?;
         let r = qmp.command(r#"{"execute":"add_client","arguments":{"protocol":"@dbus-display","fdname":"slipstream"}}"#, None);
-        r.context("QEMU needs the option -display dbus,p2p=yes")?;
+        r.context("this virtual machine was started without -display dbus,p2p=yes; on Proxmox, \"slip-proxmox on\" sets that")?;
         Ok(ours)
     });
     let ours = tokio::time::timeout(Duration::from_secs(10), ours).await.context("the control socket does not answer; is something else using it?")???;

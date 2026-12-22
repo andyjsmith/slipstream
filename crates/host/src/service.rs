@@ -191,7 +191,15 @@ pub fn inner_listener(path: &Path) -> Result<UnixListener> {
     UnixListener::bind(path).with_context(|| format!("listen on {}", path.display()))
 }
 
-type Sessions = Arc<Mutex<HashMap<u32, Arc<tokio::sync::Mutex<Option<Child>>>>>>;
+/// What a viewer can be let in to.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Place {
+    /// The desktop of the user with this number.
+    Desktop(u32),
+    Machine(String),
+}
+
+type Sessions = Arc<Mutex<HashMap<Place, Arc<tokio::sync::Mutex<Option<Child>>>>>>;
 
 /// The service itself.
 pub async fn run(args: Args, id: Identity) -> Result<()> {
@@ -236,11 +244,33 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
 }
 
 async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions: &Sessions) -> Result<()> {
-    let mut knock = slip_net::greet(incoming, Codec::H264).await?;
+    let knock = slip_net::greet(incoming, Codec::H264).await?;
     let from = knock.conn.remote_address();
     let Auth::Password { user: name, password } = knock.hello.auth.clone() else {
         return Err(knock.reject(RejectKind::Login, "Log in with an account of this computer.").await);
     };
+    let machine = knock.hello.machine.clone();
+    if !machine.is_empty() {
+        let (n, m) = (name.clone(), machine.clone());
+        let socket = match tokio::task::spawn_blocking(move || crate::machines::open(&n, &password, &m)).await? {
+            Ok(s) => s,
+            Err(why) => return Err(knock.reject(RejectKind::Login, &why).await),
+        };
+        eprintln!("{from}: {name} opened the virtual machine {machine}");
+        // It is root who runs these, so there is just one for all users of a machine.
+        let dir = Path::new(RUN).join(format!("machine-{machine}"));
+        let begin = {
+            let dir = dir.clone();
+            move || -> Result<Child> {
+                prepare(&dir, 0, 0)?;
+                let log = std::fs::File::create(dir.join("log"))?;
+                let mut c = Command::new(std::env::current_exe()?);
+                c.arg("--qemu").arg(&socket).arg("--inner").arg(dir.join("host"));
+                Ok(c.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?)
+            }
+        };
+        return bring(knock, addr, sessions, Place::Machine(machine), &dir, 0, "Opening the virtual machine...", begin).await;
+    }
     let (n, p) = (name.clone(), password.clone());
     let checked = tokio::task::spawn_blocking(move || crate::login::check_with(&n, &p, |n, p| Login::new(n, p).map(|l| l.user.clone()))).await?;
     let user = match checked.map(|n| user(&n)) {
@@ -249,10 +279,25 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
         Err(why) => return Err(knock.reject(RejectKind::Login, &why).await),
     };
     eprintln!("{from}: {} logged in", user.name);
-    let slot = sessions.lock().unwrap_or_else(|e| e.into_inner()).entry(user.uid).or_default().clone();
-    // One start at a time for each user. Whoever comes second finds the session running.
+    let dir = Path::new(RUN).join(user.uid.to_string());
+    let (uid, path) = (user.uid, dir.clone());
+    let begin = move || {
+        prepare(&path, user.uid, user.gid)?;
+        start(&user, &password, &path.join("host"))
+    };
+    bring(knock, addr, sessions, Place::Desktop(uid), &dir, uid, "Starting your desktop...", begin).await
+}
+
+/// Brings a viewer to the process that shares what it wants to see, which is started with `begin` if there is none.
+#[allow(clippy::too_many_arguments)]
+async fn bring(
+    mut knock: Knock, addr: SocketAddr, sessions: &Sessions, place: Place, dir: &Path, uid: u32, busy: &str, begin: impl FnOnce() -> Result<Child>,
+) -> Result<()> {
+    let from = knock.conn.remote_address();
+    let slot = sessions.lock().unwrap_or_else(|e| e.into_inner()).entry(place).or_default().clone();
+    // One start at a time for each. Whoever comes second finds it running.
     let mut session = slot.lock().await;
-    match reach(&user, &password, &mut session, &mut knock).await {
+    match reach(dir, uid, busy, begin, &mut session, &mut knock).await {
         Ok((s, key)) => {
             let conn = knock.conn.clone();
             knock.handoff(&key).await;
@@ -261,19 +306,20 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
             send_with_fd(&s, &[1], socket(addr, Some(from))?.as_raw_fd())
         }
         Err(e) => {
-            eprintln!("{}: {e:#}", user.name);
-            Err(knock.reject(RejectKind::Other, &format!("Your desktop did not start: {e:#}")).await)
+            eprintln!("{from}: {e:#}");
+            Err(knock.reject(RejectKind::Other, &format!("It did not start: {e:#}")).await)
         }
     }
 }
 
-/// Finds the user's host, starting a session if there is none, and gets a key for one connection.
-async fn reach(user: &User, password: &str, session: &mut Option<Child>, knock: &mut Knock) -> Result<(UnixStream, PairingKey)> {
-    let dir = Path::new(RUN).join(user.uid.to_string());
+/// Finds the host that runs as user `uid` in `dir`, starting it if there is none, and gets a key for one connection.
+async fn reach(
+    dir: &Path, uid: u32, busy: &str, begin: impl FnOnce() -> Result<Child>, session: &mut Option<Child>, knock: &mut Knock,
+) -> Result<(UnixStream, PairingKey)> {
     let path = dir.join("host");
     let ask = || -> Result<(UnixStream, PairingKey)> {
         let mut s = UnixStream::connect(&path)?;
-        ensure!(peer(&s) == Some(user.uid), "someone else answers for {}", user.name);
+        ensure!(peer(&s) == Some(uid), "someone else answers");
         s.set_read_timeout(Some(Duration::from_secs(5)))?;
         let (mut token, mut fingerprint) = ([0u8; 32], [0u8; 32]);
         s.read_exact(&mut token)?;
@@ -285,9 +331,8 @@ async fn reach(user: &User, password: &str, session: &mut Option<Child>, knock: 
     }
     let running = |c: &mut Option<Child>| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
     if !running(session) {
-        knock.wait("Starting your desktop...").await?;
-        prepare(&dir, user)?;
-        *session = Some(start(user, password, &path)?);
+        knock.wait(busy).await?;
+        *session = Some(begin()?);
     }
     let begun = Instant::now();
     loop {
@@ -304,14 +349,14 @@ async fn reach(user: &User, password: &str, session: &mut Option<Child>, knock: 
     }
 }
 
-fn prepare(dir: &Path, user: &User) -> Result<()> {
+fn prepare(dir: &Path, uid: u32, gid: u32) -> Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create(RUN)?;
     if !dir.exists() {
         std::fs::DirBuilder::new().mode(0o700).create(dir)?;
-        std::os::unix::fs::chown(dir, Some(user.uid), Some(user.gid))?;
+        std::os::unix::fs::chown(dir, Some(uid), Some(gid))?;
     }
     let m = std::fs::symlink_metadata(dir)?;
-    ensure!(m.is_dir() && m.uid() == user.uid, "{} is not the user's", dir.display());
+    ensure!(m.is_dir() && m.uid() == uid, "{} belongs to someone else", dir.display());
     Ok(())
 }
 
@@ -324,6 +369,27 @@ fn start(user: &User, password: &str, path: &Path) -> Result<Child> {
         .spawn()?;
     child.stdin.take().context("no input")?.write_all(password.as_bytes())?;
     Ok(child)
+}
+
+/// Whether an account may use all virtual machines.
+pub fn is_in_charge(name: &str) -> bool {
+    let Some(u) = user(name) else { return false };
+    // SAFETY: the name is a valid string, and the result is read right away; only this looks up groups by name.
+    let libvirt = unsafe { libc::getgrnam(c"libvirt".as_ptr()).as_ref() }.map(|g| g.gr_gid);
+    let mut n = 1024;
+    let mut all = vec![0; n as usize];
+    let Ok(cname) = CString::new(name) else { return false };
+    // SAFETY: the list has room for as many as stated.
+    let many = unsafe { libc::getgrouplist(cname.as_ptr(), u.gid, all.as_mut_ptr(), &mut n) };
+    u.uid == 0 || many > 0 && libvirt.is_some_and(|g| all[..many as usize].contains(&g))
+}
+
+/// Gives up root's rights for good. What reads a virtual machine's picture needs none.
+pub fn become_nobody() -> Result<()> {
+    // SAFETY: plain system calls, which apply to all threads.
+    let ok = unsafe { libc::geteuid() != 0 || libc::setgroups(0, std::ptr::null()) == 0 && libc::setgid(65534) == 0 && libc::setuid(65534) == 0 };
+    ensure!(ok, "cannot give up root's rights: {}", std::io::Error::last_os_error());
+    Ok(())
 }
 
 /// The user's groups, and those that may use the graphics devices. Whoever sits at the computer gets that right too.

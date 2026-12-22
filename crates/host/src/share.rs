@@ -238,7 +238,12 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
 async fn open(args: &Args) -> Result<Desktop> {
     #[cfg(target_os = "linux")]
     if let Some(control) = &args.qemu {
-        return desktop::qemu::open(control).await;
+        // With the service, viewers come only while it runs.
+        let desktop = desktop::qemu::open(control, args.inner.is_none()).await?;
+        if args.inner.is_some() {
+            crate::service::become_nobody()?;
+        }
+        return Ok(desktop);
     }
     desktop::open(args.fps).await
 }
@@ -345,7 +350,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         }
     }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut last_captured = 0;
+    let (mut last_captured, mut alone) = (0, 0);
     loop {
         tokio::select! {
             Some(accepted) = viewers.recv() => {
@@ -362,8 +367,14 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     Some(Err(e)) => eprintln!("{e:#}"),
                     _ => eprintln!("the desktop is no longer shared"),
                 }
+                let why = if host.args.is_machine() { "The virtual machine was switched off." } else { "Sharing was stopped on the remote desktop." };
                 if let Some(v) = host.viewer().as_ref() {
-                    v.conn.close(slip_net::close::STOPPED.into(), b"sharing was stopped on the desktop");
+                    v.conn.close(slip_net::close::STOPPED.into(), why.as_bytes());
+                }
+                if host.args.is_served_machine() {
+                    // The service starts another one when it is needed.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    return Ok(());
                 }
                 drop(std::mem::replace(&mut keep, Box::new(())));
                 let mut desktop = reopen(&host.args).await?;
@@ -372,6 +383,10 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 eprintln!("ready again");
             }
             _ = tick.tick() => {
+                alone = if host.viewer().is_some() { 0 } else { alone + 1 };
+                if alone > 30 && host.args.is_served_machine() {
+                    return Ok(());
+                }
                 let captured = host.screens.iter().map(|s| s.captured()).sum::<u64>();
                 let drawn = captured - std::mem::replace(&mut last_captured, captured);
                 let mut s = std::mem::take(&mut *host.stats.lock().unwrap());
@@ -508,6 +523,9 @@ fn audio_loop(host: &Host) -> Result<()> {
 /// Checks who is there.
 async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<Host>) -> Result<slip_net::Accepted> {
     let knock = slip_net::greet(incoming, Codec::H264).await?;
+    if !knock.hello.machine.is_empty() {
+        return Err(knock.reject(RejectKind::Other, "This host does not offer virtual machines.").await);
+    }
     let mut guest = None;
     let refused = match &knock.hello.auth {
         Auth::Token(t) => (!id.is_token(t)).then(|| "Wrong pairing key.".to_string()),

@@ -29,7 +29,8 @@ To connect without any questions:
   slip-viewer slip://ann@myserver --password-file secret.txt --accept-new
   slip-viewer myserver --key KEY")]
 pub struct Args {
-    /// Host to connect to: slip://myserver, or just a name or address, with an optional user@ in front and :port behind
+    /// Host to connect to: slip://myserver, or just a name or address, with an optional user@ in front and
+    /// :port behind. A virtual machine on a host is slip://node/101
     host: Option<String>,
     /// Account on the host
     #[arg(long, short)]
@@ -91,8 +92,10 @@ fn fingerprint(s: &str) -> Result<[u8; 32], String> {
 /// Takes the user out of "user@host".
 fn split_user(address: &str) -> (Option<String>, String) {
     let a = slip_proto::strip_scheme(address);
-    match a.rsplit_once('@') {
-        Some((u, h)) if !u.is_empty() => (Some(u.into()), h.into()),
+    // A machine's name comes after the host and may hold anything.
+    let (front, machine) = a.find('/').map_or((a, ""), |i| a.split_at(i));
+    match front.rsplit_once('@').map(|(u, h)| (u, format!("{h}{machine}"))) {
+        Some((u, h)) if !u.is_empty() => (Some(u.into()), h),
         _ => (None, a.into()),
     }
 }
@@ -140,5 +143,6 @@ mod tests {
         assert_eq!(split_user("slip://ann@box:1/"), (Some("ann".into()), "box:1".into()));
         assert_eq!(split_user("ann@corp.example@box"), (Some("ann@corp.example".into()), "box".into()));
         assert_eq!(split_user("box"), (None, "box".into()));
+        assert_eq!(split_user("slip://root@pam@node/101"), (Some("root@pam".into()), "node/101".into()));
     }
 }

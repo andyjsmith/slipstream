@@ -3,7 +3,7 @@
 use crate::{hosts::{self, Hosts}, screen::Job, sound};
 use anyhow::{bail, Context, Result};
 use slip_net::{quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, PairingKey, Refused, WrongHost};
-use slip_proto::{Auth, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
+use slip_proto::{Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
 use std::{
     net::SocketAddr,
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex, MutexGuard},
@@ -107,7 +107,7 @@ pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emi
     *lock(&shared.feedback) = Some(feedback_tx);
     let known = target.key.as_ref().map(|k| k.fingerprint).or(target.fingerprint);
     let fixed = known.is_some();
-    let known = known.or_else(|| Hosts::load().find(&target.address).map(|k| k.fingerprint));
+    let known = known.or_else(|| Hosts::load().fingerprint(&target.address));
     let run = Run { target, known, fixed, changed: false, shared, sound, input: input_rx, feedback, answers: answers_rx, emit: Box::new(emit), conn: None };
     let task = tokio::spawn(async move {
         let mut run = run;
@@ -166,7 +166,7 @@ impl Run {
             match code {
                 // Taking the desktop back by itself would start a fight between two viewers.
                 Some(slip_net::close::REPLACED) => self.ask_first("Another viewer has taken over this desktop.").await?,
-                Some(slip_net::close::STOPPED) => self.ask_first("Sharing was stopped on the remote desktop.").await?,
+                Some(slip_net::close::STOPPED) => self.ask_first(if reason.is_empty() { "Sharing was stopped on the remote desktop." } else { &reason }).await?,
                 Some(slip_net::close::NOT_ALLOWED) => bail!("{reason}"),
                 _ => (self.emit)(Event::Lost),
             }
@@ -241,7 +241,9 @@ impl Run {
             while self.feedback.try_recv().is_ok() {}
             let (settings, screens) = lock(&self.shared.wanted).clone();
             let emit = &self.emit;
-            match dialed.login(auth, settings, &screens, |w| emit(Event::Status(w.into()))).await {
+            let machine = slip_proto::split_machine(&self.target.address).1.to_string();
+            let hello = ClientHello { machine, settings, screens, ..ClientHello::new(auth) };
+            match dialed.login(hello, |w| emit(Event::Status(w.into()))).await {
                 Ok(c) => {
                     if self.target.key.is_none() {
                         Hosts::load().remember(&self.target.address, fingerprint, &self.target.user);
@@ -305,7 +307,7 @@ impl Run {
 
 /// Finds the host and calls all its addresses, a moment apart. The first that answers is taken.
 async fn reach(address: &str, known: Option<[u8; 32]>) -> Result<Dialed> {
-    let name = hosts::plain(address);
+    let name = hosts::plain(slip_proto::split_machine(address).0);
     if name.is_empty() {
         bail!("no address given");
     }

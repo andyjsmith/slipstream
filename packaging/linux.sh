@@ -23,7 +23,8 @@ case ${1:?deb or rpm} in
     x264
     cargo install -q --locked cargo-deb
     cargo build --release --locked -p slip-gnome-gl
-    cargo deb -q -p slip-host -o dist/ ;;
+    cargo deb -q -p slip-host -o dist/
+    cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
   rpm)
     dnf -y -q --setopt=install_weak_deps=False install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel \
       libxkbcommon-devel rpm-build git-core nasm make diffutils

@@ -18,8 +18,10 @@ const MOST: usize = 200;
 
 /// The same host may be written in several ways.
 pub fn plain(address: &str) -> String {
-    let a = slip_proto::strip_scheme(address).to_lowercase();
-    a.strip_suffix(&format!(":{}", slip_proto::DEFAULT_PORT)).filter(|h| !h.is_empty()).map(str::to_string).unwrap_or(a)
+    let (a, machine) = slip_proto::split_machine(address);
+    let a = a.to_lowercase();
+    let a = a.strip_suffix(&format!(":{}", slip_proto::DEFAULT_PORT)).filter(|h| !h.is_empty()).map(str::to_string).unwrap_or(a);
+    if machine.is_empty() { a } else { format!("{a}/{machine}") }
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -64,6 +66,13 @@ impl Hosts {
         self.0.iter().find(|k| k.address == a)
     }
 
+    /// How to recognise a host. All virtual machines on it share its identity.
+    pub fn fingerprint(&self, address: &str) -> Option<[u8; 32]> {
+        let host = |a: &str| plain(slip_proto::split_machine(a).0);
+        let a = host(address);
+        self.find(address).or_else(|| self.0.iter().find(|k| host(&k.address) == a)).map(|k| k.fingerprint)
+    }
+
     /// Notes a host as the latest one used, and saves.
     pub fn remember(&mut self, address: &str, fingerprint: [u8; 32], user: &str) {
         let address = plain(address);
@@ -90,6 +99,15 @@ mod tests {
             assert_eq!(plain(a), "box");
         }
         assert_eq!(plain("box:1"), "box:1");
+        assert_eq!(plain("slip://Node:47800/Web"), "node/Web");
+    }
+
+    #[test]
+    fn machines_are_recognised_by_their_host() {
+        let h = Hosts(vec![Known { address: "node/101".into(), fingerprint: [7; 32], user: "ann".into() }]);
+        assert_eq!(h.fingerprint("NODE/102"), Some([7; 32]));
+        assert_eq!(h.fingerprint("node:1/101"), None);
+        assert!(h.find("node/102").is_none());
     }
 
     #[test]

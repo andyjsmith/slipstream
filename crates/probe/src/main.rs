@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use slip_net::{write_msg, Client, PairingKey};
-use slip_proto::{audio, tiles, Auth, ClientMsg, MouseButton, ScreenMode, ServerMsg, Settings, MAX_SCREENS};
+use slip_proto::{ClientHello, audio, tiles, Auth, ClientMsg, MouseButton, ScreenMode, ServerMsg, Settings, MAX_SCREENS};
 use std::{io::Write, net::SocketAddr, path::PathBuf, time::{Duration, Instant}};
 
 #[derive(Parser)]
@@ -14,6 +14,9 @@ struct Args {
     /// Log in with this account instead of a key. The password comes from SLIP_PASSWORD, and any host is trusted
     #[arg(long, conflicts_with = "key")]
     user: Option<String>,
+    /// A virtual machine on the host
+    #[arg(long, default_value = "")]
+    machine: String,
     #[arg(long, default_value_t = 5.0)]
     seconds: f32,
     /// Hold the left button at this point and drag in circles, as "x,y" in 0..1
@@ -114,7 +117,7 @@ async fn main() -> Result<()> {
         (None, Some(k)) => Auth::Token(k.token),
         _ => bail!("either --key or --user is needed"),
     };
-    let mut client = dialed.login(auth, settings, &first, |w| println!("host: {w}")).await?;
+    let mut client = dialed.login(ClientHello { machine: a.machine, settings, screens: first, ..ClientHello::new(auth) }, |w| println!("host: {w}")).await?;
     println!("connected: {:?}", client.info);
     let mut frames = client.frames();
     let mut acks = client.conn.open_uni().await?;
