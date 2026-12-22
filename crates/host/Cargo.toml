@@ -3,6 +3,7 @@ name = "slip-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description.workspace = true
 
 [dependencies]
 slip-proto.workspace = true
@@ -31,3 +32,29 @@ windows = { version = "0.62", features = [
 [build-dependencies]
 cc = "1"
 pkg-config = "0.3"
+
+[package.metadata.deb]
+maintainer = "Slipstream contributors"
+extended-description = "Shares a KDE, GNOME, XFCE or MATE desktop with the Slipstream viewer."
+depends = "$auto, pipewire, wireplumber, dbus, bubblewrap"
+recommends = "pipewire-pulse"
+suggests = "xvfb, xauth"
+section = "net"
+assets = [
+    ["target/release/slip-host", "usr/bin/", "755"],
+    ["../../scripts/session.sh", "usr/bin/slip-session", "755"],
+    ["../../README.md", "usr/share/doc/slip-host/", "644"],
+    ["../../LICENSE", "usr/share/doc/slip-host/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/slip-host", dest = "/usr/bin/slip-host", mode = "755" },
+    { source = "../../scripts/session.sh", dest = "/usr/bin/slip-session", mode = "755" },
+    { source = "../../README.md", dest = "/usr/share/doc/slip-host/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/slip-host/LICENSE", mode = "644" },
+]
+[package.metadata.generate-rpm.requires]
+pipewire = "*"
+wireplumber = "*"
+bubblewrap = "*"
