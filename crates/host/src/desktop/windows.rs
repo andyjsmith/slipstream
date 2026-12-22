@@ -377,6 +377,14 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
     let metric = |i| unsafe { GetSystemMetrics(i) };
     let mut held = BTreeSet::new();
     while let Some(msg) = rx.blocking_recv() {
+        let holds = |keys: [u16; 2]| keys.iter().any(|c| held.contains(&Held::Key(*c)));
+        if matches!(msg, ClientMsg::Key { code: 111, pressed: true }) && holds([29, 97]) && holds([56, 100]) {
+            // Windows takes this combination only from a keyboard, or from its own account in a special way.
+            if let Err(e) = crate::service::ask_for_attention() {
+                eprintln!("Ctrl+Alt+Del works only with the service: {e}");
+            }
+            continue;
+        }
         let mut set = |h: Held, down: bool| {
             // Windows expects a key that is held to repeat, a button not.
             let new = if down { held.insert(h) } else { held.remove(&h) };

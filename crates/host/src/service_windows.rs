@@ -27,6 +27,48 @@ const NAME: PCWSTR = w!("Slipstream");
 /// Set to make the host at the screen end in an orderly way.
 const STOP: PCWSTR = w!("Global\\SlipstreamHostStop");
 
+/// Set by the host at the screen to have the service press Ctrl+Alt+Del.
+const ATTENTION: PCWSTR = w!("Global\\SlipstreamAttention");
+
+/// Has the service press Ctrl+Alt+Del.
+pub fn ask_for_attention() -> windows::core::Result<()> {
+    // SAFETY: plain calls on an event that is closed at the end.
+    unsafe {
+        let e = Handle(OpenEventW(EVENT_MODIFY_STATE, false, ATTENTION)?);
+        SetEvent(e.0)
+    }
+}
+
+/// Presses Ctrl+Alt+Del. Only a service may, and only while a policy allows it.
+fn secure_attention() -> Result<()> {
+    use windows::Win32::System::{LibraryLoader::*, Registry::*};
+    let path = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+    let name = w!("SoftwareSASGeneration");
+    // SAFETY: valid names and buffers of the stated sizes; the function's type is the documented one.
+    unsafe {
+        let dll = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).context("this Windows cannot do it")?;
+        let send = GetProcAddress(dll, windows::core::s!("SendSAS")).context("this Windows cannot do it")?;
+        let send: unsafe extern "system" fn(i32) = std::mem::transmute(send);
+        let mut key = HKEY::default();
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, None, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut key).ok().context("only possible with the service")?;
+        let (mut was, mut len) = (0u32, 4u32);
+        let known = RegQueryValueExW(key, name, None, None, Some((&raw mut was).cast()), Some(&mut len)).is_ok();
+        // 1 is for services, 3 for them and other programs.
+        let allowed = known && matches!(was, 1 | 3);
+        if !allowed {
+            RegSetValueExW(key, name, None, REG_DWORD, Some(&1u32.to_le_bytes())).ok()?;
+        }
+        send(0);
+        if !allowed {
+            // Windows looks at the policy a moment later.
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = if known { RegSetValueExW(key, name, None, REG_DWORD, Some(&was.to_le_bytes())) } else { RegDeleteValueW(key, name) };
+        }
+        let _ = RegCloseKey(key);
+    }
+    Ok(())
+}
+
 /// Where the service keeps its identity and log. Only administrators can look inside.
 pub fn data_dir() -> PathBuf {
     Path::new(&std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into())).join("Slipstream")
@@ -180,6 +222,9 @@ fn watch(ending: HANDLE) {
     // SAFETY: plain calls with valid arguments; the event lives until the end of the process.
     let Ok(stop) = (unsafe { CreateEventW(None, true, false, STOP) }) else { return };
     let stop = Handle(stop);
+    // SAFETY: as above.
+    let Ok(attention) = (unsafe { CreateEventW(None, false, false, ATTENTION) }) else { return };
+    let attention = Handle(attention);
     let mut pause = 500;
     loop {
         // SAFETY: cannot fail.
@@ -210,9 +255,15 @@ fn watch(ending: HANDLE) {
         // SAFETY: valid handles throughout.
         unsafe {
             loop {
-                match WaitForMultipleObjects(&[host.0, ending], false, 500) {
+                match WaitForMultipleObjects(&[host.0, ending, attention.0], false, 500) {
                     WAIT_OBJECT_0 => break,
                     e if e.0 == WAIT_OBJECT_0.0 + 1 => done = true,
+                    e if e.0 == WAIT_OBJECT_0.0 + 2 => {
+                        if let Err(e) = secure_attention() {
+                            note(&format!("Ctrl+Alt+Del: {e:#}"));
+                        }
+                        continue;
+                    }
                     _ if WTSGetActiveConsoleSessionId() == session => continue,
                     _ => {}
                 }

@@ -31,6 +31,9 @@ struct Args {
     /// Type this after the clicks; \n is Enter. SLIP_TYPE keeps it off the command line
     #[arg(long = "type", env = "SLIP_TYPE", hide_env_values = true)]
     typed: Option<String>,
+    /// Press these keys together after the clicks, as evdev codes: 29,56,111 is Ctrl+Alt+Del
+    #[arg(long, value_delimiter = ',')]
+    chord: Vec<u16>,
     /// Write the received H.264 stream to this file
     #[arg(long)]
     dump: Option<PathBuf>,
@@ -121,7 +124,7 @@ async fn main() -> Result<()> {
     }
     let mut dump = a.dump.as_ref().map(std::fs::File::create).transpose()?;
 
-    let (drag, clicks) = (a.drag, a.click.clone());
+    let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
     let middle = a.type_file.is_some();
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
     tokio::spawn(async move {
@@ -133,6 +136,10 @@ async fn main() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for (code, pressed) in chord.iter().map(|c| (*c, true)).chain(chord.iter().rev().map(|c| (*c, false))) {
+            write_msg(&mut input, &ClientMsg::Key { code, pressed }).await?;
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
         if let Some(text) = text {
             if middle {
