@@ -1,10 +1,11 @@
 #!/bin/bash
 # Starts a desktop of its own, without a monitor, and shares it with slip-host.
-# Usage: session.sh [--desktop kde|gnome|xfce|mate] [slip-host options]
-#   Without --desktop, ~/.config/slip-host/desktop or /etc/slip-host/desktop can name one. Otherwise the first installed
-#   one of these is used, in this order.
-#   SLIP_SIZE=1920x1080   size until a viewer asks for another (KDE, XFCE and MATE)
-#   SLIP_MAX_SIZE=7680x4320  largest size of all screens together on XFCE and MATE
+# Usage: session.sh [--desktop NAME] [slip-host options]
+#   NAME is kde or gnome, which run on Wayland, or any X11 desktop: xfce, mate, lxde, lxqt, cinnamon or any other name
+#   in /usr/share/xsessions. Without --desktop, ~/.config/slip-host/desktop or /etc/slip-host/desktop can hold the name.
+#   Otherwise it is the first one of these that is installed.
+#   SLIP_SIZE=1920x1080   size until a viewer asks for another (all but GNOME)
+#   SLIP_MAX_SIZE=7680x4320  largest size of all screens together on X11
 #   SLIP_APP="foot"       run this program instead of the desktop's panels
 #   SLIP_SOFTWARE_GL=1    draw on the CPU even if there is a GPU
 #   SLIP_ISOLATED=1       stay apart from the user's own services even if nobody is logged in
@@ -13,11 +14,12 @@
 # services, which run after "loginctl enable-linger". If a desktop is open already, this one gets a
 # separate message bus and sound server, and sandboxed apps (snaps, Flatpaks) may not start in it.
 set -eu
-DESKTOP=${SLIP_DESKTOP:-}; ARGS=()
+DESKTOP=${SLIP_DESKTOP:-}; ARGS=(); only_type=
 while [ $# -gt 0 ]; do
   case $1 in
     --desktop) DESKTOP=${2:?--desktop needs a name}; shift 2 ;;
     --desktop=*) DESKTOP=${1#*=}; shift ;;
+    --type) only_type=1; shift ;; # says "x11" or "wayland", for the service
     *) ARGS+=("$1"); shift ;;
   esac
 done
@@ -30,8 +32,18 @@ done
 if [ -z "$DESKTOP" ]; then
   if have kwin_wayland; then DESKTOP=kde; elif have gnome-shell; then DESKTOP=gnome
   elif have xfce4-session; then DESKTOP=xfce; elif have mate-session; then DESKTOP=mate
-  else echo "no supported desktop is installed" >&2; exit 1; fi
+  else
+    for f in lxqt LXDE cinnamon /usr/share/xsessions/*.desktop; do
+      f=${f##*/}; f=${f%.desktop}; if [ -r "/usr/share/xsessions/$f.desktop" ]; then DESKTOP=$f; break; fi
+    done
+    [ -n "$DESKTOP" ] || { echo "no desktop is installed" >&2; exit 1; }
+  fi
 fi
+case $DESKTOP in lxde) DESKTOP=LXDE ;; kde-x11) DESKTOP=plasmax11 ;; esac
+if [ -n "$only_type" ]; then case $DESKTOP in kde|gnome) echo wayland ;; *) echo x11 ;; esac; exit; fi
+# X11 desktops describe themselves: how they are started, and what they call themselves.
+XSESSION=/usr/share/xsessions/$DESKTOP.desktop
+from_xsession() { sed -n "s/^$1=//p" "$XSESSION" | head -1; }
 # Whether the graphics card at this place in /sys can draw by itself. Most virtual ones cannot.
 has_3d() {
   local f
@@ -57,7 +69,15 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
       fi ;;
     xfce) export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=xfce XDG_MENU_PREFIX=xfce- ;;
     mate) export XDG_CURRENT_DESKTOP=MATE XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=mate XDG_MENU_PREFIX=mate- ;;
-    *) echo "unknown desktop '$DESKTOP': use kde, gnome, xfce or mate" >&2; exit 2 ;;
+    *) [ -r "$XSESSION" ] && [[ $DESKTOP != */* ]] || { echo "unknown desktop '$DESKTOP': there is no $XSESSION" >&2; exit 2; }
+      names=$(from_xsession DesktopNames | tr ';' ':'); names=${names%:}
+      export XDG_CURRENT_DESKTOP=${names:-$DESKTOP} XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=$DESKTOP
+      case $DESKTOP in
+        LXDE) export XDG_MENU_PREFIX=lxde- ;;
+        lxqt) export XDG_MENU_PREFIX=lxqt- ;;
+        cinnamon*) export XDG_CURRENT_DESKTOP=X-Cinnamon ;;
+        plasmax11) export KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 XDG_MENU_PREFIX=plasma- ;;
+      esac ;;
   esac
   if [ -n "${SLIP_SOFTWARE_GL:-}" ]; then export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe; fi
   # Whether anything but the CPU draws here.
@@ -153,7 +173,9 @@ start() { local log=$1; shift; "$@" >"$LOGS/$log" 2>&1 & }
 
 UNITS=$XDG_RUNTIME_DIR/systemd/user
 if [ -n "$SLIP_USER_SESSION" ]; then
-  systemctl --user start pipewire.service wireplumber.service
+  # Sessions started and ended in quick succession make systemd refuse. X11 desktops lose nothing but sound without.
+  systemctl --user reset-failed pipewire.service pipewire.socket wireplumber.service 2>/dev/null || true
+  systemctl --user start pipewire.service wireplumber.service || [ "$XDG_SESSION_TYPE" = x11 ]
   systemctl --user start pipewire-pulse.service 2>/dev/null || true
 else
   start pipewire pipewire
@@ -300,12 +322,18 @@ case $DESKTOP in
     for d in /usr/libexec/gsd-xsettings /usr/libexec/gsd-media-keys /usr/libexec/gsd-color; do
       if [ -z "${SLIP_APP:-}" ] && [ -x "$d" ]; then start "${d##*/}" "$d"; fi
     done ;;
-  xfce|mate)
+  *)
     for p in Xvfb xauth mcookie; do have $p || { echo "$p is needed for X11 desktops" >&2; exit 1; }; done
     start_x; share_env
     if [ -z "${SLIP_APP:-}" ]; then
-      if [ "$DESKTOP" = xfce ]; then start xfce xfce4-session; else start mate mate-session; fi
-    elif [ "$DESKTOP" = xfce ]; then start xfwm4 xfwm4; else start marco marco; fi
+      case $DESKTOP in
+        xfce) start xfce xfce4-session ;;
+        mate) start mate mate-session ;;
+        *) read -ra command <<<"$(from_xsession Exec)"; start desktop "${command[@]}" ;;
+      esac
+    else
+      for wm in xfwm4 marco openbox; do if have $wm; then start $wm $wm; break; fi; done
+    fi
     sleep 1 ;;
 esac
 if [ -n "${SLIP_APP:-}" ]; then start app bash -c "$SLIP_APP"; fi

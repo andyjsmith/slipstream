@@ -1,0 +1,10 @@
+// Desktops do these things on their own as they start. In a session that is not at the computer itself, the system
+// would ask for an administrator's password each time.
+polkit.addRule(function(action, subject) {
+    if (["org.freedesktop.color-manager.create-device", "org.freedesktop.color-manager.create-profile",
+         "org.freedesktop.color-manager.modify-device", "org.freedesktop.color-manager.modify-profile",
+         "org.freedesktop.color-manager.delete-device", "org.freedesktop.color-manager.delete-profile",
+         "org.freedesktop.packagekit.system-sources-refresh"].indexOf(action.id) >= 0 && !subject.local) {
+        return polkit.Result.YES;
+    }
+});

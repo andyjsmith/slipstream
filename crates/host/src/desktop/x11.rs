@@ -11,7 +11,7 @@ use slip_proto::{ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::BTreeSet,
     os::fd::AsFd,
-    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc},
+    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -43,6 +43,10 @@ pub fn open() -> Result<Desktop> {
     let screens = one_screen(g.width.into(), g.height.into());
     let arranged = Arrangement::new(screens.clone());
     let (for_capture, for_input) = (arranged.clone(), arranged.clone());
+    // What the viewer asked for last, and how often it was put back since.
+    let asked = Arc::new(Mutex::new((Vec::<ScreenMode>::new(), 60, 0)));
+    let guarded = Arc::downgrade(&asked);
+    std::thread::spawn(move || guard(&guarded));
     Ok(Desktop {
         name: "X11",
         screens,
@@ -52,11 +56,39 @@ pub fn open() -> Result<Desktop> {
         clipboard: Box::new(slip_clipboard::x11::run),
         set_mode: Box::new(move |screens, hz| {
             fps.store(hz, Relaxed);
+            let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
+            *asked = (screens.to_vec(), hz, 0);
             arranged.set(set_screens(screens, hz)?);
             Ok(())
         }),
         keep: Box::new(()),
     })
+}
+
+/// Puts the size back when the desktop changes it. Some do so as they start, to the largest there is.
+fn guard(asked: &Weak<Mutex<(Vec<ScreenMode>, u32, u32)>>) {
+    let size = || -> Result<(i32, i32)> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let g = conn.get_geometry(conn.setup().roots[screen].root)?.reply()?;
+        Ok((g.width.into(), g.height.into()))
+    };
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(asked) = asked.upgrade() else { return };
+        let mut a = asked.lock().unwrap_or_else(|e| e.into_inner());
+        let far = |f: fn(&ScreenMode) -> i32, g: fn(&ScreenMode) -> i32| {
+            a.0.iter().map(g).max().unwrap_or(0) - a.0.iter().map(f).min().unwrap_or(0)
+        };
+        let want = (far(|s| s.x, |s| s.x + s.width as i32), far(|s| s.y, |s| s.y + s.height as i32));
+        // A user who really wants another size gets it in the end.
+        if a.0.is_empty() || a.2 >= 5 || size().ok().is_none_or(|is| is == want) {
+            continue;
+        }
+        a.2 += 1;
+        if let Err(e) = set_screens(&a.0, a.1) {
+            eprintln!("could not put the size back: {e:#}");
+        }
+    }
 }
 
 /// Shared memory the X server draws screenshots into.

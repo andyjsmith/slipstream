@@ -353,7 +353,13 @@ pub fn open_session(name: &str, path: &Path) -> Result<()> {
     drop(password);
     // SAFETY: cannot fail in a way that matters.
     unsafe { libc::setsid() };
-    let env = login.open_session(&[("XDG_SESSION_CLASS", "user"), ("XDG_SESSION_TYPE", "wayland")]).map_err(anyhow::Error::msg)?;
+    // Some desktops go by what the system knows about the session, which has to be told before it begins.
+    let mut ask = Command::new("slip-session");
+    ask.arg("--type").env("HOME", &user.home).env_remove("XDG_CONFIG_HOME").current_dir("/").stdin(Stdio::null()).stderr(Stdio::null());
+    std::os::unix::process::CommandExt::uid(&mut ask, user.uid);
+    std::os::unix::process::CommandExt::gid(&mut ask, user.gid);
+    let kind = if ask.output().is_ok_and(|o| o.stdout.starts_with(b"x11")) { "x11" } else { "wayland" };
+    let env = login.open_session(&[("XDG_SESSION_CLASS", "user"), ("XDG_SESSION_TYPE", kind)]).map_err(anyhow::Error::msg)?;
     let log = {
         let p = path.with_file_name("log");
         let _ = std::fs::remove_file(&p);
