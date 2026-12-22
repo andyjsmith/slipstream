@@ -458,7 +458,8 @@ mod tests {
 
     #[test]
     fn matches_the_header() {
-        let h = include_str!("../include/slipstream.h");
+        // Git may give text files other line ends on Windows.
+        let h = include_str!("../include/slipstream.h").replace("\r\n", "\n");
         assert!(h.contains(&format!("#define SLIP_ABI {ABI}\n")));
         assert!(h.contains(&format!("#define SLIP_MAX_SCREENS {MAX_SCREENS}\n")));
         for f in include_str!("lib.rs").split("extern \"C\" fn slip_").skip(1).filter_map(|r| r.split('(').next()) {
