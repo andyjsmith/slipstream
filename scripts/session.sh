@@ -60,6 +60,16 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     *) echo "unknown desktop '$DESKTOP': use kde, gnome, xfce or mate" >&2; exit 2 ;;
   esac
   if [ -n "${SLIP_SOFTWARE_GL:-}" ]; then export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe; fi
+  # Whether anything but the CPU draws here.
+  if [ -z "${SLIP_CPU_DRAWS:-}" ]; then
+    SLIP_CPU_DRAWS=1
+    if [ -z "${SLIP_SOFTWARE_GL:-}" ]; then
+      for node in /dev/dri/renderD*; do
+        if [ -r "$node" ] && has_3d "/sys/class/drm/${node##*/}/device"; then SLIP_CPU_DRAWS=; fi
+      done
+    fi
+    export SLIP_CPU_DRAWS
+  fi
   swap=()
   for node in /dev/dri/renderD*; do
     [ "$DESKTOP" = kde ] && [ -e "$node" ] || break
@@ -67,7 +77,6 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     [ $((0x$(stat -c %T "$node"))) -ge 128 ] || break
     sys=/sys/class/drm/${node##*/}/device; need=$node
     if [ -n "${SLIP_SOFTWARE_GL:-}" ] || ! has_3d "$sys"; then
-      export SLIP_CPU_DRAWS=1
       # Drawing happens on the CPU, but KWin still gets its memory from this device, and the kernel only
       # allows that through the card's main node. Without it, programs stop drawing after a moment.
       # The whole session gets the same view of the device, or KWin could not tell which program asks
@@ -201,8 +210,9 @@ start_x() {
 }
 
 # Without a GPU, Mesa copies pictures five times faster if the shader reads its coordinates in one certain way, and
-# KWin's do not: they must be put together from single values. Swapping them twice does it, and costs nothing. Mesa can replace shaders by the hash of their text and also write down the ones it gets, so the
-# same shaders are put another way here. New ones, after an update of KWin, get faster from the next session on.
+# KWin's do not: they must be put together from single values. Swapping them twice does it, and costs nothing. Mesa
+# can replace shaders by the hash of their text and also write down the ones it gets, so the same shaders are put
+# another way here. New ones, after an update of KWin, get faster from the next session on.
 kwin_shaders() {
   local seen=${XDG_CACHE_HOME:-$HOME/.cache}/slip-host/kwin-shaders to=$SLIP_DIR/shaders f text on share
   share=${SLIP_SHADERS:-/usr/share/slip-host/kwin-shaders}
@@ -277,7 +287,9 @@ case $DESKTOP in
     # No screen yet: the host adds a virtual one of the size the viewer wants.
     # GNOME wakes the portal while it starts, which only works in an announced session.
     if [ -n "$SLIP_USER_SESSION" ]; then WAYLAND_DISPLAY=$SOCKET share_env; fi
-    start gnome-shell gnome-shell --headless --wayland-display $SOCKET
+    gnome_gl=${SLIP_GNOME_GL:-/usr/lib/slip-host/libslip_gnome_gl.so}; faster=()
+    if [ -n "${SLIP_CPU_DRAWS:-}" ] && [ -r "$gnome_gl" ]; then faster=(env "LD_PRELOAD=$gnome_gl"); fi
+    start gnome-shell ${faster[@]+"${faster[@]}"} gnome-shell --headless --wayland-display $SOCKET
     wait_wayland gnome-shell
     share_env
     for _ in $(seq 40); do

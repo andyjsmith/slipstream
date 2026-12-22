@@ -3058,6 +3058,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "slip-gnome-gl"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "slip-host"
 version = "0.1.0"
 dependencies = [

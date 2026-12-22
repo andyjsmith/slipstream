@@ -22,13 +22,14 @@ case ${1:?deb or rpm} in
     command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "$HOME/.cargo/env"; }
     x264
     cargo install -q --locked cargo-deb
+    cargo build --release --locked -p slip-gnome-gl
     cargo deb -q -p slip-host -o dist/ ;;
   rpm)
     dnf -y -q --setopt=install_weak_deps=False install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel \
       libxkbcommon-devel rpm-build git-core nasm make diffutils
     x264
     cargo install -q --locked cargo-generate-rpm
-    cargo build --release --locked -p slip-host
+    cargo build --release --locked -p slip-host -p slip-gnome-gl
     "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-generate-rpm" -p crates/host --auto-req find-requires -o dist/ ;;
   *) echo "deb or rpm" >&2; exit 2 ;;
 esac

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/net", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard"]
+members = ["crates/proto", "crates/net", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard", "crates/gnome-gl"]
 
 [workspace.package]
 version = "0.1.0"
