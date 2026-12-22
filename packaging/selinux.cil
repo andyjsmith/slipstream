@@ -1,0 +1,3 @@
+; Fedora and friends: lets the service open a session as the user who logged in, as sshd and login screens may.
+; Only that one permission; who may log in is decided by PAM.
+(allow unconfined_service_t unconfined_t (process (transition)))

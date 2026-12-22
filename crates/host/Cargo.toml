@@ -58,11 +58,12 @@ assets = [
 
 [package.metadata.generate-rpm]
 post_install_script = """
+if command -v semodule >/dev/null && selinuxenabled; then semodule -i /usr/share/slip-host/selinux/slip-host.cil; fi || :
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 if [ "$1" = 1 ]; then systemctl enable slip-host.service; [ ! -d /run/systemd/system ] || systemctl start slip-host.service; fi || :
 """
 pre_uninstall_script = """
-if [ "$1" = 0 ]; then systemctl disable --now slip-host.service; fi || :
+if [ "$1" = 0 ]; then systemctl disable --now slip-host.service; ! command -v semodule >/dev/null || semodule -r slip-host 2>/dev/null; fi || :
 """
 post_uninstall_script = """
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; [ "$1" = 0 ] || systemctl try-restart slip-host.service; fi || :
@@ -73,6 +74,7 @@ assets = [
     { source = "../../scripts/session.sh", dest = "/usr/bin/slip-session", mode = "755" },
     { source = "../../packaging/kwin-shaders/*", dest = "/usr/share/slip-host/kwin-shaders/", mode = "644" },
     { source = "../../packaging/polkit.rules", dest = "/usr/share/polkit-1/rules.d/60-slip-host.rules", mode = "644" },
+    { source = "../../packaging/selinux.cil", dest = "/usr/share/slip-host/selinux/slip-host.cil", mode = "644" },
     { source = "../../packaging/pam.fedora", dest = "/etc/pam.d/slipstream", mode = "644", config = "noreplace" },
     { source = "../../packaging/deb/slip-host.service", dest = "/usr/lib/systemd/system/slip-host.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/slip-host/README.md", mode = "644", doc = true },
