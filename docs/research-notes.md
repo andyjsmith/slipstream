@@ -1,4 +1,4 @@
-# Research notes (2026-12-21)
+# Research notes (2026-12-21 and 22)
 
 ## Decisions
 - POC host: Fedora KDE Plasma on Wayland, own virtual desktop. Other desktops and mirroring later.
@@ -137,5 +137,34 @@ Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a w
 - Fewer Mesa threads make GNOME slower (54.5 instead of 59.8 FPS with two).
 - KWin's software painter (`KWIN_COMPOSE=Q`) cannot share a screen: "Unsupported compositing type".
 - The costly colour conversion shader KWin compiles is not the one in use. Slow graphics memory is not it either.
-- What is left: a GPU, more CPUs, or changes in KWin or Mesa.
+- The cause, found later: Mesa's software renderer has a fast path for plain copies (`lp_linear`), but recognises texture
+  coordinates only when a shader builds them from single values, `vec2(a.x, a.y)`, and not when it passes the vector on.
+  Timing queries, and a depth or stencil buffer that is attached but unused, rule it out as well.
+- For KWin, Mesa's own `MESA_SHADER_READ_PATH` swaps in shaders of the other form, by the hash of their source, and an
+  environment variable turns off the queries: 27 to 57 FPS. A KWin with other shaders falls back to the slow path, so
+  `packaging/kwin-shaders` needs new files then. GNOME builds its shaders as it goes, so `crates/gnome-gl` rewrites them
+  inside GNOME Shell: 49 to 59 FPS.
+- The better place for this is Mesa, which would then help every compositor without a GPU. Not reported there yet.
+
+## Other Wayland desktops
+
+- COSMIC, Sway, labwc, niri and Budgie run as a window of a virtual X11 screen. That needs nothing from each of them, and
+  gives input, sizes and the clipboard at once. A full-page animation reaches 60 FPS on Sway and Budgie, 41 on COSMIC and 35 on
+  niri, which draw everything anew for each picture.
+
+## QEMU's D-Bus display (QEMU 11.1, Proxmox VE 9.3)
+
+- `-display dbus,p2p=yes` needs no bus. The control socket's `add_client` takes one end of a socket pair, and the other end
+  speaks D-Bus. The picture is shared memory; changed areas come as calls that QEMU waits for.
+- Proxmox's own QEMU includes it, and it works next to VNC and SPICE.
+- QEMU looks at simple graphics cards every 30 ms, so 33 FPS is the most. VirtIO-GPU reports each picture instead.
+- VirtIO-GPU takes the size of the viewer's window, once the guest's driver is there. VirGL's pictures come as GPU buffers,
+  which a node without a GPU cannot read.
+- The clipboard goes through QEMU's `vdagent` character device, which `clipboard=vnc` adds on Proxmox.
+
+## Traps in this setup
+
+- A privileged container that runs systemd changes the *host's* list of `binfmt_misc` interpreters, because there is one
+  per kernel. In WSL that ends the starting of Windows programs. Mask `systemd-binfmt.service` and
+  `proc-sys-fs-binfmt_misc.automount` in such images.
 

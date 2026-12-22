@@ -1,32 +1,31 @@
 # Roadmap
 
-In order:
+## Missing, most useful first
 
-1. **Windows 10/11 as a host**: works on 11, with the virtual display at the viewer's size and rate. Still to do: start at
-   boot; admin prompts and lock screen; give real monitors back when the viewer leaves; hearing the sound on a machine
-   that has an output; Windows 10.
-2. **GNOME's stop button**: done, it only disconnects the viewer.
-3. **GNOME and KDE speed** without a GPU: cause found, see the research notes. It is in KWin and Mesa, not in the host.
-4. **Clipboard and reconnecting by itself**: done for text. Images are still missing.
-5. **Two monitors**: a toggle in the viewer, needed only in full screen.
-6. **Viewer for Linux and macOS**, decoding on the GPU like the Windows one (VA-API or Vulkan Video, VideoToolbox) with
-   the CPU as a fallback. Newer codecs that GPUs decode can follow.
-
-7. **GitHub Actions**: written, not run yet; the macOS app and AppImage wait for those viewers. Tests and builds on every push. A tag makes a release with binaries, a Windows installer, macOS app,
-   .deb, .rpm and an AppImage of the viewer.
-
-Later idea: **a console for Proxmox/QEMU VMs**. A service on the VM server that uses QEMU's D-Bus display (shared memory
-picture, input, clipboard, sound) as one more desktop backend, so it needs no patched QEMU. Limits: the emulated graphics
-card's drawing speed, QEMU's 30 ms refresh for simple cards, encoding on the server, and access rules per VM. Open: whether
-Proxmox's QEMU includes it (`kvm -display help`), and how fast VirtIO-GPU is.
-
-Also missing:
-
-- Needed for daily use: start at boot, packages, access per user instead of one key per host, lock screen.
-- Display scaling for high-DPI viewers.
-- Sharing the desktop of someone already logged in.
-- Keyboard layouts: untested when viewer and host differ.
-- Slow or lossy networks: the bandwidth limit is set by hand and does not adapt.
-- Locked mouse for games and 3D programs, file transfer, microphone, printers, USB, touch and pen.
+- **Clipboard** for pictures and files. Text works.
+- **Linux: the desktop of somebody who sits at the machine.** Every login gets a desktop of its own so far.
+- **Windows: real monitors** come back only when the service stops, not when the viewer leaves.
+- **Slow or lossy networks.** Loss is handled and the pace follows the client, but the bandwidth limit is set by hand and
+  does not adapt.
+- **Scaling for high-DPI viewers** on X11 desktops. GNOME, KDE and Windows scale.
+- **Locked mouse** for games and 3D programs.
+- File transfer, microphone, printers, USB, touch and pen.
 - Encoding on a GPU, newer codecs, and full colour detail while things move.
-- KDE without a GPU: KWin draws a full-page animation at about 38 FPS on 4 CPUs (GNOME 56, XFCE 60).
+- **Two versions at once.** Host and viewer must have the same protocol version. This should be settled before version 1.0.
+- Signed programs for Windows and macOS.
+- **Proxmox**: live migration, and VirGL displays.
+
+## Slower than it should be
+
+- Cinnamon at 23 FPS, niri at 35 and COSMIC at 41 in a full-page animation on 4 CPUs without a GPU. The time goes into their
+  own drawing.
+- Windows without our display driver: 15–37 FPS, which is how slowly emulated graphics cards are read.
+
+## Not tested enough
+
+- The macOS viewer has only been built, never run by a person.
+- Decoding on the GPU under Linux.
+- Full screen on several displays at once.
+- Different keyboard layouts on the two sides.
+- Windows as a guest with the Proxmox console.
+- Proxmox clusters, and Proxmox VE 8.

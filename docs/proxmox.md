@@ -1,0 +1,67 @@
+# Virtual machines on Proxmox
+
+Slipstream can show the screen of a virtual machine straight from the Proxmox node: from the boot menu on, for every system, with nothing installed in it and no network needed there. Proxmox's own console keeps working next to it.
+
+## Setting it up
+
+As root on each node:
+
+```bash
+apt install ./slip-proxmox_VERSION_amd64.deb
+```
+
+```bash
+slip-proxmox on 101
+```
+
+Then shut the machine down and start it again. Restarting from inside is not enough, because QEMU itself has to start with the new options. `slip-proxmox status` lists what is ready and `slip-proxmox off 101` undoes it.
+
+Connect with the viewer to `slip://NODE/101`, on UDP port 47800, or use [Proxima](https://github.com/andyjsmith/proxima) built with the library.
+
+## Who may connect
+
+Everybody whom Proxmox gives the right `VM.Console` for that machine, with the same account: `root@pam`, `ann@pve`, or an API token as `ann@pve!name` with its secret as the password. A plain `root` means `root@pam`. Programs can use a login ticket. Two-factor accounts need a ticket or a token, because there is no way to type a second factor.
+
+The node shows the certificate of its web interface. The viewer asks on the first connection; compare with the fingerprint under *Node > Certificates* there. Ask for the machine on the node it runs on, since the others only answer with that node's name.
+
+One viewer at a time has a machine. The next one takes over, and the first can take it back.
+
+## Best settings for the machine
+
+| Display | Pictures per second | Follows the window's size |
+| --- | --- | --- |
+| VirtIO-GPU (`virtio`) | up to the viewer's setting | yes, if the system has the driver |
+| Standard VGA, and the other simple ones | 33 at most | no |
+| VirGL (`virtio-gl`) | not possible: its pictures never leave the graphics card | |
+
+```bash
+qm set 101 --vga virtio,clipboard=vnc
+```
+
+- `clipboard=vnc` with `spice-vdagent` running in the machine shares copied text. The agent watches the X11 clipboard, so text copied in a Wayland program may stay inside.
+- Sound needs nothing more: `slip-proxmox on` adds a sound card. With `--no-sound` it does not.
+- The node encodes the video on its CPUs, only while somebody is watching and something moves.
+- A machine that draws on its CPU is usually what limits the speed. We measured 39 FPS for a full-page Firefox animation in Fedora KDE with 4 CPUs, with an idle node.
+
+For the smoothest desktop and up to four screens, install the host *inside* the machine instead. The console is for everything else: installing, rescuing, and systems where nothing can be installed.
+
+## How it works
+
+QEMU has a built-in "D-Bus display" that hands its screen, input, clipboard and sound to another program on the same computer. Proxmox's own QEMU includes it, so nothing is patched. `slip-proxmox on` adds this to `args` in the machine's configuration, where only root may write:
+
+```
+-display dbus,p2p=yes,audiodev=slipaudio -audiodev dbus,id=slipaudio,…
+```
+
+`slip-host` runs on the node as a service. For each login it asks Proxmox's API whether the account may use the console, and only then connects to the machine through its control socket in `/run/qemu-server`. It listens on no other port and changes nothing about a running machine.
+
+## Limits
+
+- Live migration ends the picture. Connect to the new node afterwards; that has not been tested, and neither have clusters of several nodes.
+- No USB devices, shared folders or file transfer. SPICE has those.
+- One screen.
+- Tested on Proxmox VE 9.3 with a Fedora machine. The package should also install on Proxmox VE 8.
+
+## Other QEMU hosts
+
+On a computer without Proxmox, a control socket named `/etc/slip-host/machines/NAME.qmp` makes a machine reachable as `slip://HOST/NAME`. See the start of [machines.rs](../crates/host/src/machines.rs), and [qemu.rs](../crates/host/src/desktop/qemu.rs) for the options QEMU needs. There it takes root, or a member of the group `libvirt`, to connect.
