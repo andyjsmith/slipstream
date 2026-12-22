@@ -1,4 +1,4 @@
-# Builds the Windows host from Linux: MinGW and a static x264 of the version Fedora ships.
+# Builds the Windows programs from Linux: MinGW and a static x264 of the version Fedora ships.
 FROM slip-dev
 RUN dnf -y -q --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=minrate=500k --setopt=timeout=5 \
     --setopt=install_weak_deps=False install rust-std-static-x86_64-pc-windows-gnu mingw64-gcc mingw64-winpthreads-static nasm git-core make diffutils

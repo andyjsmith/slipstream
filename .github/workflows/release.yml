@@ -14,7 +14,7 @@ jobs:
       - name: The tag must match the version in Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/download-artifact@v4
-        with: { path: files, pattern: "{host-*,windows,viewer-linux,viewer-mac}", merge-multiple: true }
+        with: { path: files, pattern: "{host-*,windows,viewer-*}", merge-multiple: true }
       - run: cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes files/*
         env: { GH_TOKEN: "${{ github.token }}" }

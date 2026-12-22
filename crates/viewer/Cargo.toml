@@ -30,6 +30,7 @@ wgpu = "30"
 pollster = "0.4"
 cpal = "0.18"
 
-[target."cfg(not(windows))".build-dependencies]
+[build-dependencies]
+embed-resource = "3"
 cc = "1"
 pkg-config = "0.3"

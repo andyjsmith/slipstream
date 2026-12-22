@@ -4,6 +4,8 @@ SetCompressor /SOLID lzma
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
+!define MUI_ICON "${ROOT}/packaging/icon.ico"
+!define MUI_UNICON "${ROOT}/packaging/icon.ico"
 !define NAME "Slipstream ${PART}"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\slip-${PART}"
 Name "${NAME}"
@@ -46,9 +48,17 @@ Section "Slipstream ${PART}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME}"
   WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINST}" "DisplayIcon" "$INSTDIR\slip-${PART}.exe"
   WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
+!ifdef VIEWER
+  CreateShortcut "$SMPROGRAMS\Slipstream.lnk" "$INSTDIR\slip-viewer.exe"
+  ; Links like slip://myserver open the viewer.
+  WriteRegStr HKLM "Software\Classes\slip" "" "URL:Slipstream"
+  WriteRegStr HKLM "Software\Classes\slip" "URL Protocol" ""
+  WriteRegStr HKLM "Software\Classes\slip\shell\open\command" "" '"$INSTDIR\slip-viewer.exe" "%1"'
+!endif
 !ifdef HOST
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Slipstream host" dir=in action=allow protocol=UDP localport=47800 profile=private,domain program="$INSTDIR\slip-host.exe"'
@@ -89,6 +99,10 @@ Section "Uninstall"
   nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-display'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
   RMDir /r "$INSTDIR\display"
+!endif
+!ifdef VIEWER
+  Delete "$SMPROGRAMS\Slipstream.lnk"
+  DeleteRegKey HKLM "Software\Classes\slip"
 !endif
   Delete "$INSTDIR\slip-${PART}.exe"
   Delete "$INSTDIR\LICENSE.txt"

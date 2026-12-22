@@ -1,12 +1,10 @@
-//! Builds the FFmpeg part of the viewer. Windows decodes with what comes with the system instead.
+//! Builds the FFmpeg part of the viewer. Windows decodes with what comes with the system instead, but wants an icon.
 
-#[cfg(windows)]
-fn main() {}
-
-#[cfg(not(windows))]
 fn main() {
     println!("cargo:rerun-if-changed=csrc");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=viewer.rc");
+        embed_resource::compile("viewer.rc", embed_resource::NONE).manifest_optional().expect("the icon");
         return;
     }
     // Set for releases, whose FFmpeg is small, static and has only this one decoder.

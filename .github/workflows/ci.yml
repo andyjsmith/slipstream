@@ -23,25 +23,39 @@ jobs:
       - run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} packaging/linux.sh ${{ matrix.kind }}
       - uses: actions/upload-artifact@v4
         with: { name: "host-${{ matrix.kind }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
-  viewer:
+  viewer-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 packaging/appimage.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: viewer-linux, path: dist/*.AppImage, if-no-files-found: error }
+  viewer-mac:
+    strategy:
+      matrix:
+        include:
+          - { cpu: arm64, os: macos-15 }
+          - { cpu: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: packaging/mac.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: "viewer-mac-${{ matrix.cpu }}", path: dist/*.dmg, if-no-files-found: error }
+  display:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - run: cargo test --release --locked -p slip-viewer
-      - run: cargo build --release --locked -p slip-viewer
       - run: driver/build.ps1 -Out dist/display
       - uses: actions/upload-artifact@v4
         with: { name: display, path: dist/display, if-no-files-found: error }
-      - uses: actions/upload-artifact@v4
-        with: { name: viewer-exe, path: target/release/slip-viewer.exe, if-no-files-found: error }
+      - run: cargo test --locked -p slip-viewer
   windows:
-    needs: viewer
+    needs: display
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: scripts/windows.sh
-      - uses: actions/download-artifact@v4
-        with: { name: viewer-exe, path: dist }
       - uses: actions/download-artifact@v4
         with: { name: display, path: dist/display }
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y nsis && packaging/windows.sh

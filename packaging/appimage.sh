@@ -1,0 +1,37 @@
+#!/bin/bash
+# Builds the Linux viewer as an AppImage into dist/. Runs as root in an old Ubuntu, so that it works on newer systems too.
+set -euo pipefail
+cd "$(dirname "$0")/.."; export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target} CARGO_PROFILE_RELEASE_STRIP=true; mkdir -p dist
+export DEBIAN_FRONTEND=noninteractive
+apt-get -qq update
+apt-get -qq install -y --no-install-recommends build-essential ca-certificates curl file nasm pkg-config xz-utils \
+  libva-dev libasound2-dev libxkbcommon-x11-0 >/dev/null
+command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "$HOME/.cargo/env"; }
+docker/ffmpeg.sh /opt/ffmpeg
+export PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig SLIP_STATIC_FFMPEG=1
+cargo build --release --locked -p slip-viewer
+D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/app; mkdir -p "$A/usr/bin" "$A/spare"
+cp "$CARGO_TARGET_DIR/release/slip-viewer" "$A/usr/bin/"
+cp packaging/slip-viewer.desktop "$A/"; cp packaging/icon.png "$A/slip-viewer.png"; cp LICENSE "$A/"
+# The system's own libraries fit its graphics driver best. These are for systems without them.
+for l in libva.so.2 libva-drm.so.2 libasound.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  p=$(ldconfig -p | awk -v l=$l '$1 == l { print $NF; exit }'); [ -z "$p" ] || cp -L "$p" "$A/spare/"
+done
+cat > "$A/AppRun" <<'R'
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+known=$(PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null)
+own=${XDG_RUNTIME_DIR:-/tmp}/slip-viewer-libs-$$
+for l in "$here"/spare/*; do
+  case $known in *"${l##*/} "*) ;; *) mkdir -p "$own" && ln -sf "$l" "$own/" ;; esac
+done
+[ -d "$own" ] || exec "$here/usr/bin/slip-viewer" "$@"
+trap 'rm -rf "$own"' EXIT
+LD_LIBRARY_PATH=$own${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$here/usr/bin/slip-viewer" "$@"
+R
+chmod +x "$A/AppRun"
+curl -fsSL -o "$D/tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+chmod +x "$D/tool"
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+ARCH=x86_64 "$D/tool" --appimage-extract-and-run -n "$A" "dist/slip-viewer-$V-x86_64.AppImage" 2>&1 | tail -3
+ls -l dist/*.AppImage

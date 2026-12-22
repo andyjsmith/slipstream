@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Slipstream
+Comment=Use the desktop of another computer
+Exec=slip-viewer %u
+Icon=slip-viewer
+Categories=Network;RemoteAccess;
+MimeType=x-scheme-handler/slip;
+StartupWMClass=slip-viewer

@@ -10,8 +10,9 @@ key() { docker exec $N /target/release/slip-host --show-key; }
 case ${1:-start} in
   view)
     shift
-    EXE=$(ls /mnt/c/Users/*/slip-build/release/slip-viewer.exe 2>/dev/null | head -1)
-    [ -n "$EXE" ] || { scripts/viewer-build.sh || exit; EXE=$(ls /mnt/c/Users/*/slip-build/release/slip-viewer.exe | head -1); }
+    [ -e dist/slip-viewer.exe ] || scripts/windows.sh viewer || exit
+    # Windows starts programs from its own drive much faster.
+    EXE=$(ls -d /mnt/c/Users/*/AppData/Local/Temp | head -1)/slip-viewer.exe; cp -u dist/slip-viewer.exe "$EXE"
     SLIP_KEY=$(key) || { echo "start the desktop first: scripts/demo.sh start"; exit 1; }
     export SLIP_KEY WSLENV="SLIP_KEY:${WSLENV:-}"
     cd /mnt/c && exec "$EXE" "$(address):$PORT" "$@" ;;
@@ -36,4 +37,4 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 echo "Open it with: scripts/demo.sh view"
-echo "Or in a Windows terminal: & \"\$env:USERPROFILE\\slip-build\\release\\slip-viewer.exe\" $(address):$PORT --key $(key)"
+echo "Or from another computer: slip-viewer $(address):$PORT --key $(key)"
