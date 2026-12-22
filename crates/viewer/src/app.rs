@@ -389,7 +389,7 @@ impl App {
             link::Event::Status(s) => self.ui.go(Page::Busy(s)),
             link::Event::Trust { fingerprint, changed } => self.ui.go(Page::Trust { fingerprint, changed }),
             link::Event::Login { wrong } => self.ui.go(Page::Login { wrong }),
-            link::Event::Ask(what) => self.ui.go(Page::Ask(what)),
+            link::Event::Ask(what, _) => self.ui.go(Page::Ask(what)),
             link::Event::Lost => self.ui.go(Page::Lost),
             link::Event::Ended(why) => {
                 eprintln!("{why}");

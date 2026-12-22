@@ -26,6 +26,12 @@ pub fn listen_on(socket: std::net::UdpSocket, id: &Identity) -> Result<Endpoint>
     Ok(Endpoint::new(Default::default(), Some(config(id)?), socket, rt)?)
 }
 
+/// Shows clients that come from now on another identity.
+pub fn renew(endpoint: &Endpoint, id: &Identity) -> Result<()> {
+    endpoint.set_server_config(Some(config(id)?));
+    Ok(())
+}
+
 /// A client that has said who it is, but is not let in yet.
 pub struct Knock {
     pub conn: Connection,

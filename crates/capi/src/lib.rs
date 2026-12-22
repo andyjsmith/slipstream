@@ -156,7 +156,8 @@ impl Program {
                 Kind::Connected
             }
             Event::Lost => Kind::Lost,
-            Event::Ask(s) => {
+            Event::Ask(s, taken) => {
+                out.flag = *taken;
                 text = Some(c_text(s));
                 Kind::Ask
             }
@@ -380,7 +381,9 @@ pub unsafe extern "C" fn slip_key(client: *mut SlipClient, evdev: u32, pressed: 
 /// `client` is open or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn slip_key_scancode(client: *mut SlipClient, scancode: u32, pressed: bool) -> bool {
-    let code = (scancode < 0x200).then(|| slip_proto::keys::evdev(scancode as u8, scancode & 0x100 != 0)).flatten();
+    // Pause has no code of its own in this set; this is how SPICE and X11 write it.
+    let pause = (scancode == 0x146).then_some(119);
+    let code = pause.or_else(|| (scancode < 0x200).then(|| slip_proto::keys::evdev(scancode as u8, scancode & 0x100 != 0)).flatten());
     code.is_some_and(|code| {
         with(client, |c| c.send(ClientMsg::Key { code, pressed }));
         true
@@ -504,6 +507,7 @@ mod tests {
             slip_mouse_move(c, 0, 1.0, 1.0);
             slip_mouse_move(c, 99, 1.0, 1.0);
             assert!(slip_key_scancode(c, 0x15b, true));
+            assert!(slip_key_scancode(c, 0x146, true));
             assert!(!slip_key_scancode(c, 0x7f, true));
             for _ in 0..200 {
                 if SEEN.lock().unwrap().contains(&(Kind::Ended as u32)) {

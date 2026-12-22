@@ -155,3 +155,23 @@ async fn a_handoff_leads_to_the_other_endpoint_from_the_same_port() {
     c.conn.close(0u32.into(), b"");
     host.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_certificate_of_the_computer_can_take_the_place_of_ours() {
+    let id = Identity::generate().unwrap();
+    let c = rcgen::generate_simple_self_signed(vec!["node".into()]).unwrap();
+    let own = id.with_certificate(c.cert.pem().as_bytes(), c.signing_key.serialize_pem().as_bytes()).unwrap();
+    assert_eq!(own.pairing_key().fingerprint, identity::fingerprint(c.cert.der()));
+    assert!(own.is_token(&id.pairing_key().token));
+    let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
+    renew(&ep, &own).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let host = tokio::spawn(async move { while let Some(i) = ep.accept().await { let _ = i.await; } });
+    assert_eq!(Client::dial(addr, None).await.unwrap().fingerprint, own.pairing_key().fingerprint);
+    // A key that belongs to another certificate is noticed before anyone sees it.
+    let other = rcgen::generate_simple_self_signed(vec!["node".into()]).unwrap();
+    let mixed = id.with_certificate(c.cert.pem().as_bytes(), other.signing_key.serialize_pem().as_bytes()).unwrap();
+    assert!(server::config(&mixed).is_err());
+    assert!(id.with_certificate(b"junk", b"junk").is_err());
+    host.abort();
+}

@@ -51,7 +51,8 @@ pub enum Event {
     Connected(StreamInfo),
     Lost,
     /// Someone ended this on purpose. Needs [`Answer::Again`].
-    Ask(String),
+    /// Ended on purpose, in words; the flag is true if another viewer took over.
+    Ask(String, bool),
     Ended(String),
     Cursor(Option<CursorImage>),
     Clipboard(String),
@@ -203,8 +204,8 @@ impl Run {
             };
             match code {
                 // Taking the desktop back by itself would start a fight between two viewers.
-                Some(slip_net::close::REPLACED) => self.ask_first("Another viewer has taken over this desktop.").await?,
-                Some(slip_net::close::STOPPED) => self.ask_first(if reason.is_empty() { "Sharing was stopped on the remote desktop." } else { &reason }).await?,
+                Some(slip_net::close::REPLACED) => self.ask_first("Another viewer has taken over this desktop.", true).await?,
+                Some(slip_net::close::STOPPED) => self.ask_first(if reason.is_empty() { "Sharing was stopped on the remote desktop." } else { &reason }, false).await?,
                 Some(slip_net::close::NOT_ALLOWED) => bail!("{reason}"),
                 _ => (self.emit)(Event::Lost),
             }
@@ -215,8 +216,8 @@ impl Run {
         self.answers.recv().await.context("the window is gone")
     }
 
-    async fn ask_first(&mut self, what: &str) -> Result<()> {
-        (self.emit)(Event::Ask(what.into()));
+    async fn ask_first(&mut self, what: &str, taken: bool) -> Result<()> {
+        (self.emit)(Event::Ask(what.into(), taken));
         while !matches!(self.answer().await?, Answer::Again) {}
         (self.emit)(Event::Lost);
         Ok(())

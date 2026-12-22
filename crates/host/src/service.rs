@@ -209,11 +209,16 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
     let listening = socket(addr, None)?;
     listening.set_nonblocking(true)?;
     let endpoint = slip_net::listen_on(listening, &id)?;
+    let mut shown = None;
+    show_certificate(&endpoint, &id, &mut shown);
     eprintln!("slip-host service on {addr}: waiting for logins to {}", host_name());
     let sessions = Sessions::default();
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut look = tokio::time::interval(Duration::from_secs(60));
     loop {
         tokio::select! {
+            // Certificates run out and are replaced.
+            _ = look.tick() => show_certificate(&endpoint, &id, &mut shown),
             incoming = endpoint.accept() => {
                 let incoming = incoming.context("network endpoint closed")?;
                 let (sessions, from) = (sessions.clone(), incoming.remote_address());
@@ -241,6 +246,19 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// On a Proxmox node viewers see the node's own certificate, which its other clients know already.
+fn show_certificate(endpoint: &slip_net::quinn::Endpoint, id: &Identity, shown: &mut Option<(Vec<u8>, Vec<u8>)>) {
+    let Some(now) = crate::machines::certificate() else { return };
+    if shown.as_ref() == Some(&now) {
+        return;
+    }
+    // Halfway through a renewal the two files may not fit together. The next look finds them complete.
+    match id.with_certificate(&now.0, &now.1).and_then(|id| slip_net::renew(endpoint, &id)) {
+        Ok(()) => *shown = Some(now),
+        Err(e) => eprintln!("the node's certificate cannot be used: {e:#}"),
+    }
 }
 
 async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions: &Sessions) -> Result<()> {

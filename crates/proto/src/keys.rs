@@ -5,6 +5,15 @@ pub fn evdev(scan: u8, extended: bool) -> Option<u16> {
     Some(match (extended, scan) {
         // Evdev numbered its basic keys after these scan codes.
         (false, 0x01..=0x53 | 0x56..=0x58) => scan.into(),
+        (false, 0x59) => 117, // keypad equals
+        (false, 0x64..=0x6e) => 183 + u16::from(scan - 0x64), // F13 to F23
+        (false, 0x76) => 194, // F24
+        // Japanese keyboards: ro, henkan, muhenkan, kana, yen.
+        (false, 0x73) => 89,
+        (false, 0x79) => 92,
+        (false, 0x7b) => 94,
+        (false, 0x70) => 93,
+        (false, 0x7d) => 124,
         (true, 0x1c) => 96,  // keypad enter
         (true, 0x1d) => 97,  // right ctrl
         (true, 0x35) => 98,  // keypad slash

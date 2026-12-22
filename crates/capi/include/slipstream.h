@@ -59,7 +59,7 @@ typedef enum {
     SLIP_LOGIN,        /* an account is needed. text: why the last one was refused, or NULL. Go on with slip_login */
     SLIP_CONNECTED,    /* text: the host's name. detail: the kind of desktop. number: how many screens it can have */
     SLIP_LOST,         /* the line broke; the library keeps trying until SLIP_CONNECTED comes again */
-    SLIP_ASK,          /* someone ended this on purpose. text: what happened. Go on with slip_again, or close */
+    SLIP_ASK,          /* someone ended this on purpose. text: what happened. flag: another viewer took over. Go on with slip_again, or close */
     SLIP_ENDED,        /* it is over. text: why. Only slip_close is left to do */
     SLIP_CURSOR,       /* the mouse pointer looks different now, see `cursor`. NULL there hides it */
     SLIP_CLIPBOARD     /* text was copied on the desktop */

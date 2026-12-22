@@ -19,11 +19,12 @@ case ${1:?deb or rpm} in
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends build-essential ca-certificates curl git nasm pkg-config libclang-dev \
       libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev dpkg-dev >/dev/null
-    command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "$HOME/.cargo/env"; }
+    command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "${CARGO_HOME:-$HOME/.cargo}/env"; }
     x264
     cargo install -q --locked cargo-deb
-    cargo build --release --locked -p slip-gnome-gl
-    cargo deb -q -p slip-host -o dist/
+    # On its own it would build every library here, with all that the viewer needs.
+    cargo build --release --locked -p slip-host -p slip-gnome-gl
+    cargo deb -q -p slip-host --no-build -o dist/
     cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
   rpm)
     dnf -y -q --setopt=install_weak_deps=False install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel \

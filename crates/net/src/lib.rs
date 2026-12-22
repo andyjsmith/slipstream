@@ -9,7 +9,7 @@ pub use client::{Client, Dialed, FrameReceiver, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
 pub use identity::{Identity, PairingKey};
 pub use quinn;
-pub use server::{greet, listen, listen_on, send_frame, Accepted, Knock};
+pub use server::{greet, listen, listen_on, renew, send_frame, Accepted, Knock};
 
 use std::{sync::Arc, time::Duration};
 

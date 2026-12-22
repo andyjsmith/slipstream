@@ -25,6 +25,15 @@ fn is_proxmox() -> bool {
     std::path::Path::new(CLUSTER).is_dir()
 }
 
+/// The certificate and key that Proxmox's web interface uses on this node: one put there on purpose, or its own.
+pub fn certificate() -> Option<(Vec<u8>, Vec<u8>)> {
+    let local = std::path::Path::new("/etc/pve/local");
+    ["pveproxy-ssl", "pve-ssl"].iter().find_map(|n| {
+        let read = |end: &str| std::fs::read(local.join(format!("{n}.{end}"))).ok();
+        Some((read("pem")?, read("key")?))
+    })
+}
+
 /// The machine's control socket. The error is meant for the person who asks.
 fn find(name: &str) -> Result<PathBuf, String> {
     let fine = !name.starts_with('.') && name.len() < 100 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));

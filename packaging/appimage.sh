@@ -6,7 +6,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update
 apt-get -qq install -y --no-install-recommends build-essential ca-certificates curl file nasm pkg-config xz-utils \
   libva-dev libasound2-dev libxkbcommon-x11-0 >/dev/null
-command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "$HOME/.cargo/env"; }
+command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "${CARGO_HOME:-$HOME/.cargo}/env"; }
 docker/ffmpeg.sh /opt/ffmpeg
 export PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig SLIP_STATIC_FFMPEG=1
 cargo build --release --locked -p slip-viewer -p slip-capi

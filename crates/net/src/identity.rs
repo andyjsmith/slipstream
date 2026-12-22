@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use ring::{digest, rand::SecureRandom};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::{fmt, fs, io::Write, path::Path, str::FromStr};
 
 /// What a client needs to reach a host: a shared secret, and the host certificate's SHA-256 so
@@ -48,7 +48,7 @@ fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
 /// The host's long-lived certificate, private key and pairing token.
 pub struct Identity {
     cert: Vec<u8>,
-    key: Vec<u8>,
+    key: PrivateKeyDer<'static>,
     token: [u8; 32],
 }
 
@@ -57,7 +57,7 @@ impl Identity {
         let c = rcgen::generate_simple_self_signed(vec!["slip-host".into()])?;
         let mut token = [0u8; 32];
         ring::rand::SystemRandom::new().fill(&mut token).ok().context("no system randomness")?;
-        Ok(Self { cert: c.cert.der().to_vec(), key: c.signing_key.serialize_der(), token })
+        Ok(Self { cert: c.cert.der().to_vec(), key: PrivatePkcs8KeyDer::from(c.signing_key.serialize_der()).into(), token })
     }
 
     /// Loads the identity from `dir`, creating it on first use.
@@ -66,15 +66,23 @@ impl Identity {
         if path("host.key").exists() {
             let read = |n: &str| fs::read(path(n)).with_context(|| format!("read {}", path(n).display()));
             let token = read("token")?.try_into().ok().context("token file is damaged")?;
-            return Ok(Self { cert: read("host.crt")?, key: read("host.key")?, token });
+            return Ok(Self { cert: read("host.crt")?, key: PrivatePkcs8KeyDer::from(read("host.key")?).into(), token });
         }
         fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         let id = Self::generate()?;
         write_private(&path("host.crt"), &id.cert)?;
         write_private(&path("token"), &id.token)?;
         // Written last: its presence marks a complete identity.
-        write_private(&path("host.key"), &id.key)?;
+        write_private(&path("host.key"), id.key.secret_der())?;
         Ok(id)
+    }
+
+    /// The same with a certificate that this computer already has, given as PEM texts. Clients that know that one
+    /// recognise this host by it.
+    pub fn with_certificate(&self, cert: &[u8], key: &[u8]) -> Result<Self> {
+        let cert = CertificateDer::from_pem_slice(cert).context("the certificate cannot be read")?.to_vec();
+        let key = PrivateKeyDer::from_pem_slice(key).context("the certificate's key cannot be read")?;
+        Ok(Self { cert, key, token: self.token })
     }
 
     pub fn pairing_key(&self) -> PairingKey {
@@ -87,7 +95,7 @@ impl Identity {
     }
 
     pub(crate) fn tls(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        (self.cert.clone().into(), PrivatePkcs8KeyDer::from(self.key.clone()).into())
+        (self.cert.clone().into(), self.key.clone_key())
     }
 }
 
