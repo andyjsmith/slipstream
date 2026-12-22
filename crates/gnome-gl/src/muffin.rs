@@ -14,21 +14,20 @@ use std::{
     cell::Cell,
     ffi::{c_char, c_int, c_void, CStr},
     ptr::null_mut,
-    sync::atomic::{AtomicPtr, Ordering::Relaxed},
 };
 
 macro_rules! next {
     ($name:literal, fn($($arg:ty),*) $(-> $ret:ty)?) => {{
-        static NEXT: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-        let mut p = NEXT.load(Relaxed);
+        static NEXT: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let mut p = NEXT.load(std::sync::atomic::Ordering::Relaxed);
         if p.is_null() {
             p = libc::dlsym(libc::RTLD_NEXT, $name.as_ptr());
             // Whoever calls the one here has loaded the one it stands for.
             assert!(!p.is_null(), "no {:?}", $name);
-            NEXT.store(p, Relaxed);
+            NEXT.store(p, std::sync::atomic::Ordering::Relaxed);
         }
         // SAFETY: the function of this name has this form.
-        std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(p)
+        std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(p)
     }};
 }
 
@@ -73,7 +72,7 @@ fn now<R>(f: impl FnOnce(&mut Now) -> R) -> Option<R> {
 }
 
 /// GNOME has functions of the same names, but none of these troubles.
-fn muffin() -> bool {
+pub(crate) fn muffin() -> bool {
     static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // SAFETY: only looks for a name.
     *KNOWN.get_or_init(|| unsafe { !libc::dlsym(libc::RTLD_DEFAULT, c"meta_get_x11_background_actor_for_display".as_ptr()).is_null() })

@@ -146,6 +146,29 @@ Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a w
   inside GNOME Shell: 49 to 59 FPS.
 - The better place for this is Mesa, which would then help every compositor without a GPU. Not reported there yet.
 
+## Dragging windows on GNOME and KDE
+
+The tests above mostly used a 60 FPS setting and Firefox. At 165, dragging a file manager showed what was wrong
+(Fedora 44, 4 CPUs, 1080p; time is from drawn to sent at a setting of 60):
+
+| Desktop | Before | After | Time before | Time after |
+|---|---|---|---|---|
+| GNOME 50.6 | 75 FPS | 161–168 FPS | 17.5 ms | 7.6 ms |
+| KWin 6.8.4 | 109 FPS | 152–171 FPS | 14.2 ms | 7.2 ms |
+| XFCE | 157 FPS | (unchanged) | 3.6 ms | |
+
+On Ubuntu 26.04 without AVX2: KWin 6.6.7 went from 86 to 136 FPS, GNOME 50.1 from a picture every 12.7 ms to every 5.4 ms.
+
+- Neither was out of CPU time. For each picture that goes into plain memory, both make a new surface as large as the screen,
+  clear it, draw the whole desktop on it a second time, read it and throw it away. That was 70–80% of their main thread.
+- KWin does better with DMA-BUF: it draws only what changed, right into buffers that stay. The host now asks for that
+  (linear layout) where the CPU draws, and maps the buffers. KWin finishes drawing before it hands them over.
+- Some devices hand out memory that is very slow to read, as in WSL. The host measures this and goes back to plain memory.
+  `SLIP_PLAIN_MEMORY=1` does so from the start.
+- GNOME offers DMA-BUF only with a graphics card. There it copies its finished screen instead of drawing it again, and
+  `crates/gnome-gl/src/record.rs` does the same for plain memory. GNOME already keeps the pointer out of that screen.
+- Checked: the same picture to the pixel as before, and no remains after dragging. On KDE also after changes of size.
+
 ## Other Wayland desktops
 
 - COSMIC, Sway, labwc, niri and Budgie run as a window of a virtual X11 screen. That needs nothing from each of them, and

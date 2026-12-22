@@ -45,9 +45,12 @@ Each user who logs in gets a desktop of their own, without a monitor. It keeps r
 - Without the service, `slip-session --desktop kde` starts one desktop by hand, for the current user.
 - The host only sets upper limits: `--fps` (240) and `--bitrate-mbps` (500). Viewers choose within them.
 
-Speed of a full-page animation in Firefox at 1080p on a VM with 4 CPUs and no GPU: GNOME, XFCE, MATE, Sway and Budgie 59–60
-FPS, KDE 55–57, labwc 56, COSMIC 54–55, Cinnamon 50–54, niri 37–39. With the Firefox of Fedora 44, GNOME reaches only 36–44 and
-KDE 42 ([why](docs/roadmap.md#slower-than-it-should-be)).
+Speed at 1080p on a VM with 4 CPUs and no GPU:
+
+- Dragging a file manager's window, with the viewer set to 165 FPS: GNOME 161–168 FPS, KDE 170, XFCE 157. On an older virtual
+  CPU (Ubuntu 26.04) KDE reaches 136.
+- A full-page animation in Firefox: XFCE, MATE, Sway and Budgie 59–60 FPS, labwc 56, COSMIC 54–55, Cinnamon 50–54, niri 37–39.
+  With the Firefox of Fedora 44, GNOME reaches 55 and KDE 51 ([why](docs/roadmap.md#slower-than-it-should-be)).
 
 ## Windows hosts
 

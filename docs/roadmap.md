@@ -19,9 +19,10 @@
 
 ## Slower than it should be
 
-- GNOME at 36–44 FPS and KDE at 42 on Fedora 44, in a full-page animation on 4 CPUs without a GPU. The same GNOME reached 59
-  with another Firefox. In GNOME, this one's picture arrives without transparency (`XRGB`). Mesa converts every pixel of
-  it on GNOME's main thread, and never takes its fast path for such pictures. For KDE this is likely, but not checked.
+- GNOME at 55 and KDE at 51 FPS on Fedora 44, in a full-page Firefox animation on 4 CPUs without a GPU. In GNOME, this Firefox's
+  picture arrives without transparency (`XRGB`). Mesa converts every pixel of it on GNOME's main thread, and never takes
+  its fast path for such pictures. For KDE this is likely, but not checked.
+- KDE in WSL (the demo) still draws everything twice, because graphics memory there is too slow to read.
 - niri at 37–39 FPS. It draws the whole screen about twice for each change when it runs in a window.
 - Windows without our display driver: 15–37 FPS, which is how slowly emulated graphics cards are read.
 

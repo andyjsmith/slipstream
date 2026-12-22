@@ -14,7 +14,9 @@
 #[cfg(target_os = "linux")]
 mod gl;
 #[cfg(target_os = "linux")]
+#[macro_use]
 mod muffin;
+mod record;
 
 /// Rewrites one of their shaders, or gives `None` for a text that does not look as expected.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]

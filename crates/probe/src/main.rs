@@ -22,6 +22,9 @@ struct Args {
     /// Hold the left button at this point and drag in circles, as "x,y" in 0..1
     #[arg(long, value_parser = point)]
     drag: Option<(f32, f32)>,
+    /// Let go after this many seconds of dragging
+    #[arg(long, default_value_t = f32::MAX)]
+    drag_seconds: f32,
     /// Click these points one after another, as "x,y" in 0..1
     #[arg(long, value_parser = point)]
     click: Vec<(f32, f32)>,
@@ -127,6 +130,7 @@ async fn main() -> Result<()> {
     }
     let mut dump = a.dump.as_ref().map(std::fs::File::create).transpose()?;
 
+    let drag_seconds = a.drag_seconds;
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
     let middle = a.type_file.is_some();
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
@@ -170,6 +174,10 @@ async fn main() -> Result<()> {
             let mut tick = tokio::time::interval(Duration::from_millis(2));
             loop {
                 tick.tick().await;
+                if start.elapsed().as_secs_f32() > drag_seconds {
+                    write_msg(&mut input, &click(false)).await?;
+                    break;
+                }
                 let t = start.elapsed().as_secs_f32() * 3.0;
                 write_msg(&mut input, &at(x + 0.15 * t.sin(), y + 0.15 * (1.0 - t.cos()))).await?;
             }
