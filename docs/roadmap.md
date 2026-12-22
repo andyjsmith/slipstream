@@ -4,7 +4,9 @@
 
 - **Clipboard** for pictures and files. Text works.
 - **Linux: the desktop of somebody who sits at the machine.** Every login gets a desktop of its own so far.
-- **Windows: real monitors** come back only when the service stops, not when the viewer leaves.
+- **Windows: real monitors** come back only when the service stops, not when the viewer leaves. The PC has to be locked at
+  that moment, or whoever stands in front of it sees the open desktop. Until then the host suits virtual machines and PCs
+  that nobody sits at.
 - **Slow or lossy networks.** Loss is handled and the pace follows the client, but the bandwidth limit is set by hand and
   does not adapt.
 - **Scaling for high-DPI viewers** on X11 desktops. GNOME, KDE and Windows scale.
