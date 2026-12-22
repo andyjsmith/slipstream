@@ -42,7 +42,8 @@ Copy-Item "$Work\slipdisplay.dll", "$Work\slipdisplay.inf" $pkg
 $d = (Get-Date).ToUniversalTime()
 $ver = "$($d.ToString('MM/dd/yyyy', [cultureinfo]::InvariantCulture)),1.$($d.Year).$($d.DayOfYear).$([int][math]::Floor($d.TimeOfDay.TotalMinutes))"
 (Get-Content "$pkg\slipdisplay.inf") -replace '^DriverVer.*', "DriverVer = $ver" | Set-Content "$pkg\slipdisplay.inf"
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Slipstream virtual display' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(20) -KeyExportPolicy NonExportable
+# It starts early, because Windows refuses it on a computer whose clock is behind otherwise.
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Slipstream virtual display' -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date).AddDays(-30) -NotAfter (Get-Date).AddYears(20) -KeyExportPolicy NonExportable
 try {
     Set-AuthenticodeSignature "$pkg\slipdisplay.dll" $cert -HashAlgorithm SHA256 | Out-Null
     & "$wdk\c\bin\10.0.26100.0\x86\Inf2Cat.exe" "/driver:$pkg" /os:10_X64 /uselocaltime

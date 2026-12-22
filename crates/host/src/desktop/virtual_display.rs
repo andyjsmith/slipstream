@@ -119,12 +119,42 @@ fn trust(cert: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Takes back the trust in the certificates of all builds but `keep`.
+fn distrust(keep: Option<&[u8]>) {
+    for store in [w!("ROOT"), w!("TrustedPublisher")] {
+        // SAFETY: every certificate that is found is freed by the next search or by being deleted, and the store is closed.
+        unsafe {
+            let flags = CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT);
+            let Ok(s) = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, CERT_QUERY_ENCODING_TYPE(0), None, flags, Some(store.as_ptr().cast()))
+            else { continue };
+            let mut last: Option<*const CERT_CONTEXT> = None;
+            loop {
+                let name = w!("Slipstream virtual display");
+                let found = CertFindCertificateInStore(s, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, Some(name.as_ptr().cast()), last);
+                if found.is_null() {
+                    break;
+                }
+                last = Some(found);
+                let der = std::slice::from_raw_parts((*found).pbCertEncoded, (*found).cbCertEncoded as usize);
+                let mut subject = [0u16; 128];
+                CertGetNameStringW(found, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut subject));
+                if keep != Some(der) && text(&subject) == "Slipstream virtual display" {
+                    // Deleting frees one reference, and the search needs one to go on.
+                    let _ = CertDeleteCertificateFromStore(CertDuplicateCertificateContext(Some(found)));
+                }
+            }
+            let _ = CertCloseStore(Some(s), 0);
+        }
+    }
+}
+
 /// Installs the driver found in `dir` and creates the device.
 pub fn install(dir: &Path) -> Result<()> {
     let inf = std::path::absolute(dir.join("slipdisplay.inf"))?;
     ensure!(inf.exists(), "{} is missing", inf.display());
-    if let Ok(cert) = std::fs::read(dir.join("slipdisplay.cer")) {
-        trust(&cert)?;
+    let cert = std::fs::read(dir.join("slipdisplay.cer")).ok();
+    if let Some(cert) = &cert {
+        trust(cert)?;
     }
     // SAFETY: valid strings and buffers with their sizes; the device list is freed at the end.
     unsafe {
@@ -139,24 +169,42 @@ pub fn install(dir: &Path) -> Result<()> {
             created = Some((list, d));
         }
         let id = HSTRING::from(HARDWARE_ID);
-        let r = UpdateDriverForPlugAndPlayDevicesW(None::<HWND>, &id, &HSTRING::from(inf.as_os_str()), INSTALLFLAG_FORCE, None);
+        // Without a place for the answer, Windows would ask about a restart in a window, which nobody sees in a service.
+        let mut restart = windows::core::BOOL(0);
+        let r = UpdateDriverForPlugAndPlayDevicesW(None::<HWND>, &id, &HSTRING::from(inf.as_os_str()), INSTALLFLAG_FORCE, Some(&mut restart));
         if let Some((list, d)) = created {
             if r.is_err() {
                 let _ = SetupDiCallClassInstaller(DIF_REMOVE, list, Some(&d));
             }
             let _ = SetupDiDestroyDeviceInfoList(list);
         }
-        r.context("Windows did not install the driver")
+        r.context("Windows did not install the driver")?;
+        distrust(cert.as_deref());
+        if restart.as_bool() {
+            println!("the driver is installed; Windows wants a restart to finish");
+        }
+        Ok(())
     }
 }
 
-/// Removes the device. The driver files stay in Windows' store and do nothing.
+/// Removes the device, the driver and the trust in its certificate.
 pub fn remove() -> Result<()> {
     for node in nodes()? {
         // SAFETY: a valid device node.
         let r = unsafe { CM_Uninstall_DevNode(node, 0) };
         ensure!(r == CR_SUCCESS, "cannot remove the virtual display (code {}): administrator rights are needed", r.0);
     }
+    // The installer puts it next to the program. Without it, the files stay in Windows' store and do nothing.
+    let inf = std::env::current_exe()?.with_file_name("display").join("slipdisplay.inf");
+    if inf.exists() {
+        let mut restart = windows::core::BOOL(0);
+        // SAFETY: the path ends with a zero.
+        let r = unsafe { DiUninstallDriverW(None, &HSTRING::from(inf.as_os_str()), DIUNINSTALLDRIVER_FLAGS(0), Some(&mut restart)) };
+        if let Err(e) = r {
+            eprintln!("the driver's files stay in Windows' store: {e}");
+        }
+    }
+    distrust(None);
     Ok(())
 }
 
