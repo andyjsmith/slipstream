@@ -1,8 +1,8 @@
 #!/bin/bash
 # Starts a desktop of its own, without a monitor, and shares it with slip-host.
 # Usage: session.sh [--desktop NAME] [slip-host options]
-#   NAME is kde or gnome, which run on Wayland, or any X11 desktop: xfce, mate, lxde, lxqt, cinnamon or any other name
-#   in /usr/share/xsessions. Without --desktop, ~/.config/slip-host/desktop or /etc/slip-host/desktop can hold the name.
+#   NAME is kde, gnome, xfce, mate, lxde, lxqt, cinnamon, cosmic, sway or any other name in /usr/share/xsessions or
+#   /usr/share/wayland-sessions. Without --desktop, ~/.config/slip-host/desktop or /etc/slip-host/desktop can hold the name.
 #   Otherwise it is the first one of these that is installed.
 #   SLIP_SIZE=1920x1080   size until a viewer asks for another (all but GNOME)
 #   SLIP_MAX_SIZE=7680x4320  largest size of all screens together on X11
@@ -33,16 +33,22 @@ if [ -z "$DESKTOP" ]; then
   if have kwin_wayland; then DESKTOP=kde; elif have gnome-shell; then DESKTOP=gnome
   elif have xfce4-session; then DESKTOP=xfce; elif have mate-session; then DESKTOP=mate
   else
-    for f in lxqt LXDE cinnamon /usr/share/xsessions/*.desktop; do
-      f=${f##*/}; f=${f%.desktop}; if [ -r "/usr/share/xsessions/$f.desktop" ]; then DESKTOP=$f; break; fi
+    for f in cosmic lxqt LXDE cinnamon /usr/share/xsessions/*.desktop /usr/share/wayland-sessions/*.desktop; do
+      f=${f##*/}; f=${f%.desktop}
+      if [ -r "/usr/share/xsessions/$f.desktop" ] || [ -r "/usr/share/wayland-sessions/$f.desktop" ]; then DESKTOP=$f; break; fi
     done
     [ -n "$DESKTOP" ] || { echo "no desktop is installed" >&2; exit 1; }
   fi
 fi
 case $DESKTOP in lxde) DESKTOP=LXDE ;; kde-x11) DESKTOP=plasmax11 ;; esac
-if [ -n "$only_type" ]; then case $DESKTOP in kde|gnome) echo wayland ;; *) echo x11 ;; esac; exit; fi
-# X11 desktops describe themselves: how they are started, and what they call themselves.
-XSESSION=/usr/share/xsessions/$DESKTOP.desktop
+# Other desktops describe themselves: how they are started, and what they call themselves.
+XSESSION=/usr/share/xsessions/$DESKTOP.desktop NESTED=
+# Wayland desktops other than KDE and GNOME run as the only window of a virtual X11 screen.
+case $DESKTOP in
+  kde|gnome|xfce|mate) ;;
+  *) f=/usr/share/wayland-sessions/$DESKTOP.desktop; if [ ! -r "$XSESSION" ] && [ -r "$f" ]; then XSESSION=$f NESTED=1; fi ;;
+esac
+if [ -n "$only_type" ]; then case $DESKTOP$NESTED in kde|gnome|*1) echo wayland ;; *) echo x11 ;; esac; exit; fi
 from_xsession() { sed -n "s/^$1=//p" "$XSESSION" | head -1; }
 # Whether the graphics card at this place in /sys can draw by itself. Most virtual ones cannot.
 has_3d() {
@@ -69,9 +75,10 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
       fi ;;
     xfce) export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=xfce XDG_MENU_PREFIX=xfce- ;;
     mate) export XDG_CURRENT_DESKTOP=MATE XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=mate XDG_MENU_PREFIX=mate- ;;
-    *) [ -r "$XSESSION" ] && [[ $DESKTOP != */* ]] || { echo "unknown desktop '$DESKTOP': there is no $XSESSION" >&2; exit 2; }
+    *) [ -r "$XSESSION" ] && [[ $DESKTOP != */* ]] || { echo "unknown desktop '$DESKTOP': it is not in /usr/share/xsessions or /usr/share/wayland-sessions" >&2; exit 2; }
       names=$(from_xsession DesktopNames | tr ';' ':'); names=${names%:}
       export XDG_CURRENT_DESKTOP=${names:-$DESKTOP} XDG_SESSION_TYPE=x11 XDG_SESSION_DESKTOP=$DESKTOP
+      if [ -n "$NESTED" ]; then export XDG_SESSION_TYPE=wayland; fi
       case $DESKTOP in
         LXDE) export XDG_MENU_PREFIX=lxde- ;;
         lxqt) export XDG_MENU_PREFIX=lxqt- ;;
@@ -325,8 +332,28 @@ case $DESKTOP in
     done ;;
   *)
     for p in Xvfb xauth mcookie; do have $p || { echo "$p is needed for X11 desktops" >&2; exit 1; }; done
-    start_x; share_env
-    if [ -z "${SLIP_APP:-}" ]; then
+    start_x
+    if [ -n "$NESTED" ]; then
+      before=$(cd "$XDG_RUNTIME_DIR" && ls -d wayland-* 2>/dev/null || true)
+      read -ra command <<<"$(from_xsession Exec)"
+      # Its own script hands over to a service that would not know about the X11 screen.
+      if [ "$DESKTOP" = niri ]; then command=(niri); fi
+      # For COSMIC, and for everything built on wlroots. The latter draws faster by itself than through OpenGL here.
+      start desktop env COSMIC_BACKEND=winit COSMIC_DATA_CONTROL_ENABLED=1 \
+        WLR_BACKENDS=x11 WLR_RENDERER=${WLR_RENDERER:-pixman} "${command[@]}"
+      SOCKET=
+      for _ in $(seq 80); do
+        for f in "$XDG_RUNTIME_DIR"/wayland-*; do
+          if [ -S "$f" ] && ! grep -qx "${f##*/}" <<<"$before"; then SOCKET=${f##*/}; fi
+        done
+        [ -z "$SOCKET" ] || break; sleep 0.25
+      done
+      [ -n "$SOCKET" ] || { echo "$DESKTOP did not start:" >&2; tail -20 "$LOGS/desktop" >&2; exit 1; }
+      export WAYLAND_DISPLAY=$SOCKET SLIP_NESTED=1
+      (unset DISPLAY XAUTHORITY; share_env) # The X11 screen behind it is no place for programs.
+    else share_env; fi
+    if [ -n "$NESTED" ]; then :
+    elif [ -z "${SLIP_APP:-}" ]; then
       case $DESKTOP in
         xfce) start xfce xfce4-session ;;
         mate) start mate mate-session ;;

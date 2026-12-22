@@ -1,4 +1,5 @@
-//! Any X11 desktop, such as XFCE and MATE: shared memory capture, XTest input, RandR sizes.
+//! Any X11 desktop, such as XFCE and MATE: shared memory capture, XTest input, RandR sizes. Also Wayland desktops that
+//! run as the only window of an X11 screen, such as COSMIC and Sway.
 
 use super::{one_screen, Arrangement, Desktop, ScreenMode};
 use crate::{
@@ -29,7 +30,8 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-pub fn open() -> Result<Desktop> {
+/// `nested`: the desktop is a Wayland one inside a window, which is kept as large as the screen.
+pub fn open(nested: bool) -> Result<Desktop> {
     let (conn, screen) = x11rb::connect(None).context("cannot reach the X server")?;
     let root = &conn.setup().roots[screen];
     ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit colour");
@@ -46,19 +48,22 @@ pub fn open() -> Result<Desktop> {
     // What the viewer asked for last, and how often it was put back since.
     let asked = Arc::new(Mutex::new((Vec::<ScreenMode>::new(), 60, 0)));
     let guarded = Arc::downgrade(&asked);
-    std::thread::spawn(move || guard(&guarded));
+    std::thread::spawn(move || guard(&guarded, nested));
     Ok(Desktop {
-        name: "X11",
+        name: if nested { "Wayland desktop in X11" } else { "X11" },
         screens,
-        max_screens: slip_proto::MAX_SCREENS,
+        max_screens: if nested { 1 } else { slip_proto::MAX_SCREENS },
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
-        clipboard: Box::new(slip_clipboard::x11::run),
+        clipboard: if nested { Box::new(slip_clipboard::wayland::run) } else { Box::new(slip_clipboard::x11::run) },
         set_mode: Box::new(move |screens, hz| {
             fps.store(hz, Relaxed);
             let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
             *asked = (screens.to_vec(), hz, 0);
             arranged.set(set_screens(screens, hz)?);
+            if nested {
+                fill_screen()?;
+            }
             Ok(())
         }),
         keep: Box::new(()),
@@ -66,7 +71,7 @@ pub fn open() -> Result<Desktop> {
 }
 
 /// Puts the size back when the desktop changes it. Some do so as they start, to the largest there is.
-fn guard(asked: &Weak<Mutex<(Vec<ScreenMode>, u32, u32)>>) {
+fn guard(asked: &Weak<Mutex<(Vec<ScreenMode>, u32, u32)>>, nested: bool) {
     let size = || -> Result<(i32, i32)> {
         let (conn, screen) = x11rb::connect(None)?;
         let g = conn.get_geometry(conn.setup().roots[screen].root)?.reply()?;
@@ -75,6 +80,10 @@ fn guard(asked: &Weak<Mutex<(Vec<ScreenMode>, u32, u32)>>) {
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let Some(asked) = asked.upgrade() else { return };
+        if nested {
+            // The window may be gone again, or not there yet.
+            let _ = fill_screen();
+        }
         let mut a = asked.lock().unwrap_or_else(|e| e.into_inner());
         let far = |f: fn(&ScreenMode) -> i32, g: fn(&ScreenMode) -> i32| {
             a.0.iter().map(g).max().unwrap_or(0) - a.0.iter().map(f).min().unwrap_or(0)
@@ -89,6 +98,27 @@ fn guard(asked: &Weak<Mutex<(Vec<ScreenMode>, u32, u32)>>) {
             eprintln!("could not put the size back: {e:#}");
         }
     }
+}
+
+/// Makes the window of a nested desktop as large as the screen, and gives it the keyboard.
+fn fill_screen() -> Result<()> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let full = conn.get_geometry(root)?.reply()?;
+    for w in conn.query_tree(root)?.reply()?.children {
+        let (a, g) = (conn.get_window_attributes(w)?.reply()?, conn.get_geometry(w)?.reply()?);
+        if a.map_state != xproto::MapState::VIEWABLE || a.class != xproto::WindowClass::INPUT_OUTPUT || g.width < 100 {
+            continue;
+        }
+        if (g.x, g.y, g.width, g.height) != (0, 0, full.width, full.height) {
+            let size = xproto::ConfigureWindowAux::new().x(0).y(0).width(u32::from(full.width)).height(u32::from(full.height));
+            conn.configure_window(w, &size)?.check()?;
+        }
+        if conn.get_input_focus()?.reply()?.focus != w {
+            conn.set_input_focus(xproto::InputFocus::PARENT, w, x11rb::CURRENT_TIME)?.check()?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared memory the X server draws screenshots into.

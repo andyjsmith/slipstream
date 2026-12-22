@@ -37,10 +37,9 @@ pkg-config = "0.3"
 
 [package.metadata.deb]
 maintainer = "Slipstream contributors"
-extended-description = "Shares a KDE, GNOME, XFCE or MATE desktop with the Slipstream viewer."
+extended-description = "Shares a Linux desktop, such as KDE, GNOME, XFCE, MATE, Cinnamon, LXQt, COSMIC or Sway, with the Slipstream viewer."
 depends = "$auto, pipewire, wireplumber, dbus, bubblewrap, libpam-systemd"
-recommends = "pipewire-pulse"
-suggests = "xvfb, xauth"
+recommends = "pipewire-pulse, xvfb, xauth"
 section = "net"
 conf-files = ["/etc/pam.d/slipstream"]
 maintainer-scripts = "../../packaging/deb"
@@ -85,3 +84,7 @@ pipewire = "*"
 wireplumber = "*"
 bubblewrap = "*"
 dbus-daemon = "*"
+[package.metadata.generate-rpm.recommends]
+xorg-x11-server-Xvfb = "*"
+xauth = "*"
+pipewire-pulseaudio = "*"

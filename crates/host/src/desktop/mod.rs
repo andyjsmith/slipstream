@@ -153,6 +153,10 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let var = |n: &str| std::env::var(n).unwrap_or_default();
     let current = var("XDG_CURRENT_DESKTOP").to_uppercase();
     let is = |n: &str| current.split(':').any(|d| d == n);
+    // Set by session.sh: a Wayland desktop that is the only window of an X11 screen.
+    if !var("SLIP_NESTED").is_empty() {
+        return x11::open(true);
+    }
     if !var("WAYLAND_DISPLAY").is_empty() || var("XDG_SESSION_TYPE") == "wayland" {
         if is("GNOME") {
             return gnome::open(fps).await;
@@ -160,10 +164,10 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         if is("KDE") {
             return kde::open(fps).await;
         }
-        bail!("sharing a Wayland desktop works with KDE and GNOME so far, not with '{current}'");
+        bail!("sharing an open Wayland desktop works with KDE and GNOME, not with '{current}'; session.sh can start one to share");
     }
     if !var("DISPLAY").is_empty() {
-        return x11::open();
+        return x11::open(false);
     }
     bail!("no desktop found: run this inside one, or start one with session.sh")
 }
