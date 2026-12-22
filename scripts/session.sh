@@ -274,6 +274,19 @@ kwin_shaders() {
   export KWIN_NO_TIMER_QUERY=1 MESA_SHADER_DUMP_PATH=$seen MESA_SHADER_READ_PATH=$to
 }
 
+# These make desktops draw faster where the CPU does it. They are for the window managers only.
+gnome_gl=${SLIP_GNOME_GL:-/usr/lib/slip-host/libslip_gnome_gl.so} # GNOME and Cinnamon
+smithay_gl=${SLIP_SMITHAY_GL:-/usr/lib/slip-host/libslip_smithay_gl.so} # COSMIC and niri
+
+# faster PROGRAM LIBRARY: the session starts its window manager by itself, by name. So this name leads here first.
+faster() {
+  local real; real=$(command -v "$1") || return 0
+  [ -n "${SLIP_CPU_DRAWS:-}" ] && [ -r "$2" ] || return 0
+  mkdir -p "$SLIP_DIR/bin"
+  printf '#!/bin/bash\nLD_PRELOAD=%q exec %q "$@"\n' "$2" "$real" >"$SLIP_DIR/bin/$1"
+  chmod +x "$SLIP_DIR/bin/$1"; export PATH=$SLIP_DIR/bin:$PATH
+}
+
 if [ -n "$SLIP_USER_SESSION" ]; then
   dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP 2>/dev/null
 fi
@@ -317,9 +330,8 @@ case $DESKTOP in
     # No screen yet: the host adds a virtual one of the size the viewer wants.
     # GNOME wakes the portal while it starts, which only works in an announced session.
     if [ -n "$SLIP_USER_SESSION" ]; then WAYLAND_DISPLAY=$SOCKET share_env; fi
-    gnome_gl=${SLIP_GNOME_GL:-/usr/lib/slip-host/libslip_gnome_gl.so}; faster=()
-    if [ -n "${SLIP_CPU_DRAWS:-}" ] && [ -r "$gnome_gl" ]; then faster=(env "LD_PRELOAD=$gnome_gl"); fi
-    start gnome-shell ${faster[@]+"${faster[@]}"} gnome-shell --headless --wayland-display $SOCKET
+    faster gnome-shell "$gnome_gl"
+    start gnome-shell gnome-shell --headless --wayland-display $SOCKET
     wait_wayland gnome-shell
     share_env
     for _ in $(seq 40); do
@@ -338,6 +350,7 @@ case $DESKTOP in
       read -ra command <<<"$(from_xsession Exec)"
       # Its own script hands over to a service that would not know about the X11 screen.
       if [ "$DESKTOP" = niri ]; then command=(niri); fi
+      faster cosmic-comp "$smithay_gl"; faster niri "$smithay_gl"
       # For COSMIC, and for everything built on wlroots. The latter draws faster by itself than through OpenGL here.
       start desktop env COSMIC_BACKEND=winit COSMIC_DATA_CONTROL_ENABLED=1 \
         WLR_BACKENDS=x11 WLR_RENDERER=${WLR_RENDERER:-pixman} "${command[@]}"
@@ -357,7 +370,8 @@ case $DESKTOP in
       case $DESKTOP in
         xfce) start xfce xfce4-session ;;
         mate) start mate mate-session ;;
-        *) read -ra command <<<"$(from_xsession Exec)"; start desktop "${command[@]}" ;;
+        *) faster cinnamon "$gnome_gl"
+          read -ra command <<<"$(from_xsession Exec)"; start desktop "${command[@]}" ;;
       esac
     else
       for wm in xfwm4 marco openbox; do if have $wm; then start $wm $wm; break; fi; done

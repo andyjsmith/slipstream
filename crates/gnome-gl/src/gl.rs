@@ -1,4 +1,4 @@
-//! Stands between GNOME and OpenGL for the few functions that matter here. GNOME asks for each by name.
+//! Stands between GNOME or Cinnamon and OpenGL for the few functions that matter here. Both ask for each by name.
 
 use std::{
     collections::HashMap,
@@ -24,6 +24,7 @@ const FRAMEBUFFER: c_uint = 0x8D40;
 const RENDERBUFFER: c_uint = 0x8D41;
 const ARRAY_BUFFER: c_uint = 0x8892;
 const ELEMENT_ARRAY_BUFFER: c_uint = 0x8893;
+const ELEMENT_ARRAY_BUFFER_BINDING: c_uint = 0x8895;
 const COPY_READ_BUFFER: c_uint = 0x8F36;
 const FRAGMENT_SHADER: c_uint = 0x8B30;
 const LINK_STATUS: c_uint = 0x8B82;
@@ -138,7 +139,8 @@ real! {
     glBindAttribLocation(c_uint, c_uint, *const c_char);
     glGetUniformLocation(c_uint, *const c_char) -> c_int;
     glBindBuffer(c_uint, c_uint);
-    glGetBufferSubData(c_uint, isize, isize, *mut c_void);
+    glMapBufferRange(c_uint, isize, isize, c_uint) -> *const u8;
+    glUnmapBuffer(c_uint) -> u8;
     glVertexAttribPointer(c_uint, c_int, c_uint, u8, c_int, *const c_void);
     glEnableVertexAttribArray(c_uint);
     glDisableVertexAttribArray(c_uint);
@@ -167,10 +169,71 @@ fn lookup(name: &str) -> *mut c_void {
 pub unsafe extern "C" fn eglGetProcAddress(name: *const c_char) -> *mut c_void {
     let name = CStr::from_ptr(name);
     let theirs = lookup(std::str::from_utf8_unchecked(name.to_bytes_with_nul()));
-    if theirs.is_null() {
-        return theirs;
+    if theirs.is_null() { theirs } else { ours(name.to_bytes()).unwrap_or(theirs) }
+}
+
+static GLX_FINDS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static GLX_CHOOSES: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Cinnamon goes by way of X11, and takes OpenGL's functions from its library by name, or from the function that finds more.
+///
+/// # Safety
+/// As in GLib: `name` is a C string and `symbol` a place for the result.
+#[no_mangle]
+pub unsafe extern "C" fn g_module_symbol(module: *mut c_void, name: *const c_char, symbol: *mut *mut c_void) -> c_int {
+    type Find = unsafe extern "C" fn(*mut c_void, *const c_char, *mut *mut c_void) -> c_int;
+    let next = libc::dlsym(libc::RTLD_NEXT, c"g_module_symbol".as_ptr());
+    if next.is_null() {
+        return 0;
     }
+    let found = std::mem::transmute::<*mut c_void, Find>(next)(module, name, symbol);
+    if found != 0 && !name.is_null() && !(*symbol).is_null() {
+        *symbol = instead(CStr::from_ptr(name), *symbol);
+    }
+    found
+}
+
+/// What Cinnamon gets for this function of GLX or OpenGL.
+unsafe fn instead(name: &CStr, theirs: *mut c_void) -> *mut c_void {
     match name.to_bytes() {
+        b"glXGetProcAddress" | b"glXGetProcAddressARB" => {
+            GLX_FINDS.store(theirs, Relaxed);
+            glx_find as *mut c_void
+        }
+        b"glXChooseFBConfig" => {
+            GLX_CHOOSES.store(theirs, Relaxed);
+            glx_choose as *mut c_void
+        }
+        n => ours(n).unwrap_or(theirs),
+    }
+}
+
+unsafe extern "C" fn glx_find(name: *const c_char) -> *mut c_void {
+    let theirs = std::mem::transmute::<*mut c_void, Lookup>(GLX_FINDS.load(Relaxed))(name);
+    if theirs.is_null() { theirs } else { instead(CStr::from_ptr(name), theirs) }
+}
+
+/// Cinnamon draws straight into its window, whose buffers for depth and stencil cannot be taken off. So it gets a window
+/// without them, if there is one.
+unsafe extern "C" fn glx_choose(display: *mut c_void, screen: c_int, wanted: *const c_int, n: *mut c_int) -> *mut c_void {
+    type Choose = unsafe extern "C" fn(*mut c_void, c_int, *const c_int, *mut c_int) -> *mut c_void;
+    const DEPTH_SIZE: c_int = 12;
+    const STENCIL_SIZE: c_int = 13;
+    let next = std::mem::transmute::<*mut c_void, Choose>(GLX_CHOOSES.load(Relaxed));
+    let (mut list, mut at) = (vec![], wanted);
+    while !at.is_null() && *at != 0 {
+        // With 0 those without the buffer come first.
+        list.extend([*at, if [DEPTH_SIZE, STENCIL_SIZE].contains(&*at) { 0 } else { *at.add(1) }]);
+        at = at.add(2);
+    }
+    list.push(0);
+    let found = next(display, screen, list.as_ptr(), n);
+    if found.is_null() { next(display, screen, wanted, n) } else { found }
+}
+
+/// What takes the place of this function.
+fn ours(name: &[u8]) -> Option<*mut c_void> {
+    Some(match name {
         b"glBindFramebuffer" => bind_framebuffer as *mut c_void,
         b"glFramebufferRenderbuffer" => framebuffer_renderbuffer as *mut c_void,
         b"glGetFramebufferAttachmentParameteriv" => attachment_parameter as *mut c_void,
@@ -191,8 +254,8 @@ pub unsafe extern "C" fn eglGetProcAddress(name: *const c_char) -> *mut c_void {
         b"glVertexAttrib4f" => attrib_4f as *mut c_void,
         b"glDrawArrays" => draw_arrays as *mut c_void,
         b"glDrawElements" => draw_elements as *mut c_void,
-        other => setting(other).unwrap_or(theirs),
-    }
+        other => return setting(other),
+    })
 }
 
 impl Default for Input {
@@ -511,6 +574,18 @@ unsafe extern "C" fn attrib_4f(at: c_uint, a: f32, b: f32, c: f32, d: f32) {
     input(at, |i| i.same = [a, b, c, d]);
 }
 
+/// Part of a buffer. This way works in OpenGL and in OpenGL ES.
+unsafe fn read(target: c_uint, at: usize, len: usize) -> Option<Vec<u8>> {
+    const READ_BIT: c_uint = 1;
+    let p = glMapBufferRange()(target, at as isize, len as isize, READ_BIT);
+    if p.is_null() {
+        return None;
+    }
+    let data = std::slice::from_raw_parts(p, len).to_vec();
+    glUnmapBuffer()(target);
+    Some(data)
+}
+
 /// The one colour of all these corners, if it is one.
 unsafe fn colour(i: Input, first: usize, count: usize) -> Option<[f32; 4]> {
     if !i.from_buffer {
@@ -520,10 +595,10 @@ unsafe fn colour(i: Input, first: usize, count: usize) -> Option<[f32; 4]> {
     if i.size == 0 || i.buffer == 0 || count == 0 || count > MAX_CORNERS || i.stride > 256 {
         return None;
     }
-    let mut data = vec![0u8; (count - 1) * i.stride + bytes];
     glBindBuffer()(COPY_READ_BUFFER, i.buffer);
-    glGetBufferSubData()(COPY_READ_BUFFER, (i.at + first * i.stride) as isize, data.len() as isize, data.as_mut_ptr().cast());
+    let data = read(COPY_READ_BUFFER, i.at + first * i.stride, (count - 1) * i.stride + bytes);
     glBindBuffer()(COPY_READ_BUFFER, 0);
+    let data = data?;
     let one = &data[..bytes];
     if !data.chunks(i.stride).all(|c| c.starts_with(one)) {
         return None;
@@ -568,8 +643,12 @@ unsafe extern "C" fn draw_elements(mode: c_uint, count: c_int, kind: c_uint, fro
             UNSIGNED_SHORT => 2,
             _ => return None,
         };
-        let mut data = vec![0u8; n * size];
-        glGetBufferSubData()(ELEMENT_ARRAY_BUFFER, from as isize, data.len() as isize, data.as_mut_ptr().cast());
+        let mut buffer = 0;
+        glGetIntegerv()(ELEMENT_ARRAY_BUFFER_BINDING, &mut buffer);
+        if buffer == 0 {
+            return None;
+        }
+        let data = read(ELEMENT_ARRAY_BUFFER, from as usize, n * size)?;
         let list = data.chunks(size).map(|c| if size == 1 { c[0].into() } else { usize::from(u16::from_ne_bytes([c[0], c[1]])) });
         let (low, high) = list.fold((usize::MAX, 0), |(l, h), i| (l.min(i), h.max(i)));
         Some((low, high - low + 1))
@@ -577,7 +656,7 @@ unsafe extern "C" fn draw_elements(mode: c_uint, count: c_int, kind: c_uint, fro
     glDrawElements()(mode, count, kind, from);
 }
 
-/// The programs GNOME starts are not to load this too.
+/// The programs the desktop starts are not to load this too.
 extern "C" fn forget() {
     // SAFETY: runs before the program itself, so nothing else reads the environment.
     unsafe { libc::unsetenv(c"LD_PRELOAD".as_ptr()) };

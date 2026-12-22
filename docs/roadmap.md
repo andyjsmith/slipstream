@@ -19,8 +19,10 @@
 
 ## Slower than it should be
 
-- Cinnamon at 23 FPS, niri at 35 and COSMIC at 41 in a full-page animation on 4 CPUs without a GPU. The time goes into their
-  own drawing.
+- GNOME at 36–44 FPS and KDE at 42 on Fedora 44, in a full-page animation on 4 CPUs without a GPU. The same GNOME reached 59
+  with another Firefox. In GNOME, this one's picture arrives without transparency (`XRGB`). Mesa converts every pixel of
+  it on GNOME's main thread, and never takes its fast path for such pictures. For KDE this is likely, but not checked.
+- niri at 37–39 FPS. It draws the whole screen about twice for each change when it runs in a window.
 - Windows without our display driver: 15–37 FPS, which is how slowly emulated graphics cards are read.
 
 ## Not tested enough

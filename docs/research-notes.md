@@ -149,8 +149,24 @@ Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a w
 ## Other Wayland desktops
 
 - COSMIC, Sway, labwc, niri and Budgie run as a window of a virtual X11 screen. That needs nothing from each of them, and
-  gives input, sizes and the clipboard at once. A full-page animation reaches 60 FPS on Sway and Budgie, 41 on COSMIC and 35 on
-  niri, which draw everything anew for each picture.
+  gives input, sizes and the clipboard at once. A full-page animation reaches 60 FPS on Sway and Budgie.
+- COSMIC and niri are built on Smithay, which misses Mesa's fast path for the same reasons as KWin: a depth buffer, and
+  coordinates passed on as they are. Also, `gl_FragColor` in OpenGL ES means eight outputs, and the fast path takes one.
+- In a window, COSMIC draws in an endless loop. When nothing changed it shows the whole picture again: 182 copies of the screen
+  a second, which kept Xvfb at 91% of a CPU on an idle desktop. `crates/smithay-gl` leaves these out: 42 to 55 FPS, and 5% of
+  a CPU when idle.
+
+## Cinnamon
+
+- Not heavy at all, but its window manager Muffin (6.6.3) draws what nobody can see. The wallpaper and desktop icons are a group
+  inside the group of windows (`compositor.c`). When this inner group is painted, `meta_window_group_paint` works out anew what is
+  hidden, without the windows above it, and overwrites the right result of the outer group.
+- `meta_x11_background_actor_set_visible_region` would cut the wallpaper to its visible part, but nothing calls it. There are two
+  wallpapers on top of each other, for fading, and both are always drawn. Opaque parts of windows are blended all the same.
+- So each frame had five layers as large as the screen. `crates/gnome-gl/src/muffin.rs` brings that down to two: 29 to 50–54
+  FPS, and Cinnamon from 140% of a CPU to 22%. With several overlapping windows the picture is the same to the pixel.
+- Mesa checks how a second picture's coordinates are interpolated under the wrong number once two pairs share one input.
+  `centroid` keeps them apart. None of this has been reported to Cinnamon, COSMIC or Mesa yet.
 
 ## QEMU's D-Bus display (QEMU 11.1, Proxmox VE 9.3)
 

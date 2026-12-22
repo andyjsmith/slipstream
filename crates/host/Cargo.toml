@@ -49,6 +49,7 @@ assets = [
     ["target/release/slip-host", "usr/bin/", "755"],
     ["../../scripts/session.sh", "usr/bin/slip-session", "755"],
     ["target/release/libslip_gnome_gl.so", "usr/lib/slip-host/", "644"],
+    ["target/release/libslip_smithay_gl.so", "usr/lib/slip-host/", "644"],
     ["../../packaging/kwin-shaders/*", "usr/share/slip-host/kwin-shaders/", "644"],
     ["../../packaging/polkit.rules", "usr/share/polkit-1/rules.d/60-slip-host.rules", "644"],
     ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
@@ -86,6 +87,7 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload; [ "$1" = 0 ] || sys
 assets = [
     { source = "target/release/slip-host", dest = "/usr/bin/slip-host", mode = "755" },
     { source = "target/release/libslip_gnome_gl.so", dest = "/usr/lib/slip-host/libslip_gnome_gl.so", mode = "755" },
+    { source = "target/release/libslip_smithay_gl.so", dest = "/usr/lib/slip-host/libslip_smithay_gl.so", mode = "755" },
     { source = "../../scripts/session.sh", dest = "/usr/bin/slip-session", mode = "755" },
     { source = "../../packaging/kwin-shaders/*", dest = "/usr/share/slip-host/kwin-shaders/", mode = "644" },
     { source = "../../packaging/polkit.rules", dest = "/usr/share/polkit-1/rules.d/60-slip-host.rules", mode = "644" },

@@ -46,7 +46,8 @@ Each user who logs in gets a desktop of their own, without a monitor. It keeps r
 - The host only sets upper limits: `--fps` (240) and `--bitrate-mbps` (500). Viewers choose within them.
 
 Speed of a full-page animation in Firefox at 1080p on a VM with 4 CPUs and no GPU: GNOME, XFCE, MATE, Sway and Budgie 59–60
-FPS, KDE 55–57, labwc 56, COSMIC 41, niri 35, Cinnamon 23.
+FPS, KDE 55–57, labwc 56, COSMIC 54–55, Cinnamon 50–54, niri 37–39. With the Firefox of Fedora 44, GNOME reaches only 36–44 and
+KDE 42 ([why](docs/roadmap.md#slower-than-it-should-be)).
 
 ## Windows hosts
 
@@ -86,7 +87,7 @@ makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windo
 | `crates/client` | What every client needs: reconnecting, decoding, sound |
 | `crates/viewer` | The viewer |
 | `crates/capi` | [The library for other programs](docs/library.md), with a C interface |
-| `crates/gnome-gl` | Makes GNOME faster without a GPU |
+| `crates/gnome-gl`, `crates/smithay-gl` | Make GNOME and Cinnamon, and COSMIC and niri, faster without a GPU |
 | `crates/clipboard`, `crates/probe` | Windows and X11 clipboard; a test client that measures |
 | `driver` | Virtual display driver for the Windows host |
 
