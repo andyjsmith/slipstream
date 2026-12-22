@@ -1,6 +1,6 @@
 //! The Windows desktop as it is on the main screen: Desktop Duplication for the picture, SendInput for input.
 
-use super::{cursor_shape::{to_bgra, Kind}, Desktop, Mode};
+use super::{cursor_shape::{to_bgra, Kind}, virtual_display::{self, dev_mode, Layout}, Desktop, Mode};
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::{counter_us, monotonic_us},
@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use windows::{
-    core::{Interface, PCWSTR},
+    core::{Interface, HSTRING, PCWSTR},
     Win32::{
         Foundation::{GENERIC_ALL, HMODULE, RECT},
         Graphics::{Direct3D::D3D_DRIVER_TYPE_UNKNOWN, Direct3D11::*, Dxgi::{Common::*, *}, Gdi::*},
@@ -24,7 +24,15 @@ use windows::{
     },
 };
 
-pub fn open() -> Result<Desktop> {
+pub fn open(fps: u32) -> Result<Desktop> {
+    let before = Layout::current()?;
+    let keep = Box::new(Restore(before));
+    if virtual_display::find().is_some() {
+        // Tried again as soon as a viewer says which size it wants.
+        if let Err(e) = virtual_display::set_mode(Mode { width: 1920, height: 1080, fps: fps.min(60) }) {
+            eprintln!("cannot use the virtual display: {e:#}");
+        }
+    }
     let (_, _, d) = main_output()?;
     let r = d.DesktopCoordinates;
     let fps = Arc::new(AtomicU32::new(60));
@@ -38,7 +46,7 @@ pub fn open() -> Result<Desktop> {
             fps.store(m.fps, Relaxed);
             set_mode(m)
         }),
-        keep: Box::new(OldMode),
+        keep,
     })
 }
 
@@ -356,47 +364,62 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
     Ok(())
 }
 
-/// Switches to the closest size the screen offers. Windows undoes it when the host ends.
+/// Uses the virtual display if it is installed. Otherwise switches to the closest size the screen offers.
 fn set_mode(want: Mode) -> Result<()> {
+    if virtual_display::find().is_some() {
+        return virtual_display::set_mode(want);
+    }
     let (.., d) = main_output()?;
-    let name = PCWSTR(d.DeviceName.as_ptr());
-    let new = || DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let name = HSTRING::from_wide(&d.DeviceName[..d.DeviceName.iter().position(|c| *c == 0).unwrap_or(d.DeviceName.len())]);
     // How much of the two sizes overlap, from 0 to 1.
     let fit = |m: &DEVMODEW| {
         let area = |w: u32, h: u32| f64::from(w) * f64::from(h);
         let both = area(m.dmPelsWidth.min(want.width), m.dmPelsHeight.min(want.height));
         both / (area(m.dmPelsWidth, m.dmPelsHeight) + area(want.width, want.height) - both)
     };
-    // SAFETY: the name comes from Windows and ends with a zero; the structures state their size.
-    unsafe {
-        let mut now = new();
-        ensure!(EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut now).as_bool(), "cannot read the screen's size");
-        let mut best = now;
-        for i in 0.. {
-            let mut m = new();
-            if !EnumDisplaySettingsW(name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut m).as_bool() {
-                break;
-            }
-            let rate = |m: &DEVMODEW| m.dmDisplayFrequency.min(want.fps);
-            if m.dmBitsPerPel == 32 && (fit(&m), rate(&m)) > (fit(&best), rate(&best)) {
-                best = m;
-            }
+    let rate = |m: &DEVMODEW| m.dmDisplayFrequency.min(want.fps);
+    let mut best = current_mode(&name)?;
+    for i in 0.. {
+        let mut m = dev_mode();
+        // SAFETY: a valid name, and the structure states its size.
+        if !unsafe { EnumDisplaySettingsW(&name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut m) }.as_bool() {
+            break;
         }
-        let key = |m: &DEVMODEW| (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency);
-        if key(&best) != key(&now) {
-            best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-            let r = ChangeDisplaySettingsExW(name, Some(&best), None, CDS_FULLSCREEN, None);
-            ensure!(r == DISP_CHANGE_SUCCESSFUL, "Windows refused {}x{} (code {})", best.dmPelsWidth, best.dmPelsHeight, r.0);
+        if m.dmBitsPerPel == 32 && (fit(&m), rate(&m)) > (fit(&best), rate(&best)) {
+            best = m;
         }
     }
+    apply_mode(&name, best)
+}
+
+fn current_mode(name: &HSTRING) -> Result<DEVMODEW> {
+    let mut m = dev_mode();
+    // SAFETY: a valid name, and the structure states its size.
+    ensure!(unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut m) }.as_bool(), "cannot read the screen's size");
+    Ok(m)
+}
+
+/// Changes a screen's mode without saving it.
+pub fn apply_mode(name: &HSTRING, mut m: DEVMODEW) -> Result<()> {
+    let key = |m: &DEVMODEW| (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency);
+    if key(&current_mode(name)?) == key(&m) {
+        return Ok(());
+    }
+    m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    // SAFETY: a valid name, and a mode the system offered for it.
+    let r = unsafe { ChangeDisplaySettingsExW(name, Some(&m), None, CDS_FULLSCREEN, None) };
+    ensure!(r == DISP_CHANGE_SUCCESSFUL, "Windows refused {}x{} (code {})", m.dmPelsWidth, m.dmPelsHeight, r.0);
     Ok(())
 }
 
-/// Puts the screen back to its saved mode when dropped.
-struct OldMode;
-impl Drop for OldMode {
+/// Puts the screens back as they were when dropped.
+struct Restore(Layout);
+impl Drop for Restore {
     fn drop(&mut self) {
         // SAFETY: no arguments means the saved settings.
         unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
+        if let Err(e) = self.0.apply() {
+            eprintln!("could not bring the screens back: {e:#}");
+        }
     }
 }

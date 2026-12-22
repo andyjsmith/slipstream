@@ -115,5 +115,9 @@ Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a w
 | DwmFlush, then BitBlt | 14 | 55 ms |
 
 - Raising the GPU priority of the thread and process changes nothing. The CPU is 84% idle meanwhile, so the reads wait for
-  something. The display driver is the likely cause, not proven yet: compare with a virtual display driver.
+  something: the display driver.
+- On the same VM, the Virtual Display Driver (an indirect display, drawn by WARP on the CPU) takes 0.4 ms per read. Dragging
+  a window through the whole chain went from 15-37 FPS to 60.0 at a setting of 60 and 164.3 at 165, 5 ms after drawing.
+- The driver's monitor never arrives when sizes times rates give about 100 modes (104 fail, 78 work). Its pipe command to
+  reload does not work; restarting the device does, in about 0.4 s.
 - With small changes on screen a read takes exactly one refresh (15.7 ms).

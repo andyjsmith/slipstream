@@ -49,9 +49,17 @@ Copy it to Windows 10 or 11 (tested on 11), then in a terminal there:
     slip-host.exe --show-key         # the key for the viewer
     slip-host.exe                    # shares the main screen; allow it in the firewall when asked
 
-- It shares the screen as it is, for whoever is logged in, and picks the closest size the screen offers.
+For a screen of any size and full speed in a VM, also install the virtual display, in a terminal run as administrator:
+
+    slip-host.exe --install-display display     # the folder scripts/get-virtual-display.sh put in dist/
+
+- With it, the desktop follows the viewer's window, and real monitors stay off while the host runs. They come back when it
+  stops, at the latest after a restart. `--remove-display` removes it. The host needs administrator rights to offer sizes
+  that are not on the driver's list.
+- Without it, the host shares the main screen and picks the closest size on offer. The emulated graphics card of a VM can
+  then limit it to 15-37 FPS.
 - Admin prompts, the lock screen and Ctrl+Alt+Del are out of reach unless it runs as the system account (untested).
-- The speed depends on the display driver. A VM with the QXL driver reaches only 15-37 FPS, with the CPU mostly idle.
+- The driver is the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT licence).
 
 ## Layout
 

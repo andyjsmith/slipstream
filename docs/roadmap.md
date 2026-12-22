@@ -2,15 +2,18 @@
 
 In order:
 
-1. **Windows 10/11 as a host**: a prototype shares the main screen with input and sound. Next: a virtual display driver,
-   for any size and for more than the 15-37 FPS an old VM display driver gives; start at boot; admin prompts and lock
-   screen; hearing the sound on a machine that has an output; Windows 10.
+1. **Windows 10/11 as a host**: works on 11, with the virtual display at the viewer's size and rate. Still to do: start at
+   boot; admin prompts and lock screen; give real monitors back when the viewer leaves; hearing the sound on a machine
+   that has an output; Windows 10.
 2. **GNOME's stop button** must only disconnect the viewer. Today the host ends with it and nobody can reconnect.
 3. **GNOME and KDE speed** without a GPU: find out where the time goes and what can be saved, and compare with X11.
 4. **Clipboard**: text both ways first, then images. Together with **reconnecting by itself** after a network drop.
 5. **Two monitors**: a toggle in the viewer, needed only in full screen.
 6. **Viewer for Linux and macOS**, decoding on the GPU like the Windows one (VA-API or Vulkan Video, VideoToolbox) with
    the CPU as a fallback. Newer codecs that GPUs decode can follow.
+
+7. **GitHub Actions**: tests and builds on every push. A tag makes a release with binaries, a Windows installer, macOS app,
+   .deb, .rpm and an AppImage of the viewer.
 
 Also missing:
 

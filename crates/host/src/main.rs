@@ -43,6 +43,14 @@ pub struct Args {
     /// Print the pairing key for the viewer and exit
     #[arg(long)]
     show_key: bool,
+    /// Install the virtual display from this folder and exit. Needs administrator rights
+    #[cfg(windows)]
+    #[arg(long, value_name = "FOLDER")]
+    install_display: Option<PathBuf>,
+    /// Remove the virtual display and exit
+    #[cfg(windows)]
+    #[arg(long)]
+    remove_display: bool,
     /// Log speed and bandwidth once a second
     #[arg(long)]
     stats: bool,
@@ -59,6 +67,16 @@ fn config_dir() -> anyhow::Result<PathBuf> {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    #[cfg(windows)]
+    {
+        use desktop::virtual_display;
+        if let Some(dir) = &args.install_display {
+            return virtual_display::install(dir);
+        }
+        if args.remove_display {
+            return virtual_display::remove();
+        }
+    }
     let dir = args.config_dir.clone().map_or_else(config_dir, Ok)?;
     let id = slip_net::Identity::load_or_create(&dir)?;
     if args.show_key {

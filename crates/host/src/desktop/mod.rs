@@ -9,6 +9,8 @@ mod gnome;
 #[cfg(target_os = "linux")]
 mod kde;
 #[cfg(windows)]
+pub mod virtual_display;
+#[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
@@ -42,8 +44,8 @@ pub struct Desktop {
 }
 
 #[cfg(windows)]
-pub async fn open(_fps: u32) -> Result<Desktop> {
-    windows::open()
+pub async fn open(fps: u32) -> Result<Desktop> {
+    windows::open(fps)
 }
 
 #[cfg(target_os = "linux")]
