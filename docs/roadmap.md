@@ -5,14 +5,14 @@ In order:
 1. **Windows 10/11 as a host**: works on 11, with the virtual display at the viewer's size and rate. Still to do: start at
    boot; admin prompts and lock screen; give real monitors back when the viewer leaves; hearing the sound on a machine
    that has an output; Windows 10.
-2. **GNOME's stop button** must only disconnect the viewer. Today the host ends with it and nobody can reconnect.
-3. **GNOME and KDE speed** without a GPU: find out where the time goes and what can be saved, and compare with X11.
-4. **Clipboard**: text both ways first, then images. Together with **reconnecting by itself** after a network drop.
+2. **GNOME's stop button**: done, it only disconnects the viewer.
+3. **GNOME and KDE speed** without a GPU: cause found, see the research notes. It is in KWin and Mesa, not in the host.
+4. **Clipboard and reconnecting by itself**: done for text. Images are still missing.
 5. **Two monitors**: a toggle in the viewer, needed only in full screen.
 6. **Viewer for Linux and macOS**, decoding on the GPU like the Windows one (VA-API or Vulkan Video, VideoToolbox) with
    the CPU as a fallback. Newer codecs that GPUs decode can follow.
 
-7. **GitHub Actions**: tests and builds on every push. A tag makes a release with binaries, a Windows installer, macOS app,
+7. **GitHub Actions**: written, not run yet; the macOS app and AppImage wait for those viewers. Tests and builds on every push. A tag makes a release with binaries, a Windows installer, macOS app,
    .deb, .rpm and an AppImage of the viewer.
 
 Later idea: **a console for Proxmox/QEMU VMs**. A service on the VM server that uses QEMU's D-Bus display (shared memory

@@ -121,3 +121,21 @@ Windows 11 VM with 4 CPUs and the Red Hat QXL display driver (10.0.0.21000), a w
 - The driver's monitor never arrives when sizes times rates give about 100 modes (104 fail, 78 work). Its pipe command to
   reload does not work; restarting the device does, in about 0.4 s.
 - With small changes on screen a read takes exactly one refresh (15.7 ms).
+
+## Where GNOME and KDE spend their time without a GPU (4 CPUs, 1080p, one VM running at a time)
+| Desktop | Firefox animation | Compositor CPU |
+|---|---|---|
+| GNOME 50 | 59.8 FPS (Firefox itself stops at 60) | 1.75 cores |
+| KWin 6.6.7 | 38-40 FPS | 2.5 cores |
+
+- XFCE has no OpenGL compositor in the way: 148 FPS dragging a window at a limit of 165. GNOME drags at about 65.
+- 85-88% of KWin's time is Mesa's software renderer copying pictures, in two passes: 54% into its screen's buffer, 33% from
+  there into the stream. Both take Mesa's general path, with four samples blended per pixel, at about 80 ms of CPU time for
+  half a screen. KWin draws no extra frames: Firefox commits 30, 30 are sent.
+- Tried on KWin, without a real gain: the screen's refresh rate (none), AVX2 instead of SSE (10%), nearest sampling with
+  `LP_PERF=no_linear` (8%, and it would make scaled content blocky). 8 CPUs instead of 4 gave 46 instead of 30 FPS.
+- Fewer Mesa threads make GNOME slower (54.5 instead of 59.8 FPS with two).
+- KWin's software painter (`KWIN_COMPOSE=Q`) cannot share a screen: "Unsupported compositing type".
+- The costly colour conversion shader KWin compiles is not the one in use. Slow graphics memory is not it either.
+- What is left: a GPU, more CPUs, or changes in KWin or Mesa.
+
