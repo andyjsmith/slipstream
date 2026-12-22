@@ -98,7 +98,7 @@ async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incomi
                 };
                 let changed = changed.clone();
                 std::thread::spawn(move || {
-                    if let Some(t) = slip_clipboard::read_text(std::fs::File::from(OwnedFd::from(fd))) {
+                    if let Some(t) = slip_clipboard::read_text(slip_clipboard::waiting_file(OwnedFd::from(fd))) {
                         changed(t);
                     }
                 });
@@ -109,7 +109,7 @@ async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incomi
                 let text = text.clone();
                 let done = tokio::task::spawn_blocking(move || {
                     use std::io::Write;
-                    std::fs::File::from(OwnedFd::from(fd)).write_all(text.as_bytes()).is_ok()
+                    slip_clipboard::waiting_file(OwnedFd::from(fd)).write_all(text.as_bytes()).is_ok()
                 });
                 let ok = done.await?;
                 session.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await?;

@@ -58,3 +58,4 @@ assets = [
 pipewire = "*"
 wireplumber = "*"
 bubblewrap = "*"
+dbus-daemon = "*"

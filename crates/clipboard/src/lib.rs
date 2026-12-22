@@ -32,6 +32,20 @@ fn newest(rx: &mut Incoming) -> Result<Option<String>, ()> {
     }
 }
 
+/// A pipe from another program as a file whose reads and writes wait. GNOME hands out pipes that do not.
+#[cfg(target_os = "linux")]
+pub fn waiting_file(fd: std::os::fd::OwnedFd) -> std::fs::File {
+    use std::os::fd::AsRawFd;
+    // SAFETY: only changes a flag of a descriptor we own.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+    }
+    fd.into()
+}
+
 /// Reads a text to its end. `None` if it is empty, too long or not text.
 #[cfg(target_os = "linux")]
 pub fn read_text(from: impl std::io::Read) -> Option<String> {

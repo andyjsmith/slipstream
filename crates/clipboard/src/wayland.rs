@@ -113,7 +113,7 @@ impl Dispatch<Source, ()> for State {
         match e {
             source::Event::Send { fd, .. } => {
                 let text = s.text.clone();
-                std::thread::spawn(move || drop(std::fs::File::from(fd).write_all(text.as_bytes())));
+                std::thread::spawn(move || drop(crate::waiting_file(fd).write_all(text.as_bytes())));
             }
             source::Event::Cancelled => o.destroy(),
             _ => {}
