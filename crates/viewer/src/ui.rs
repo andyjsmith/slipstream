@@ -1,0 +1,508 @@
+//! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
+
+use crate::{hosts::{readable, Hosts}, link::Answer, prefs::Prefs};
+use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
+use slip_proto::StreamInfo;
+
+pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
+const BACK: Color32 = Color32::from_rgb(18, 20, 26);
+const CARD: Color32 = Color32::from_rgb(28, 31, 40);
+const EDGE: Color32 = Color32::from_rgb(52, 57, 72);
+const FIELD: Color32 = Color32::from_rgb(20, 22, 30);
+const TEXT: Color32 = Color32::from_rgb(226, 230, 240);
+const DIM: Color32 = Color32::from_rgb(146, 153, 172);
+const BAD: Color32 = Color32::from_rgb(255, 122, 112);
+pub const BAR: f32 = 34.0;
+
+/// What the person wants.
+#[derive(Debug)]
+pub enum Act {
+    Connect,
+    Cancel,
+    Answer(Answer),
+    Changed,
+    FullScreen,
+    AllDisplays,
+    Minimize,
+    CtrlAltDel,
+    Forget(String),
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Trust => "Trust",
+            Self::Login { .. } => "Login(..)",
+            Self::Again => "Again",
+        })
+    }
+}
+
+pub enum Page {
+    Connect,
+    Busy(String),
+    Trust { fingerprint: [u8; 32], changed: bool },
+    Login { wrong: Option<String> },
+    /// Shared until someone ended it on purpose.
+    Ask(String),
+    Lost,
+    Desktop,
+}
+
+/// What the window is like at the moment.
+pub struct View {
+    pub full: bool,
+    pub displays: usize,
+    pub display_hz: u32,
+}
+
+pub struct Screen {
+    pub page: Page,
+    pub prefs: Prefs,
+    pub hosts: Hosts,
+    pub address: String,
+    pub user: String,
+    pub password: String,
+    /// Shown on the connect page.
+    pub error: Option<String>,
+    pub info: Option<StreamInfo>,
+    pub speed: String,
+    pub how: String,
+    pub settings: bool,
+    /// In full screen the bar shows only while the mouse is at the top.
+    pub bar: bool,
+    pub pinned: bool,
+    /// The field to put the cursor in when the page appears.
+    focus: bool,
+    /// Where the controls are; the rest belongs to the desktop.
+    pub areas: Vec<Rect>,
+    /// Height the picture must leave free.
+    pub top: f32,
+}
+
+pub fn style(ctx: &Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        let v = &mut s.visuals;
+        (v.window_fill, v.panel_fill, v.extreme_bg_color) = (CARD, BACK, FIELD);
+        v.window_stroke = Stroke::new(1.0, EDGE);
+        v.override_text_color = Some(TEXT);
+        v.selection.bg_fill = ACCENT;
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        let round = CornerRadius::same(6);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
+            w.corner_radius = round;
+        }
+        (v.widgets.inactive.weak_bg_fill, v.widgets.inactive.bg_fill) = (Color32::from_rgb(42, 47, 61), Color32::from_rgb(52, 58, 75));
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 63, 82);
+        s.spacing.button_padding = vec2(10.0, 5.0);
+        s.spacing.item_spacing = vec2(8.0, 8.0);
+        s.interaction.selectable_labels = false;
+    });
+}
+
+fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(ACCENT).min_size(vec2(96.0, 32.0))
+}
+
+fn plain(text: &str) -> egui::Button<'_> {
+    egui::Button::new(text).min_size(vec2(80.0, 32.0))
+}
+
+fn card<R>(ctx: &Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Area::new(Id::unique(id)).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        let shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
+        Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(10).inner_margin(Margin::same(22)).shadow(shadow).show(ui, |ui| {
+            ui.set_width(width.min(ctx.content_rect().width() - 60.0));
+            add(ui)
+        }).inner
+    }).inner
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(19.0).strong().color(Color32::WHITE));
+}
+
+fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, secret: bool) -> egui::Response {
+    ui.label(RichText::new(label).size(12.0).color(DIM));
+    let e = TextEdit::singleline(text).password(secret).hint_text(hint).margin(Margin::symmetric(10, 7)).desired_width(f32::INFINITY);
+    let r = ui.add(e);
+    ui.add_space(4.0);
+    r
+}
+
+/// Buttons at the right end of a card. The first one is the one Enter means.
+fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(8.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), add);
+}
+
+impl Screen {
+    pub fn new(prefs: Prefs, hosts: Hosts) -> Self {
+        let last = hosts.0.first().cloned();
+        Self {
+            page: Page::Connect, prefs,
+            address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
+            user: last.map(|h| h.user).unwrap_or_default(),
+            hosts, password: String::new(), error: None, info: None, speed: String::new(), how: String::new(),
+            settings: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+        }
+    }
+
+    pub fn go(&mut self, page: Page) {
+        (self.page, self.focus, self.settings) = (page, true, false);
+    }
+
+    pub fn desktop(&self) -> bool {
+        matches!(self.page, Page::Desktop)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, view: &View) -> Vec<Act> {
+        let ctx = ui.ctx().clone();
+        let mut acts = vec![];
+        self.areas.clear();
+        self.top = 0.0;
+        // The desktop stays visible behind questions about it.
+        if self.info.is_some() {
+            self.bar(ui, view, &mut acts);
+            if !self.desktop() {
+                ui.painter().rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha(140));
+            }
+        } else {
+            ui.painter().rect_filled(ctx.content_rect(), 0.0, BACK);
+        }
+        let first = std::mem::take(&mut self.focus);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        match &mut self.page {
+            Page::Desktop => {}
+            Page::Connect => self.connect_page(&ctx, first, enter, &mut acts),
+            Page::Busy(what) => card(&ctx, "busy", 340.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(22.0).color(ACCENT));
+                    ui.label(RichText::new(what.as_str()).size(15.0));
+                });
+                buttons(ui, |ui| {
+                    if ui.add(plain("Cancel")).clicked() || escape {
+                        acts.push(Act::Cancel);
+                    }
+                });
+            }),
+            Page::Lost => card(&ctx, "lost", 340.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(22.0).color(ACCENT));
+                    ui.label(RichText::new("Connection lost. Connecting again...").size(15.0));
+                });
+                buttons(ui, |ui| {
+                    if ui.add(plain("Disconnect")).clicked() {
+                        acts.push(Act::Cancel);
+                    }
+                });
+            }),
+            Page::Ask(what) => card(&ctx, "ask", 380.0, |ui| {
+                title(ui, "Disconnected");
+                ui.label(what.as_str());
+                buttons(ui, |ui| {
+                    if ui.add(primary("Connect again")).clicked() || enter {
+                        acts.push(Act::Answer(Answer::Again));
+                    }
+                    if ui.add(plain("Close")).clicked() || escape {
+                        acts.push(Act::Cancel);
+                    }
+                });
+            }),
+            Page::Trust { fingerprint, changed } => card(&ctx, "trust", 440.0, |ui| {
+                if *changed {
+                    title(ui, "This is not the same computer as before");
+                    ui.label(RichText::new(format!(
+                        "{} identifies itself differently than last time. That is normal if it was set up anew. Otherwise somebody \
+                         may be in between, who would learn your password.", self.address,
+                    )).color(BAD));
+                } else {
+                    title(ui, "First time here");
+                    ui.label(format!("{} has not been used from this computer before. On it, \"slip-host --show-key\" shows the same identity:", self.address));
+                }
+                ui.add_space(4.0);
+                Frame::new().fill(FIELD).corner_radius(6).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(readable(fingerprint)).monospace().size(12.0));
+                });
+                buttons(ui, |ui| {
+                    let go = if *changed { plain("Trust the new one") } else { primary("Connect") };
+                    if ui.add(go).clicked() || (enter && !*changed) {
+                        acts.push(Act::Answer(Answer::Trust));
+                    }
+                    if ui.add(plain("Cancel")).clicked() || escape {
+                        acts.push(Act::Cancel);
+                    }
+                });
+            }),
+            Page::Login { wrong } => {
+                let wrong = wrong.clone();
+                card(&ctx, "login", 340.0, |ui| {
+                    title(ui, "Log in");
+                    ui.label(RichText::new(format!("with an account on {}", self.address)).color(DIM));
+                    if let Some(w) = wrong {
+                        ui.label(RichText::new(w).color(BAD));
+                    }
+                    ui.add_space(4.0);
+                    let u = field(ui, "User name", &mut self.user, "", false);
+                    let p = field(ui, "Password", &mut self.password, "", true);
+                    if first {
+                        if self.user.is_empty() { u.request_focus() } else { p.request_focus() }
+                    }
+                    buttons(ui, |ui| {
+                        let ready = !self.user.is_empty() && !self.password.is_empty();
+                        if ui.add_enabled(ready, primary("Log in")).clicked() || (ready && enter) {
+                            let password = std::mem::take(&mut self.password);
+                            acts.push(Act::Answer(Answer::Login { user: self.user.clone(), password }));
+                        }
+                        if ui.add(plain("Cancel")).clicked() || escape {
+                            acts.push(Act::Cancel);
+                        }
+                    });
+                });
+            }
+        }
+        acts
+    }
+
+    fn connect_page(&mut self, ctx: &Context, first: bool, enter: bool, acts: &mut Vec<Act>) {
+        card(ctx, "connect", 380.0, |ui| {
+            ui.horizontal(|ui| {
+                logo(ui, 26.0);
+                title(ui, "Slipstream");
+            });
+            ui.add_space(6.0);
+            if let Some(e) = &self.error {
+                Frame::new().fill(Color32::from_rgb(58, 30, 32)).corner_radius(6).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(e).color(Color32::from_rgb(255, 178, 170)));
+                });
+                ui.add_space(4.0);
+            }
+            let a = field(ui, "Computer", &mut self.address, "name or address", false);
+            if a.changed() {
+                if let Some(k) = self.hosts.find(&self.address) {
+                    self.user = k.user.clone();
+                }
+            }
+            let u = field(ui, "User name", &mut self.user, "account on that computer", false);
+            let p = field(ui, "Password", &mut self.password, "", true);
+            if first {
+                if self.address.is_empty() { a.request_focus() } else if self.user.is_empty() { u.request_focus() } else { p.request_focus() }
+            }
+            buttons(ui, |ui| {
+                let ready = !self.address.trim().is_empty();
+                if ui.add_enabled(ready, primary("Connect")).clicked() || (ready && enter) {
+                    acts.push(Act::Connect);
+                }
+                let c = ui.checkbox(&mut self.prefs.full_screen, "Full screen");
+                if c.changed() {
+                    acts.push(Act::Changed);
+                }
+            });
+            if !self.hosts.0.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.label(RichText::new("Recent").size(12.0).color(DIM));
+                let mut taken = None;
+                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                    for k in &self.hosts.0 {
+                        ui.horizontal(|ui| {
+                            let wide = ui.available_width() - 34.0;
+                            let text = if k.user.is_empty() { k.address.clone() } else { format!("{}   {}", k.address, k.user) };
+                            let b = egui::Button::new(text).frame(false).min_size(vec2(wide, 24.0)).right_text("");
+                            if ui.add(b).clicked() {
+                                taken = Some(k.clone());
+                            }
+                            if ui.add(egui::Button::new(RichText::new("🗙").color(DIM)).frame(false)).on_hover_text("Forget this computer").clicked() {
+                                acts.push(Act::Forget(k.address.clone()));
+                            }
+                        });
+                    }
+                });
+                if let Some(k) = taken {
+                    (self.address, self.user) = (k.address, k.user);
+                    self.password.clear();
+                    self.focus = true;
+                }
+            }
+        });
+    }
+
+    fn bar(&mut self, ui: &mut Ui, view: &View, acts: &mut Vec<Act>) {
+        let ctx = ui.ctx().clone();
+        let host = self.info.as_ref().map(|i| i.host.clone()).unwrap_or_default();
+        let screens = self.info.as_ref().map_or(1, |i| i.max_screens);
+        if !view.full {
+            let frame = Frame::new().fill(CARD).inner_margin(Margin::symmetric(10, 0));
+            let r = egui::Panel::top("bar").exact_size(BAR).show_separator_line(false).frame(frame).show(ui, |ui| {
+                ui.horizontal_centered(|ui| self.bar_contents(ui, view, &host, screens, acts))
+            });
+            self.top = BAR;
+            self.areas.push(r.response.rect);
+        } else {
+            let shown = ctx.animate_bool_with_time(Id::unique("bar down"), self.bar || self.pinned || self.settings, 0.12);
+            if shown > 0.0 {
+                let wide = 760f32.min(ctx.content_rect().width());
+                let r = Area::new(Id::unique("full bar")).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, (shown - 1.0) * (BAR + 4.0))).show(&ctx, |ui| {
+                    let round = CornerRadius { sw: 10, se: 10, ..CornerRadius::ZERO };
+                    Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(round).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+                        ui.set_width(wide - 24.0);
+                        ui.set_height(BAR);
+                        ui.horizontal_centered(|ui| self.bar_contents(ui, view, &host, screens, acts));
+                    });
+                });
+                self.areas.push(r.response.rect);
+            }
+        }
+        if self.settings {
+            let r = Area::new(Id::unique("settings")).order(Order::Foreground)
+                .anchor(if view.full { Align2::CENTER_TOP } else { Align2::RIGHT_TOP }, vec2(if view.full { 150.0 } else { -8.0 }, BAR + 6.0))
+                .show(&ctx, |ui| {
+                    Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
+                        ui.set_width(300.0);
+                        self.settings_page(ui, view, acts);
+                    });
+                });
+            self.areas.push(r.response.rect.expand(4.0));
+            // An open list may reach out of its page.
+            if egui::Popup::is_any_open(&ctx) {
+                self.areas.push(ctx.content_rect());
+            }
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.settings = false;
+            }
+        }
+    }
+
+    fn bar_contents(&mut self, ui: &mut Ui, view: &View, host: &str, screens: u32, acts: &mut Vec<Act>) {
+        let tool = |ui: &mut Ui, icon: &str, on: bool, about: &str| {
+            let text = RichText::new(icon).size(15.0).color(if on { ACCENT } else { TEXT });
+            ui.add(egui::Button::new(text).frame_when_inactive(false).min_size(vec2(30.0, 26.0))).on_hover_text(about).clicked()
+        };
+        if view.full {
+            if tool(ui, "📌", self.pinned, "Keep this bar open") {
+                self.pinned ^= true;
+            }
+        } else {
+            logo(ui, 16.0);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if tool(ui, "🗙", false, "Disconnect") {
+                acts.push(Act::Cancel);
+            }
+            if tool(ui, if view.full { "🗗" } else { "🗖" }, false, "Full screen on and off (Ctrl+Alt+Enter)") {
+                acts.push(Act::FullScreen);
+            }
+            if view.full && tool(ui, "🗕", false, "Minimize") {
+                acts.push(Act::Minimize);
+            }
+            if view.displays > 1 && screens > 1 && tool(ui, "🖵", self.prefs.all_displays, "Use all displays in full screen") {
+                acts.push(Act::AllDisplays);
+            }
+            if tool(ui, "⚙", self.settings, "Settings (Ctrl+Alt+M)") {
+                self.settings ^= true;
+            }
+            if ui.add(egui::Button::new(RichText::new("Ctrl+Alt+Del").size(12.0)).frame_when_inactive(false)).on_hover_text("Press these keys on the remote desktop").clicked() {
+                acts.push(Act::CtrlAltDel);
+            }
+            // What is left over; a long name must not run into the buttons.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add(egui::Label::new(RichText::new(host).strong()).truncate());
+                ui.add(egui::Label::new(RichText::new(&self.speed).size(12.0).color(DIM)).truncate());
+            });
+        });
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui, view: &View, acts: &mut Vec<Act>) {
+        let before = self.prefs;
+        let max = self.info.as_ref().map_or(0, |i| i.max_fps);
+        let s = &mut self.prefs.settings;
+        egui::Grid::new("settings").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+            let rate = |r: u32| match r {
+                0 => "As fast as possible".to_string(),
+                r if r == view.display_hz => format!("{r} FPS (this display)"),
+                r => format!("{r} FPS"),
+            };
+            ui.label("Frame rate");
+            ComboBox::from_id_salt("fps").width(170.0).selected_text(rate(s.fps)).show_ui(ui, |ui| {
+                let mut rates = vec![0, 30, 60, 90, 120, 144, 165, 240, view.display_hz, s.fps];
+                rates.retain(|r| *r != 1 && (max == 0 || *r <= max || *r == s.fps));
+                rates.sort_unstable();
+                rates.dedup();
+                rates.into_iter().for_each(|r| drop(ui.selectable_value(&mut s.fps, r, rate(r))));
+            });
+            ui.end_row();
+            ui.label("Quality");
+            ui.spacing_mut().slider_width = 125.0;
+            ui.add(egui::Slider::new(&mut s.quality, 1..=100));
+            ui.end_row();
+            let limit = |m: u32| if m == 0 { "No limit".into() } else { format!("{m} Mbps") };
+            ui.label("Bandwidth");
+            ComboBox::from_id_salt("limit").width(170.0).selected_text(limit(s.bitrate_mbps)).show_ui(ui, |ui| {
+                let mut limits = vec![0, 5, 10, 25, 50, 100, 200, 500, s.bitrate_mbps];
+                limits.sort_unstable();
+                limits.dedup();
+                limits.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.bitrate_mbps, m, limit(m))));
+            });
+            ui.end_row();
+            let scale = |p: u32| match p {
+                0 => "Like this display".into(),
+                1 => "Set on the desktop".into(),
+                p => format!("{p}%"),
+            };
+            let now = &mut self.prefs.scale;
+            ui.label("Text size");
+            ComboBox::from_id_salt("scale").width(170.0).selected_text(scale(*now)).show_ui(ui, |ui| {
+                let mut all = vec![0, 1, 100, 125, 150, 175, 200, 250, 300, *now];
+                all.sort_unstable();
+                all.dedup();
+                all.into_iter().for_each(|p| drop(ui.selectable_value(now, p, scale(p))));
+            });
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.checkbox(&mut self.prefs.settings.exact, "Sharpen still areas to exact pixels");
+        ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
+        ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard");
+        ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
+        ui.checkbox(&mut self.prefs.all_displays, "Use all displays in full screen");
+        ui.separator();
+        let i = self.info.as_ref();
+        ui.label(RichText::new(format!("{}, decoded on the {}", i.map_or("", |i| &i.desktop), self.how)).size(12.0).color(DIM));
+        if self.prefs != before {
+            acts.push(Act::Changed);
+        }
+    }
+}
+
+/// Three lines rushing past each other.
+fn logo(ui: &mut Ui, size: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, size * 0.24, ACCENT);
+    for (y, a, b) in [(0.3, 0.2, 0.62), (0.5, 0.38, 0.82), (0.7, 0.2, 0.62)] {
+        p.line_segment(
+            [r.lerp_inside(vec2(a, y)), r.lerp_inside(vec2(b, y))], Stroke::new(size * 0.1, Color32::WHITE),
+        );
+    }
+}
+
+/// The same picture for the window, as RGBA.
+pub fn icon(n: usize) -> Vec<u8> {
+    let at = |v: usize| (v as f32 + 0.5) / n as f32;
+    let corner = |x: f32, y: f32| {
+        let d = |v: f32| (0.24 - v).max(v - 0.76).max(0.0);
+        (d(x).powi(2) + d(y).powi(2)).sqrt() < 0.24
+    };
+    let line = |x: f32, y: f32| [(0.3, 0.2, 0.62), (0.5, 0.38, 0.82), (0.7, 0.2, 0.62)].iter().any(|(l, a, b)| (y - l).abs() < 0.055 && (*a..=*b).contains(&x));
+    (0..n * n).flat_map(|i| match (at(i % n), at(i / n)) {
+        (x, y) if line(x, y) => [255; 4],
+        (x, y) if corner(x, y) => [ACCENT.r(), ACCENT.g(), ACCENT.b(), 255],
+        _ => [0; 4],
+    }).collect()
+}

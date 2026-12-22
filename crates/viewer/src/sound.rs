@@ -1,19 +1,12 @@
-//! Plays the host's sound through the current Windows output device.
+//! Linux and macOS: plays the host's sound through the current output device.
 
 use crate::jitter::Jitter;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use slip_proto::audio::{CHANNELS, RATE};
 use std::{
-    sync::{Arc, Condvar, Mutex},
+    sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Condvar, Mutex},
     time::{Duration, Instant},
-};
-use windows::Win32::{
-    Foundation::CloseHandle,
-    Media::Audio::*,
-    System::{
-        Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
-        Threading::{CreateEventW, WaitForSingleObject},
-    },
 };
 
 type Shared = Arc<(Mutex<Jitter>, Condvar)>;
@@ -45,14 +38,10 @@ impl Player {
 }
 
 fn play_forever(shared: &Shared) {
-    // SAFETY: no preconditions; this thread keeps COM for its whole life.
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut complained = false;
     loop {
-        let wait = shared.1.wait_while(shared.0.lock().unwrap_or_else(|e| e.into_inner()), |j| j.is_empty());
-        drop(wait);
-        // The device is open only while there is something to hear: an open one keeps the PC awake,
-        // and reopening picks up a newly plugged-in headset.
+        drop(shared.1.wait_while(shared.0.lock().unwrap_or_else(|e| e.into_inner()), |j| j.is_empty()));
+        // The device is open only while there is something to hear, and reopening picks up a newly plugged-in headset.
         match play(shared) {
             Ok(()) => complained = false,
             Err(e) => {
@@ -66,50 +55,29 @@ fn play_forever(shared: &Shared) {
 }
 
 fn play(shared: &Shared) -> Result<()> {
-    // SAFETY: COM calls with valid arguments; the device buffer is written within the size it was
-    // requested with, and the event outlives the client that signals it.
-    unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let client: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
-        let frame = CHANNELS as u16 * 2;
-        let format = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: CHANNELS as u16,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * u32::from(frame),
-            nBlockAlign: frame,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
-        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        // Zero asks for the shortest buffer the device allows.
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format, None)?;
-        let ready = CreateEventW(None, false, false, None)?;
-        let run = || -> Result<()> {
-            client.SetEventHandle(ready)?;
-            let render: IAudioRenderClient = client.GetService()?;
-            let size = client.GetBufferSize()?;
-            client.Start()?;
-            let mut heard = Instant::now();
-            while heard.elapsed() < Duration::from_secs(2) {
-                WaitForSingleObject(ready, 200);
-                let free = size - client.GetCurrentPadding()?;
-                if free == 0 {
-                    continue;
-                }
-                let buf = render.GetBuffer(free)?;
-                let out = std::slice::from_raw_parts_mut(buf.cast::<i16>(), free as usize * CHANNELS);
+    let device = cpal::default_host().default_output_device().context("no output device")?;
+    let config = |buffer_size| cpal::StreamConfig { channels: CHANNELS as u16, sample_rate: RATE, buffer_size };
+    let heard = Arc::new(Mutex::new(Instant::now()));
+    let failed = Arc::new(AtomicBool::new(false));
+    let open = |c: cpal::StreamConfig| {
+        let (shared, heard, failed) = (shared.clone(), heard.clone(), failed.clone());
+        device.build_output_stream(
+            c,
+            move |out: &mut [i16], _: &_| {
                 if shared.0.lock().unwrap_or_else(|e| e.into_inner()).pull(out) {
-                    heard = Instant::now();
+                    *heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                 }
-                render.ReleaseBuffer(free, 0)?;
-            }
-            client.Stop()?;
-            Ok(())
-        };
-        let r = run();
-        drop(client);
-        let _ = CloseHandle(ready);
-        r
+            },
+            move |_| failed.store(true, Relaxed),
+            None,
+        )
+    };
+    // Ten milliseconds, or what the device insists on.
+    let stream = open(config(cpal::BufferSize::Fixed(RATE / 100))).or_else(|_| open(config(cpal::BufferSize::Default)))?;
+    stream.play()?;
+    while heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < Duration::from_secs(2) {
+        anyhow::ensure!(!failed.load(Relaxed), "the output device went away");
+        std::thread::sleep(Duration::from_millis(100));
     }
+    Ok(())
 }

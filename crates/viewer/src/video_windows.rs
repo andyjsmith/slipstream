@@ -3,10 +3,10 @@
 //! The remote picture lives in `canvas`. Video fills in the blocks that changed, exact pixels replace
 //! blocks that stopped moving, and the canvas is what gets drawn in the window.
 
-use crate::layout::{fit, merge_rows, Area};
+use crate::{layout::{fit_below, merge_rows, Area}, screen::Overlay};
 use anyhow::{bail, ensure, Context, Result};
 use slip_proto::tiles::Tile;
-use std::mem::ManuallyDrop;
+use std::{collections::HashMap, mem::{offset_of, ManuallyDrop}, sync::Arc};
 use windows::{
     core::{s, Interface, PCSTR},
     Win32::{
@@ -39,6 +39,14 @@ float4 video(V v) : SV_Target {
     return float4(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x, 1);
 }
 float4 copy(V v) : SV_Target { return float4(tex0.SampleLevel(smooth, v.uv, 0).rgb, 1); }
+// The controls. Their positions are in points, and one constant turns those into the window's size.
+cbuffer Window : register(b0) { float2 per_point; };
+struct U { float4 pos : SV_Position; float2 uv : TEXCOORD; float4 color : COLOR; };
+U ui_vs(float2 pos : POSITION, float2 uv : TEXCOORD, float4 color : COLOR) {
+    U o; o.pos = float4(pos * per_point * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; o.color = color;
+    return o;
+}
+float4 ui_ps(U u) : SV_Target { return u.color * tex0.Sample(smooth, u.uv); }
 ";
 
 /// Where decoded pictures are read from: one NV12 texture, or separate brightness and colour ones.
@@ -56,6 +64,28 @@ struct Canvas {
     view: ID3D11ShaderResourceView,
 }
 
+/// The window, which another thread owns.
+pub struct Surface(isize);
+
+impl Surface {
+    pub fn new(window: &Arc<winit::window::Window>) -> Result<Self> {
+        Ok(Self(crate::system::handle(window).context("the window has no handle")?.0 as isize))
+    }
+}
+
+/// Draws what egui made.
+struct Ui {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    input: ID3D11InputLayout,
+    blend: ID3D11BlendState,
+    constants: ID3D11Buffer,
+    textures: HashMap<egui::TextureId, (ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// Vertices and indices of all shapes, one after the other.
+    buffers: Option<(ID3D11Buffer, ID3D11Buffer)>,
+    overlay: Option<Overlay>,
+}
+
 pub struct Video {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -63,6 +93,8 @@ pub struct Video {
     window: (u32, u32),
     video_shader: ID3D11PixelShader,
     copy_shader: ID3D11PixelShader,
+    vs: ID3D11VertexShader,
+    ui: Ui,
     /// Absent without a GPU decoder; Windows then decodes on the CPU.
     manager: Option<IMFDXGIDeviceManager>,
     decoder: Option<IMFTransform>,
@@ -75,7 +107,8 @@ pub struct Video {
 
 impl Video {
     /// Create and use on one thread only.
-    pub fn new(hwnd: HWND, window: (u32, u32), no_gpu: bool) -> Result<Self> {
+    pub fn new(surface: Surface, window: (u32, u32), no_gpu: bool) -> Result<Self> {
+        let hwnd = HWND(surface.0 as *mut _);
         let window = (window.0.max(1), window.1.max(1));
         // SAFETY: ordinary COM calls with valid arguments, on the thread that keeps the objects.
         unsafe {
@@ -134,9 +167,9 @@ impl Video {
                 },
                 Some(&mut raster),
             )?;
+            let ui = Ui::new(&device)?;
             // These never change.
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx.VSSetShader(vs.as_ref(), None);
             ctx.PSSetSamplers(0, Some(&[sampler]));
             ctx.RSSetState(raster.as_ref());
 
@@ -144,20 +177,25 @@ impl Video {
             let manager = if gpu { new_manager(&device).ok() } else { None };
             let manager = manager.filter(|m| new_decoder(Some(m), (1280, 720)).is_ok());
             Ok(Self {
-                video_shader: video_shader.context("no shader")?, copy_shader: copy_shader.context("no shader")?,
+                video_shader: video_shader.context("no shader")?, copy_shader: copy_shader.context("no shader")?, vs: vs.context("no shader")?, ui,
                 device, ctx, swap, window, manager, decoder: None, planes: None, canvas: None, pending: vec![], time: 0,
             })
         }
     }
 
     /// How pictures are decoded, for people wondering why it is slow.
-    pub fn describe(&self) -> &'static str {
-        if self.manager.is_some() { "GPU" } else { "CPU, because no graphics card can do it" }
+    pub fn describe(&self) -> String {
+        if self.manager.is_some() { "GPU" } else { "CPU" }.into()
     }
 
     /// Starts over with a fresh decoder. The next frame must be a keyframe.
     pub fn reset(&mut self) {
         self.decoder = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.reset();
+        self.canvas = None;
     }
 
     pub fn size(&self) -> Option<(u32, u32)> {
@@ -352,6 +390,9 @@ impl Video {
         self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
             TopLeftX: a.x as f32, TopLeftY: a.y as f32, Width: a.w as f32, Height: a.h as f32, MinDepth: 0.0, MaxDepth: 1.0,
         }]));
+        self.ctx.IASetInputLayout(None);
+        self.ctx.VSSetShader(&self.vs, None);
+        self.ctx.OMSetBlendState(None, None, u32::MAX);
         self.ctx.PSSetShader(shader, None);
         self.ctx.PSSetShaderResources(0, Some(from));
     }
@@ -375,6 +416,11 @@ impl Video {
         Ok(())
     }
 
+    /// Takes the controls to draw on top from now on.
+    pub fn overlay(&mut self, o: Overlay) -> Result<()> {
+        self.ui.take(&self.device, &self.ctx, o)
+    }
+
     pub fn resize(&mut self, window: (u32, u32)) -> Result<()> {
         if window != self.window && window.0 > 0 && window.1 > 0 {
             // SAFETY: the pipeline is told to let go of the back buffer, and nothing else holds it.
@@ -389,7 +435,6 @@ impl Video {
 
     /// Draws the canvas and shows it without waiting for the display.
     pub fn present(&mut self) -> Result<()> {
-        let Some(c) = &self.canvas else { return Ok(()) };
         // SAFETY: every view is made from live textures of this device.
         unsafe {
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
@@ -397,10 +442,17 @@ impl Video {
             self.device.CreateRenderTargetView(&back, None, Some(&mut target))?;
             let target = target.context("no window target")?;
             self.ctx.ClearRenderTargetView(&target, &[0.0, 0.0, 0.0, 1.0]);
-            let a = fit((self.window.0 as i32, self.window.1 as i32), (c.size.0 as i32, c.size.1 as i32));
-            self.target(&target, a, &self.copy_shader, &[Some(c.view.clone())]);
-            self.scissor(a);
-            self.ctx.Draw(3, 0);
+            let window = (self.window.0 as i32, self.window.1 as i32);
+            if let Some(c) = &self.canvas {
+                let a = fit_below(self.ui.overlay.as_ref().map_or(0, |o| o.top as i32), window, (c.size.0 as i32, c.size.1 as i32));
+                self.target(&target, a, &self.copy_shader, &[Some(c.view.clone())]);
+                self.scissor(a);
+                self.ctx.Draw(3, 0);
+            }
+            if let Some(o) = &self.ui.overlay {
+                self.target(&target, Area { x: 0, y: 0, w: window.0, h: window.1 }, &self.ui.ps, &[None]);
+                self.ui.draw(&self.ctx, o, window);
+            }
             self.ctx.PSSetShaderResources(0, Some(&[None]));
             self.ctx.OMSetRenderTargets(None, None);
             self.swap.Present(0, DXGI_PRESENT(0)).ok().context("show picture")?;
@@ -431,6 +483,122 @@ impl Video {
             }
             self.ctx.Unmap(&copy, 0);
             std::fs::write(path, out).with_context(|| format!("write {}", path.display()))
+        }
+    }
+}
+
+fn buffer(device: &ID3D11Device, data: *const std::ffi::c_void, bytes: usize, bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
+    let desc = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: bind.0 as u32, ..Default::default() };
+    let first = D3D11_SUBRESOURCE_DATA { pSysMem: data, ..Default::default() };
+    let mut b = None;
+    // SAFETY: callers pass data of this many bytes, or none.
+    unsafe { device.CreateBuffer(&desc, (!data.is_null()).then_some(&raw const first), Some(&mut b))? };
+    b.context("no buffer")
+}
+
+impl Ui {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let element = |name: PCSTR, format, offset: usize| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: name, Format: format, AlignedByteOffset: offset as u32, InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA, ..Default::default()
+        };
+        let layout = [
+            element(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, offset_of!(egui::epaint::Vertex, pos)),
+            element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, offset_of!(egui::epaint::Vertex, uv)),
+            element(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, offset_of!(egui::epaint::Vertex, color)),
+        ];
+        // Colours come multiplied with their opacity already.
+        let mut blend = D3D11_BLEND_DESC::default();
+        blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(), SrcBlend: D3D11_BLEND_ONE, DestBlend: D3D11_BLEND_INV_SRC_ALPHA, BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE, DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA, BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let (mut vs, mut ps, mut input, mut state) = (None, None, None, None);
+        // SAFETY: plain resource creation with valid arguments.
+        unsafe {
+            let code = compile(s!("ui_vs"), s!("vs_4_0"))?;
+            device.CreateVertexShader(&code, None, Some(&mut vs))?;
+            device.CreateInputLayout(&layout, &code, Some(&mut input))?;
+            device.CreatePixelShader(&compile(s!("ui_ps"), s!("ps_4_0"))?, None, Some(&mut ps))?;
+            device.CreateBlendState(&blend, Some(&mut state))?;
+        }
+        Ok(Self {
+            vs: vs.context("no shader")?, ps: ps.context("no shader")?, input: input.context("no layout")?, blend: state.context("no blending")?,
+            constants: buffer(device, std::ptr::null(), 16, D3D11_BIND_CONSTANT_BUFFER)?, textures: HashMap::new(), buffers: None, overlay: None,
+        })
+    }
+
+    fn take(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, mut o: Overlay) -> Result<()> {
+        for (id, deltas) in o.textures.set.drain() {
+            for d in deltas {
+                let egui::ImageData::Color(image) = &d.image;
+                let (w, h) = (image.resolution()[0] as u32, image.resolution()[1] as u32);
+                let (pixels, pitch) = (image.pixels().as_ptr().cast(), w * 4);
+                // SAFETY: the image holds all its rows, and a patch lies inside the texture it is for.
+                unsafe {
+                    if let Some([x, y]) = d.pos {
+                        let Some((tex, _)) = self.textures.get(&id) else { continue };
+                        let (x, y) = (x as u32, y as u32);
+                        let to = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+                        ctx.UpdateSubresource(tex, 0, Some(&to), pixels, pitch, 0);
+                        continue;
+                    }
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default()
+                    };
+                    let first = D3D11_SUBRESOURCE_DATA { pSysMem: pixels, SysMemPitch: pitch, ..Default::default() };
+                    let (mut tex, mut view) = (None, None);
+                    device.CreateTexture2D(&desc, Some(&first), Some(&mut tex))?;
+                    let tex: ID3D11Texture2D = tex.context("no texture")?;
+                    device.CreateShaderResourceView(&tex, None, Some(&mut view))?;
+                    self.textures.insert(id, (tex, view.context("no texture view")?));
+                }
+            }
+        }
+        for id in o.textures.free.drain() {
+            self.textures.remove(&id);
+        }
+        let meshes = || o.shapes.iter().filter_map(|s| if let egui::epaint::Primitive::Mesh(m) = &s.primitive { Some(m) } else { None });
+        let vertices: Vec<egui::epaint::Vertex> = meshes().flat_map(|m| m.vertices.iter().copied()).collect();
+        let indices: Vec<u32> = meshes().flat_map(|m| m.indices.iter().copied()).collect();
+        self.buffers = if indices.is_empty() {
+            None
+        } else {
+            let v = buffer(device, vertices.as_ptr().cast(), size_of_val(&vertices[..]), D3D11_BIND_VERTEX_BUFFER)?;
+            Some((v, buffer(device, indices.as_ptr().cast(), size_of_val(&indices[..]), D3D11_BIND_INDEX_BUFFER)?))
+        };
+        self.overlay = Some(o);
+        Ok(())
+    }
+
+    /// Draws into the current target.
+    unsafe fn draw(&self, ctx: &ID3D11DeviceContext, o: &Overlay, window: (i32, i32)) {
+        let Some((vertices, indices)) = &self.buffers else { return };
+        let k = o.pixels_per_point;
+        let per_point = [k / window.0 as f32, k / window.1 as f32, 0.0, 0.0];
+        ctx.UpdateSubresource(&self.constants, 0, None, per_point.as_ptr().cast(), 0, 0);
+        ctx.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+        ctx.IASetInputLayout(&self.input);
+        let (stride, offset) = (size_of::<egui::epaint::Vertex>() as u32, 0);
+        ctx.IASetVertexBuffers(0, 1, Some(&Some(vertices.clone())), Some(&stride), Some(&offset));
+        ctx.IASetIndexBuffer(indices, DXGI_FORMAT_R32_UINT, 0);
+        ctx.VSSetShader(&self.vs, None);
+        ctx.OMSetBlendState(&self.blend, None, u32::MAX);
+        let (mut first, mut base) = (0u32, 0i32);
+        for s in &o.shapes {
+            let egui::epaint::Primitive::Mesh(m) = &s.primitive else { continue };
+            if let Some((_, view)) = self.textures.get(&m.texture_id) {
+                let c = s.clip_rect;
+                let px = |v: f32, most: i32| ((v * k).round() as i32).clamp(0, most);
+                ctx.PSSetShaderResources(0, Some(&[Some(view.clone())]));
+                ctx.RSSetScissorRects(Some(&[RECT {
+                    left: px(c.min.x, window.0), top: px(c.min.y, window.1), right: px(c.max.x, window.0), bottom: px(c.max.y, window.1),
+                }]));
+                ctx.DrawIndexed(m.indices.len() as u32, first, base);
+            }
+            first += m.indices.len() as u32;
+            base += m.vertices.len() as i32;
         }
     }
 }

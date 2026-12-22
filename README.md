@@ -55,7 +55,7 @@ virtual display. Then connect and log in with a Windows account:
   its own and throws the private key away. Leave out "Virtual display" to avoid that. The host then shares the main screen
   in the sizes Windows offers, and a VM's emulated graphics card can limit it to 15-37 FPS.
 
-To build it: `scripts/host-windows.sh` makes the host from Linux or WSL with Docker, `driver/build.ps1 -Out dist/display`
+To build it: `scripts/windows.sh` makes the programs from Linux or WSL with Docker, `driver/build.ps1 -Out dist/display`
 makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windows.sh` the installers, with NSIS.
 
 ## Layout

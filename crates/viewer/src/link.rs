@@ -1,0 +1,361 @@
+//! The connection: reaching the host, logging in, and connecting again whenever the line breaks.
+
+use crate::{hosts::{self, Hosts}, screen::Job, sound};
+use anyhow::{bail, Context, Result};
+use slip_net::{quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, PairingKey, Refused, WrongHost};
+use slip_proto::{Auth, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
+use std::{
+    net::SocketAddr,
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender}, oneshot};
+
+/// Where to connect, and as whom.
+#[derive(Clone, Default)]
+pub struct Target {
+    pub address: String,
+    pub user: String,
+    pub password: String,
+    /// Takes the place of an account, and tells how to recognise the host.
+    pub key: Option<PairingKey>,
+    /// How to recognise the host, if that is known from elsewhere.
+    pub fingerprint: Option<[u8; 32]>,
+    /// Do not ask about hosts never seen before.
+    pub accept_new: bool,
+}
+
+/// What the window has to show or ask.
+#[derive(Debug)]
+pub enum Event {
+    Status(String),
+    /// The host is new, or not the one that was there before. Needs [`Answer::Trust`].
+    Trust { fingerprint: [u8; 32], changed: bool },
+    /// Needs [`Answer::Login`].
+    Login { wrong: Option<String> },
+    Connected(StreamInfo),
+    Lost,
+    /// Someone ended this on purpose. Needs [`Answer::Again`].
+    Ask(String),
+    Ended(String),
+    Cursor(Option<CursorImage>),
+    Clipboard(String),
+}
+
+pub enum Answer {
+    Trust,
+    Login { user: String, password: String },
+    Again,
+}
+
+/// What the window, the picture threads and the connection have in common.
+#[derive(Default)]
+pub struct Shared {
+    wanted: Mutex<(Settings, Vec<ScreenMode>)>,
+    screens: Mutex<[Option<mpsc::Sender<Job>>; MAX_SCREENS]>,
+    feedback: Mutex<Option<UnboundedSender<ClientMsg>>>,
+    pub rtt_us: AtomicU64,
+    /// Texts copied on one side go to the other.
+    pub clipboard: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    /// What the next connection starts with.
+    pub fn want(&self, settings: Settings, screens: Vec<ScreenMode>) {
+        *lock(&self.wanted) = (settings, screens);
+    }
+    /// Sends one screen's pictures to this window from now on.
+    pub fn show_on(&self, screen: usize, jobs: Option<mpsc::Sender<Job>>) {
+        if let Some(s) = lock(&self.screens).get_mut(screen) {
+            *s = jobs;
+        }
+    }
+    /// Messages about pictures, which must not wait behind input.
+    pub fn feedback(&self, m: ClientMsg) {
+        if let Some(f) = lock(&self.feedback).as_ref() {
+            let _ = f.send(m);
+        }
+    }
+    fn to_all(&self, job: impl Fn() -> Job) {
+        lock(&self.screens).iter().flatten().for_each(|s| drop(s.send(job())));
+    }
+}
+
+/// A running connection. Dropping it says goodbye to the host.
+pub struct Link {
+    pub input: UnboundedSender<ClientMsg>,
+    answers: UnboundedSender<Answer>,
+    _stop: oneshot::Sender<()>,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+impl Link {
+    pub fn answer(&self, a: Answer) {
+        let _ = self.answers.send(a);
+    }
+}
+
+pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emit: impl Fn(Event) + Send + Sync + 'static) -> Link {
+    let (input, input_rx) = unbounded_channel();
+    let (feedback_tx, feedback) = unbounded_channel();
+    let (answers, answers_rx) = unbounded_channel();
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    *lock(&shared.feedback) = Some(feedback_tx);
+    let known = target.key.as_ref().map(|k| k.fingerprint).or(target.fingerprint);
+    let fixed = known.is_some();
+    let known = known.or_else(|| Hosts::load().find(&target.address).map(|k| k.fingerprint));
+    let run = Run { target, known, fixed, changed: false, shared, sound, input: input_rx, feedback, answers: answers_rx, emit: Box::new(emit), conn: None };
+    let task = tokio::spawn(async move {
+        let mut run = run;
+        let ended = tokio::select! {
+            r = run.run() => Some(r),
+            _ = &mut stopped => None,
+        };
+        match ended {
+            Some(Err(e)) => (run.emit)(Event::Ended(format!("{e:#}"))),
+            Some(Ok(())) => {}
+            None => {
+                if let Some(c) = &run.conn {
+                    c.close(slip_net::close::DONE.into(), b"viewer closed");
+                    // Lets the goodbye reach the host, so it does not wait for a timeout.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        run.shared.to_all(|| Job::Clear);
+    });
+    Link { input, answers, _stop: stop, task }
+}
+
+struct Run {
+    target: Target,
+    known: Option<[u8; 32]>,
+    /// The host's identity was given from outside, so nobody here can decide to accept another.
+    fixed: bool,
+    changed: bool,
+    shared: Arc<Shared>,
+    sound: Arc<sound::Player>,
+    input: UnboundedReceiver<ClientMsg>,
+    feedback: UnboundedReceiver<ClientMsg>,
+    answers: UnboundedReceiver<Answer>,
+    emit: Box<dyn Fn(Event) + Send + Sync>,
+    conn: Option<Connection>,
+}
+
+impl Run {
+    async fn run(&mut self) -> Result<()> {
+        let mut first = true;
+        loop {
+            let client = self.connect(first).await?;
+            first = false;
+            self.shared.to_all(|| Job::Restart);
+            (self.emit)(Event::Connected(client.info.clone()));
+            let why = self.session(client).await;
+            self.conn = None;
+            println!("disconnected: {why}");
+            let (code, reason) = match &why {
+                ConnectionError::ApplicationClosed(c) => {
+                    (u32::try_from(c.error_code.into_inner()).ok(), String::from_utf8_lossy(&c.reason).into_owned())
+                }
+                _ => (None, String::new()),
+            };
+            match code {
+                // Taking the desktop back by itself would start a fight between two viewers.
+                Some(slip_net::close::REPLACED) => self.ask_first("Another viewer has taken over this desktop.").await?,
+                Some(slip_net::close::STOPPED) => self.ask_first("Sharing was stopped on the remote desktop.").await?,
+                Some(slip_net::close::NOT_ALLOWED) => bail!("{reason}"),
+                _ => (self.emit)(Event::Lost),
+            }
+        }
+    }
+
+    async fn answer(&mut self) -> Result<Answer> {
+        self.answers.recv().await.context("the window is gone")
+    }
+
+    async fn ask_first(&mut self, what: &str) -> Result<()> {
+        (self.emit)(Event::Ask(what.into()));
+        while !matches!(self.answer().await?, Answer::Again) {}
+        (self.emit)(Event::Lost);
+        Ok(())
+    }
+
+    async fn ask_login(&mut self, wrong: Option<String>) -> Result<()> {
+        (self.emit)(Event::Login { wrong });
+        loop {
+            if let Answer::Login { user, password } = self.answer().await? {
+                (self.target.user, self.target.password) = (user, password);
+                return Ok(());
+            }
+        }
+    }
+
+    /// Tries until there is a desktop. The first time a host that does not answer is an error; later it is waited for.
+    async fn connect(&mut self, first: bool) -> Result<Client> {
+        let pause = || tokio::time::sleep(Duration::from_millis(500));
+        loop {
+            if first {
+                (self.emit)(Event::Status(format!("Connecting to {}...", self.target.address)));
+            }
+            let dialed = match reach(&self.target.address, self.known).await {
+                Ok(d) => d,
+                Err(e) if e.is::<WrongHost>() && !self.fixed => {
+                    (self.known, self.changed) = (None, true);
+                    continue;
+                }
+                Err(e) if first || e.is::<WrongHost>() => return Err(e),
+                Err(_) => {
+                    pause().await;
+                    continue;
+                }
+            };
+            // Whenever someone has to be asked the host may stop waiting meanwhile, so it is called again afterwards.
+            if self.known.is_none() {
+                let fingerprint = dialed.fingerprint;
+                if self.changed || !self.target.accept_new {
+                    drop(dialed);
+                    (self.emit)(Event::Trust { fingerprint, changed: self.changed });
+                    while !matches!(self.answer().await?, Answer::Trust) {}
+                    (self.known, self.changed) = (Some(fingerprint), false);
+                    continue;
+                }
+                self.known = Some(fingerprint);
+            }
+            let t = &self.target;
+            let auth = match &t.key {
+                Some(k) => Auth::Token(k.token),
+                None if t.user.is_empty() || t.password.is_empty() => {
+                    drop(dialed);
+                    self.ask_login(None).await?;
+                    continue;
+                }
+                None => Auth::Password { user: t.user.clone(), password: t.password.clone() },
+            };
+            let fingerprint = dialed.fingerprint;
+            // What was typed and clicked meanwhile was not meant for the desktop as it will be.
+            while self.input.try_recv().is_ok() {}
+            while self.feedback.try_recv().is_ok() {}
+            let (settings, screens) = lock(&self.shared.wanted).clone();
+            let emit = &self.emit;
+            match dialed.login(auth, settings, &screens, |w| emit(Event::Status(w.into()))).await {
+                Ok(c) => {
+                    if self.target.key.is_none() {
+                        Hosts::load().remember(&self.target.address, fingerprint, &self.target.user);
+                    }
+                    return Ok(c);
+                }
+                Err(e) => match e.downcast_ref::<Refused>() {
+                    Some(Refused { kind: RejectKind::Login, why }) if self.target.key.is_none() => {
+                        let why = why.clone();
+                        self.target.password.clear();
+                        self.ask_login(Some(why)).await?;
+                    }
+                    Some(r) => bail!("{}", r.why),
+                    None if first => return Err(e),
+                    None => pause().await,
+                },
+            }
+        }
+    }
+
+    /// Runs one connection to its end and says why it ended.
+    async fn session(&mut self, mut client: Client) -> ConnectionError {
+        let conn = client.conn.clone();
+        self.conn = Some(conn.clone());
+        let mut frames = client.frames();
+        let Self { shared, input, feedback, sound, emit, .. } = self;
+        let pictures = async {
+            while let Some(f) = frames.recv().await {
+                let (screen, seq) = (f.header.screen, f.header.seq);
+                let to = lock(&shared.screens).get(usize::from(screen)).cloned().flatten();
+                if to.is_none_or(|s| s.send(Job::Frame(f, Instant::now())).is_err()) {
+                    // Nobody watches this screen now, but the host must not wait for it.
+                    shared.feedback(ClientMsg::Ack { screen, seq });
+                }
+            }
+        };
+        let messages = async {
+            while let Ok(Some(msg)) = slip_net::read_msg::<ServerMsg>(&mut client.control).await {
+                match msg {
+                    ServerMsg::Cursor(c) => emit(Event::Cursor(c)),
+                    ServerMsg::Clipboard(t) if shared.clipboard.load(Relaxed) => emit(Event::Clipboard(t)),
+                    _ => {}
+                }
+            }
+        };
+        let timing = async {
+            loop {
+                shared.rtt_us.store(conn.rtt().as_micros() as u64, Relaxed);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        let all = async {
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, send_all(&conn, input), send_all(&conn, feedback))
+        };
+        tokio::select! {
+            why = conn.closed() => why,
+            _ = all => unreachable!("the timing never ends"),
+        }
+    }
+}
+
+/// Finds the host and calls all its addresses, a moment apart. The first that answers is taken.
+async fn reach(address: &str, known: Option<[u8; 32]>) -> Result<Dialed> {
+    let name = hosts::plain(address);
+    if name.is_empty() {
+        bail!("no address given");
+    }
+    let found = match tokio::net::lookup_host(&name).await {
+        Ok(a) => Ok(a.collect::<Vec<_>>()),
+        Err(_) => tokio::net::lookup_host((name.as_str(), slip_proto::DEFAULT_PORT)).await.map(|a| a.collect()),
+    };
+    let mut all: Vec<SocketAddr> = found.with_context(|| format!("cannot find {name}"))?;
+    // Hosts listen on IPv4 unless told otherwise.
+    all.sort_by_key(|a| a.is_ipv6());
+    all.dedup();
+    let mut calls = tokio::task::JoinSet::new();
+    for (i, a) in all.into_iter().take(6).enumerate() {
+        calls.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150) * i as u32).await;
+            Client::dial(a, known).await
+        });
+    }
+    let mut failed: Option<anyhow::Error> = None;
+    while let Some(r) = calls.join_next().await {
+        match r.context("connecting broke off")? {
+            Ok(d) => return Ok(d),
+            // An answer from the wrong one says more than none at all.
+            Err(e) => failed = Some(failed.filter(|f| !e.is::<WrongHost>() || f.is::<WrongHost>()).unwrap_or(e)),
+        }
+    }
+    Err(failed.with_context(|| format!("no address for {name}"))?)
+}
+
+/// Writes messages in order on a stream of their own. Mouse positions that are already outdated are skipped.
+async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>) -> Result<()> {
+    let mut s = conn.open_uni().await?;
+    let mut next = None;
+    loop {
+        let Some(mut msg) = (match next.take() {
+            Some(m) => Some(m),
+            None => rx.recv().await,
+        }) else {
+            return Ok(());
+        };
+        while matches!(msg, ClientMsg::MouseMove { .. }) {
+            match rx.try_recv() {
+                Ok(m @ ClientMsg::MouseMove { .. }) => msg = m,
+                Ok(m) => {
+                    next = Some(m);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        write_msg(&mut s, &msg).await?;
+    }
+}

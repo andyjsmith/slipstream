@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: scripts/host-windows.sh
+      - run: scripts/windows.sh
       - uses: actions/download-artifact@v4
         with: { name: viewer-exe, path: dist }
       - uses: actions/download-artifact@v4

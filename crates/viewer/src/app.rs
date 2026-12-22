@@ -1,35 +1,115 @@
+//! The program around the windows: where input goes, what is shown, and which screens the desktop should have.
+
 use crate::{
-    layout::desktop_size,
+    hosts::Hosts,
+    keys,
+    layout::{desktop_size, fit_below, to_remote},
+    link::{self, Link, Shared, Target},
     prefs::Prefs,
-    sound,
-    video::Video,
-    window::{self, Handle},
+    screen::{self, Job, Options, Overlay, Report},
+    sound, system,
+    ui::{self, Act, Page, Screen, View},
+    video::Surface,
     Args,
 };
 use anyhow::{Context, Result};
-use slip_net::{quinn::{Connection, ConnectionError}, write_msg, Client, Frame, PairingKey};
-use slip_proto::{tiles, ClientMsg, ScreenMode, ServerMsg, Settings};
+use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc},
+    collections::BTreeSet,
+    sync::{atomic::Ordering::Relaxed, mpsc, Arc},
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    event::{ElementState, MouseScrollDelta, StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+    monitor::MonitorHandle,
+    window::{Cursor, CustomCursor, Fullscreen, Icon, Window, WindowId},
+};
 
-enum Job {
-    Frame(Frame, Instant),
-    Resize((u32, u32)),
-    /// Frames of a new connection follow.
-    Restart,
+#[derive(Debug)]
+pub enum AppEvent {
+    /// From the connection with this number. Older ones no longer matter.
+    Link(u64, link::Event),
+    Screen(WindowId, Report),
+    Key(u16, bool),
+    /// Another part of egui wants to be drawn.
+    Repaint,
 }
 
-/// Whether texts copied on one side go to the other.
-pub static SHARE_CLIPBOARD: AtomicBool = AtomicBool::new(true);
+/// A window and the thread that draws in it.
+struct Pane {
+    window: Arc<Window>,
+    jobs: mpsc::Sender<Job>,
+    done: std::thread::JoinHandle<()>,
+    picture: Option<(u32, u32)>,
+}
 
-pub fn run(args: Args) -> Result<()> {
-    window::run_promptly();
+impl Pane {
+    fn new(el: &ActiveEventLoop, attributes: winit::window::WindowAttributes, i: usize, app: &App) -> Result<Self> {
+        let window = Arc::new(el.create_window(attributes).context("cannot open a window")?);
+        #[cfg(windows)]
+        let surface = Surface::new(&window)?;
+        #[cfg(not(windows))]
+        let surface = Surface::new(&window, Box::new(el.owned_display_handle()))?;
+        let (id, proxy) = (window.id(), app.proxy.clone());
+        let report = move |r| drop(proxy.send_event(AppEvent::Screen(id, r)));
+        let size = window.inner_size();
+        let (jobs, done) = screen::start(surface, (size.width, size.height), i as u8, app.shared.clone(), app.options.clone(), report)?;
+        app.shared.show_on(i, Some(jobs.clone()));
+        Ok(Self { window, jobs, done, picture: None })
+    }
+
+    fn close(self) {
+        let _ = self.jobs.send(Job::Quit);
+        // It must not draw in a window that is gone. A driver that hangs shall not take the program with it.
+        let begun = Instant::now();
+        while !self.done.is_finished() && begun.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+struct App {
+    args: Args,
+    options: Options,
+    proxy: EventLoopProxy<AppEvent>,
+    shared: Arc<Shared>,
+    sound: Arc<sound::Player>,
+    ctx: egui::Context,
+    egui: Option<egui_winit::State>,
+    ui: Screen,
+    /// The first is the main one; others are there in full screen on several displays.
+    panes: Vec<Pane>,
+    link: Option<Link>,
+    link_number: u64,
+    /// Asked for on the command line and not used up yet.
+    target: Option<Target>,
+    asked: Vec<ScreenMode>,
+    full: bool,
+    focused: bool,
+    modifiers: ModifiersState,
+    held: BTreeSet<u16>,
+    /// Mouse buttons held down, and whether on the controls.
+    buttons: u32,
+    on_controls: bool,
+    pointer: (usize, PhysicalPosition<f64>),
+    remote_cursor: Option<Cursor>,
+    controls_cursor: egui::CursorIcon,
+    /// Text last seen on or put on this computer's clipboard.
+    copied: Option<String>,
+    repaint_at: Option<Instant>,
+    resize_at: Option<Instant>,
+    hide_bar_at: Option<Instant>,
+    failed: Option<anyhow::Error>,
+}
+
+pub fn run(args: Args, target: Option<Target>) -> Result<()> {
+    system::start();
     let rt = tokio::runtime::Runtime::new()?;
     let _in_runtime = rt.enter();
-    let addr = rt.block_on(crate::resolve(&args.host))?;
     let mut prefs = Prefs::load();
     let s = &mut prefs.settings;
     s.fps = args.fps.unwrap_or(s.fps);
@@ -37,343 +117,616 @@ pub fn run(args: Args) -> Result<()> {
     s.bitrate_mbps = args.bitrate_mbps.unwrap_or(s.bitrate_mbps);
     s.audio = args.sound.unwrap_or(s.audio);
     prefs.auto_resize = args.auto_resize.unwrap_or(prefs.auto_resize);
-    SHARE_CLIPBOARD.store(prefs.clipboard, Relaxed);
+    prefs.scale = args.scale.unwrap_or(prefs.scale);
+    prefs.all_displays |= args.all_displays;
+    prefs.full_screen |= args.fullscreen;
 
-    let (jobs, job_rx) = mpsc::channel();
-    let (input, input_rx) = unbounded_channel();
-    let (feedback_tx, feedback) = unbounded_channel();
-    let (retry_tx, retry) = unbounded_channel();
-    let resize = jobs.clone();
-    let handle = window::create(prefs, input.clone(), retry_tx, Box::new(move |s| drop(resize.send(Job::Resize(s)))))?;
-    // The desktop starts at the size it will be shown at.
-    let shown_at = if args.fullscreen { window::monitor_size(handle.hwnd()) } else { window::client_size(handle.hwnd()) };
-    let size = prefs.auto_resize.then(|| desktop_size(shown_at));
-    let client = rt.block_on(Client::connect(addr, &args.key, prefs.settings, &screens(size)))?;
-    println!("connected to {addr}, which allows up to {} FPS", client.info.max_fps);
-    window::connected(handle.hwnd(), size.unwrap_or(shown_at), size, client.info.max_fps);
-
-    let (paste, paste_rx) = unbounded_channel();
-    std::thread::Builder::new().name("clipboard".into()).spawn(move || {
-        let copied = move |t| {
-            if SHARE_CLIPBOARD.load(Relaxed) {
-                let _ = input.send(ClientMsg::Clipboard(t));
-            }
-        };
-        if let Err(e) = slip_clipboard::windows::run(paste_rx, Arc::new(copied)) {
-            eprintln!("the clipboard is not shared: {e:#}");
-        }
-    })?;
-    let link = Arc::new(LinkState::default());
-    let sessions = Sessions {
-        host: args.host.clone(),
-        key: args.key.clone(),
-        wanted: (prefs.settings, size),
-        input: input_rx,
-        feedback,
-        retry,
-        jobs,
-        paste,
-        sound: sound::start(),
-        handle,
-        link: link.clone(),
+    let events = EventLoop::<AppEvent>::with_user_event().build().context("no display to open a window on")?;
+    let proxy = events.create_proxy();
+    let shared = Arc::new(Shared::default());
+    shared.clipboard.store(prefs.clipboard, Relaxed);
+    let ctx = egui::Context::default();
+    ui::style(&ctx);
+    let mut app = App {
+        options: Options { no_gpu: args.no_gpu, stats: args.stats, snapshot: args.snapshot.clone() },
+        args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui: Screen::new(prefs, Hosts::load()), panes: vec![], link: None,
+        link_number: 0, target, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
+        buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None,
+        controls_cursor: egui::CursorIcon::Default, copied: None, repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
     };
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let running = rt.spawn(sessions.run(client, stopped));
+    events.run_app(&mut app)?;
+    if let Some(link) = app.link.take() {
+        let Link { task, .. } = link;
+        // Lets the goodbye reach the host.
+        let _ = rt.block_on(tokio::time::timeout(Duration::from_millis(500), task));
+    }
+    app.panes.drain(..).rev().for_each(Pane::close);
+    app.failed.map_or(Ok(()), Err)
+}
 
-    let fullscreen = args.fullscreen;
-    let size = window::client_size(handle.hwnd());
-    std::thread::Builder::new().name("video".into()).spawn(move || {
-        let r = Video::new(handle.hwnd(), size, args.no_gpu).and_then(|v| show(v, &job_rx, &feedback_tx, handle, &link, &args));
-        if let Err(e) = r {
-            handle.ended(format!("Video failed: {e:#}"));
+/// The dirty work of a remote cursor: straight colours, which is what winit wants.
+fn cursor(el: &ActiveEventLoop, c: &CursorImage) -> Option<Cursor> {
+    let mut rgba = Vec::with_capacity(c.bgra.len());
+    for p in c.bgra.chunks_exact(4) {
+        let a = u32::from(p[3]);
+        let straight = |v: u8| if a == 0 { 0 } else { (u32::from(v) * 255 / a).min(255) as u8 };
+        rgba.extend([straight(p[2]), straight(p[1]), straight(p[0]), p[3]]);
+    }
+    let n = |v: u32| u16::try_from(v).ok();
+    let source = CustomCursor::from_rgba(rgba, n(c.width)?, n(c.height)?, n(c.hot_x.min(c.width - 1))?, n(c.hot_y.min(c.height - 1))?).ok()?;
+    Some(el.create_custom_cursor(source).into())
+}
+
+impl App {
+    fn main(&self) -> &Arc<Window> {
+        &self.panes[0].window
+    }
+
+    fn view(&self) -> View {
+        let w = self.main();
+        let hz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(0);
+        View { full: self.full, displays: w.available_monitors().count(), display_hz: (hz + 500) / 1000 }
+    }
+
+    /// Pixels at the top of a window which the picture leaves free.
+    fn top(&self, pane: usize) -> u32 {
+        if pane == 0 { (self.ui.top * self.main().scale_factor() as f32).round() as u32 } else { 0 }
+    }
+
+    fn send(&self, m: ClientMsg) {
+        if let (Some(l), true) = (&self.link, self.ui.desktop()) {
+            let _ = l.input.send(m);
         }
-    })?;
-    window::run(handle, fullscreen)?;
-    drop(stop);
-    // Lets the goodbye reach the host, so it does not wait for a timeout.
-    let _ = rt.block_on(tokio::time::timeout(Duration::from_millis(500), running));
-    Ok(())
-}
+    }
 
-/// What the video thread shows about the connection.
-#[derive(Default)]
-struct LinkState {
-    rtt_us: AtomicU64,
-    lost: AtomicBool,
-}
+    fn release_all(&mut self) {
+        self.held.clear();
+        self.buttons = 0;
+        self.send(ClientMsg::ReleaseAll);
+    }
 
-/// Keeps the viewer connected, with a new connection whenever the old one breaks.
-struct Sessions {
-    host: String,
-    key: PairingKey,
-    /// Settings and desktop size last asked for, for the next connection.
-    wanted: (Settings, Option<(u32, u32)>),
-    input: UnboundedReceiver<ClientMsg>,
-    feedback: UnboundedReceiver<ClientMsg>,
-    retry: UnboundedReceiver<()>,
-    jobs: mpsc::Sender<Job>,
-    paste: UnboundedSender<String>,
-    sound: sound::Player,
-    handle: Handle,
-    link: Arc<LinkState>,
-}
+    /// Draws the controls anew, and does what was clicked.
+    fn repaint(&mut self, el: &ActiveEventLoop) {
+        self.repaint_at = None;
+        let window = self.main().clone();
+        let view = self.view();
+        let Some(state) = self.egui.as_mut() else { return };
+        let input = state.take_egui_input(&window);
+        let (mut acts, ui) = (vec![], &mut self.ui);
+        let top = ui.top;
+        let mut out = self.ctx.run_ui(input, |u| acts.extend(ui.show(u, &view)));
+        self.controls_cursor = std::mem::take(&mut out.platform_output.cursor_icon);
+        state.handle_platform_output(&window, out.platform_output);
+        let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
+        if delay < Duration::from_secs(3600) {
+            // No faster than a display shows it: animations are the only ones to ask for "at once".
+            self.repaint_at = Some(Instant::now() + delay.max(Duration::from_millis(8)));
+        }
+        let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        let overlay = Overlay { shapes, textures: std::mem::take(&mut out.textures_delta), pixels_per_point: out.pixels_per_point, top: self.top(0) };
+        if let Err(mpsc::SendError(Job::Overlay(mut o))) = self.panes[0].jobs.send(Job::Overlay(overlay)) {
+            o.textures.clear();
+        }
+        if top != self.ui.top {
+            self.resize_at = Some(Instant::now());
+        }
+        self.show_cursor();
+        acts.into_iter().for_each(|a| self.act(el, a));
+    }
 
-impl Sessions {
-    async fn run(mut self, mut client: Client, mut stop: tokio::sync::oneshot::Receiver<()>) {
-        loop {
-            let conn = client.conn.clone();
-            let why = tokio::select! {
-                why = self.session(client) => why,
-                _ = &mut stop => {
-                    conn.close(slip_net::close::DONE.into(), b"viewer closed");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    return;
+    fn act(&mut self, el: &ActiveEventLoop, a: Act) {
+        match a {
+            Act::Connect => {
+                let (user, address) = crate::split_user(&self.ui.address);
+                self.ui.address = address;
+                self.ui.user = user.unwrap_or(std::mem::take(&mut self.ui.user));
+                let password = std::mem::take(&mut self.ui.password);
+                self.connect(Target { address: self.ui.address.clone(), user: self.ui.user.clone(), password, ..Default::default() });
+            }
+            Act::Cancel => {
+                self.link = None;
+                // Whoever started this with an address wanted just that one desktop.
+                if self.args.host.is_some() && self.ui.info.is_some() {
+                    return el.exit();
                 }
+                self.leave(None);
+            }
+            Act::Answer(answer) => {
+                if let Some(l) = &self.link {
+                    l.answer(answer);
+                }
+                if self.ui.info.is_none() {
+                    self.ui.go(Page::Busy(format!("Connecting to {}...", self.ui.address)));
+                }
+            }
+            Act::Changed => {
+                self.ui.prefs.save();
+                self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
+                self.send(ClientMsg::Settings(self.ui.prefs.settings));
+                if self.full {
+                    self.arrange(el);
+                }
+                self.resize_at = Some(Instant::now());
+            }
+            Act::FullScreen => self.full_screen(el, !self.full),
+            Act::AllDisplays => {
+                self.ui.prefs.all_displays ^= true;
+                self.ui.prefs.save();
+                if !self.full && self.ui.prefs.all_displays {
+                    self.full_screen(el, true);
+                }
+                self.arrange(el);
+            }
+            Act::Minimize => self.panes.iter().for_each(|p| p.window.set_minimized(true)),
+            Act::CtrlAltDel => {
+                for (code, pressed) in [(29, true), (56, true), (111, true), (111, false), (56, false), (29, false)] {
+                    self.send(ClientMsg::Key { code, pressed });
+                }
+            }
+            Act::Forget(address) => self.ui.hosts.forget(&address),
+        }
+        self.repaint_at = Some(Instant::now());
+    }
+
+    fn connect(&mut self, target: Target) {
+        self.link = None;
+        self.link_number += 1;
+        self.ui.error = None;
+        self.ui.go(Page::Busy(format!("Connecting to {}...", target.address)));
+        // Starting at the right size saves the desktop from changing right away.
+        self.asked = self.modes(true);
+        self.shared.want(self.ui.prefs.settings, self.asked.clone());
+        let (n, proxy) = (self.link_number, self.proxy.clone());
+        let emit = move |e| drop(proxy.send_event(AppEvent::Link(n, e)));
+        self.link = Some(link::start(target, self.shared.clone(), self.sound.clone(), emit));
+    }
+
+    /// Back to the connect page.
+    fn leave(&mut self, error: Option<String>) {
+        self.link = None;
+        (self.ui.info, self.ui.error, self.ui.hosts) = (None, error, Hosts::load());
+        self.ui.speed.clear();
+        self.ui.go(Page::Connect);
+        self.panes.iter_mut().for_each(|p| p.picture = None);
+        self.remote_cursor = None;
+        self.set_full(false);
+        self.close_others();
+        self.main().set_title("Slipstream");
+        self.repaint_at = Some(Instant::now());
+    }
+
+    fn close_others(&mut self) {
+        while self.panes.len() > 1 {
+            self.shared.show_on(self.panes.len() - 1, None);
+            self.panes.pop().into_iter().for_each(Pane::close);
+        }
+    }
+
+    fn set_full(&mut self, on: bool) {
+        self.full = on;
+        self.ui.bar = false;
+        let w = self.main();
+        w.set_fullscreen(on.then(|| Fullscreen::Borderless(w.current_monitor())));
+    }
+
+    fn full_screen(&mut self, el: &ActiveEventLoop, on: bool) {
+        self.release_all();
+        self.set_full(on);
+        self.arrange(el);
+        // The bar shows itself once, so that everyone knows where it is.
+        (self.ui.bar, self.hide_bar_at) = (on, Some(Instant::now() + Duration::from_millis(1800)));
+        self.repaint_at = Some(Instant::now());
+    }
+
+    /// Opens or closes the windows on the other displays.
+    fn arrange(&mut self, el: &ActiveEventLoop) {
+        self.resize_at = Some(Instant::now() + Duration::from_millis(150));
+        let most = self.ui.info.as_ref().map_or(1, |i| i.max_screens as usize).min(MAX_SCREENS);
+        if !self.full || !self.ui.prefs.all_displays || most < 2 {
+            return self.close_others();
+        }
+        let here = self.main().current_monitor();
+        let mut others: Vec<MonitorHandle> = self.main().available_monitors().filter(|m| Some(m) != here.as_ref()).collect();
+        others.sort_by_key(|m| (m.position().x, m.position().y));
+        others.truncate(most - 1);
+        if self.panes.len() == others.len() + 1 {
+            return;
+        }
+        self.close_others();
+        for m in others {
+            let a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon())
+                .with_position(m.position()).with_fullscreen(Some(Fullscreen::Borderless(Some(m))));
+            match Pane::new(el, a, self.panes.len(), self) {
+                Ok(p) => self.panes.push(p),
+                Err(e) => eprintln!("a display stays unused: {e:#}"),
+            }
+        }
+        self.main().focus_window();
+    }
+
+    /// The screens the desktop should have. None leaves it as it is.
+    fn modes(&self, connecting: bool) -> Vec<ScreenMode> {
+        let p = &self.ui.prefs;
+        if self.panes.is_empty() || (!p.auto_resize && self.panes.len() == 1) {
+            return vec![];
+        }
+        let place = |w: &Window| w.inner_position().map(|p| (p.x, p.y)).unwrap_or_default();
+        let (x0, y0) = place(self.main());
+        self.panes.iter().enumerate().map(|(i, pane)| {
+            let w = &pane.window;
+            // Full screen comes later, but the bar is known to be there or not.
+            let soon = connecting && i == 0 && p.full_screen;
+            let monitor = w.current_monitor().map(|m| m.size()).filter(|_| soon);
+            let size = monitor.unwrap_or(w.inner_size());
+            let factor = w.scale_factor();
+            let top = if soon { 0 } else if connecting { (ui::BAR as f64 * factor).round() as u32 } else { self.top(i) };
+            let (width, height) = desktop_size((size.width, size.height.saturating_sub(top)));
+            let (x, y) = if i == 0 { (0, 0) } else { (place(w).0 - x0, place(w).1 - y0) };
+            let scale = match p.scale {
+                0 => (factor * 100.0).round() as u32,
+                1 => 0,
+                s => s,
             };
-            let code = match &why {
-                ConnectionError::ApplicationClosed(c) => u32::try_from(c.error_code.into_inner()).ok(),
-                _ => None,
-            };
-            println!("disconnected: {why}");
-            self.link.lost.store(true, Relaxed);
-            match code {
-                // Taking the desktop back by itself would start a fight between two viewers.
-                Some(slip_net::close::REPLACED) => self.ask_first("Another viewer has taken over this desktop. Take it back?").await,
-                Some(slip_net::close::STOPPED) => self.ask_first("Sharing was stopped on the remote desktop. Connect again?").await,
-                _ => {}
-            }
-            self.handle.title("Slipstream - connection lost, connecting again...".into());
-            client = tokio::select! {
-                c = self.reconnect() => match c {
-                    Ok(c) => c,
-                    Err(e) => return self.handle.ended(format!("Could not connect again: {e:#}")),
-                },
-                _ = &mut stop => return,
-            };
-            println!("connected again");
-            self.link.lost.store(false, Relaxed);
+            ScreenMode { x, y, width, height, scale }
+        }).collect()
+    }
+
+    fn ask_for_screens(&mut self) {
+        let size = self.main().inner_size();
+        if self.ui.info.is_none() || size.width == 0 || size.height == 0 || self.main().is_minimized() == Some(true) {
+            return;
+        }
+        let modes = self.modes(false);
+        self.shared.want(self.ui.prefs.settings, modes.clone());
+        if !modes.is_empty() && modes != self.asked {
+            self.send(ClientMsg::Screens(modes.clone()));
+            self.asked = modes;
         }
     }
 
-    async fn ask_first(&mut self, question: &str) {
-        self.handle.stopped(question.into());
-        // Closing the window instead ends the whole program.
-        let _ = self.retry.recv().await;
+    fn link_event(&mut self, el: &ActiveEventLoop, e: link::Event) {
+        match e {
+            link::Event::Status(s) => self.ui.go(Page::Busy(s)),
+            link::Event::Trust { fingerprint, changed } => self.ui.go(Page::Trust { fingerprint, changed }),
+            link::Event::Login { wrong } => self.ui.go(Page::Login { wrong }),
+            link::Event::Ask(what) => self.ui.go(Page::Ask(what)),
+            link::Event::Lost => self.ui.go(Page::Lost),
+            link::Event::Ended(why) => {
+                eprintln!("{why}");
+                self.leave(Some(why));
+            }
+            link::Event::Connected(info) => {
+                println!("connected to {} ({}), up to {} FPS and {} screens", info.host, info.desktop, info.max_fps, info.max_screens);
+                self.main().set_title(&format!("{} - Slipstream", info.host));
+                let first = self.ui.info.replace(info).is_none();
+                self.ui.go(Page::Desktop);
+                self.on_controls = false;
+                if first && self.ui.prefs.full_screen {
+                    self.full_screen(el, true);
+                }
+                self.arrange(el);
+            }
+            link::Event::Cursor(c) => {
+                self.remote_cursor = c.and_then(|c| cursor(el, &c));
+                return self.show_cursor();
+            }
+            link::Event::Clipboard(t) => {
+                if let Some(state) = self.egui.as_mut() {
+                    state.set_clipboard_text(t.clone());
+                    self.copied = Some(t);
+                }
+                return;
+            }
+        }
+        self.repaint_at = Some(Instant::now());
     }
 
-    /// Tries until the host answers. Fails only if it refuses.
-    async fn reconnect(&mut self) -> Result<Client> {
-        loop {
-            // What was typed and clicked meanwhile was not meant for the desktop as it will be.
-            while let Ok(m) = self.input.try_recv() {
-                note(&mut self.wanted, &m);
-            }
-            while self.feedback.try_recv().is_ok() {}
-            let attempt = async {
-                let addr = crate::resolve(&self.host).await?;
-                Client::connect(addr, &self.key, self.wanted.0, &screens(self.wanted.1)).await
-            };
-            match attempt.await {
-                Ok(c) => {
-                    let _ = self.jobs.send(Job::Restart);
-                    return Ok(c);
-                }
-                Err(e) if e.is::<slip_net::Refused>() => return Err(e),
-                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
-            }
+    /// Passes on what was copied here while the viewer was not in front.
+    fn offer_clipboard(&mut self) {
+        if !self.ui.prefs.clipboard || !self.ui.desktop() {
+            return;
+        }
+        let text = self.egui.as_mut().and_then(|s| s.clipboard_text()).filter(|t| !t.is_empty() && t.len() <= slip_clipboard::MAX_TEXT);
+        if let Some(t) = text.filter(|t| Some(t) != self.copied.as_ref()) {
+            self.send(ClientMsg::Clipboard(t.clone()));
+            self.copied = Some(t);
         }
     }
 
-    /// Runs one connection to its end and says why it ended.
-    async fn session(&mut self, mut client: Client) -> ConnectionError {
-        let conn = client.conn.clone();
-        let mut frames = client.frames();
-        let Self { wanted, input, feedback, jobs, paste, sound, handle, link, .. } = self;
-        let pictures = async {
-            while let Some(f) = frames.recv().await {
-                if jobs.send(Job::Frame(f, Instant::now())).is_err() {
-                    return;
-                }
-            }
-        };
-        let messages = async {
-            while let Ok(Some(msg)) = slip_net::read_msg::<ServerMsg>(&mut client.control).await {
-                match msg {
-                    ServerMsg::Cursor(c) => handle.cursor(c),
-                    ServerMsg::Clipboard(t) if SHARE_CLIPBOARD.load(Relaxed) => drop(paste.send(t)),
-                    _ => {}
-                }
-            }
-        };
-        let timing = async {
-            loop {
-                link.rtt_us.store(conn.rtt().as_micros() as u64, Relaxed);
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        };
-        let all = async {
-            tokio::join!(
-                pictures, messages, sound.feed(&conn), timing,
-                send_all(&conn, input, |m| note(wanted, m)),
-                send_all(&conn, feedback, |_| {}),
-            )
-        };
-        tokio::select! {
-            why = conn.closed() => why,
-            _ = all => unreachable!("the timing never ends"),
+    fn show_cursor(&self) {
+        let w = &self.panes[self.pointer.0.min(self.panes.len() - 1)].window;
+        if self.on_controls {
+            use egui::CursorIcon as I;
+            use winit::window::CursorIcon as W;
+            w.set_cursor_visible(true);
+            w.set_cursor(match self.controls_cursor {
+                I::Text => W::Text,
+                I::PointingHand => W::Pointer,
+                I::ResizeHorizontal => W::EwResize,
+                _ => W::Default,
+            });
+        } else if let Some(c) = &self.remote_cursor {
+            w.set_cursor(c.clone());
+            w.set_cursor_visible(true);
+        } else {
+            // Until the first cursor arrives, showing none would only confuse.
+            w.set_cursor_visible(self.ui.info.is_none() || self.panes[0].picture.is_none());
         }
     }
-}
 
-/// A single screen of this size, or whatever the desktop has.
-pub fn screens(size: Option<(u32, u32)>) -> Vec<ScreenMode> {
-    size.map(|(width, height)| ScreenMode { width, height, ..Default::default() }).into_iter().collect()
-}
-
-/// Remembers what the next connection should start with.
-fn note(wanted: &mut (Settings, Option<(u32, u32)>), msg: &ClientMsg) {
-    match msg {
-        ClientMsg::Settings(s) => wanted.0 = *s,
-        ClientMsg::Screens(s) => wanted.1 = s.first().map(|s| (s.width, s.height)),
-        _ => {}
+    /// Whether this spot of the main window belongs to the controls.
+    fn is_control(&self, pane: usize, at: PhysicalPosition<f64>) -> bool {
+        let f = self.main().scale_factor();
+        let p = egui::pos2((at.x / f) as f32, (at.y / f) as f32);
+        !self.ui.desktop() || (pane == 0 && self.ui.areas.iter().any(|a| a.contains(p)))
     }
-}
 
-/// Writes messages in order on a stream of their own. Mouse positions that are already outdated are skipped.
-async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>, mut seen: impl FnMut(&ClientMsg)) -> Result<()> {
-    let mut s = conn.open_uni().await?;
-    let mut next = None;
-    loop {
-        let Some(mut msg) = (match next.take() {
-            Some(m) => Some(m),
-            None => rx.recv().await,
-        }) else {
-            return Ok(());
-        };
-        while matches!(msg, ClientMsg::MouseMove { .. }) {
-            match rx.try_recv() {
-                Ok(m @ ClientMsg::MouseMove { .. }) => msg = m,
-                Ok(m) => {
-                    next = Some(m);
-                    break;
+    fn mouse_at(&mut self, pane: usize, at: PhysicalPosition<f64>) {
+        self.pointer = (pane, at);
+        // What began on one side stays there until the buttons are up.
+        let was = self.on_controls;
+        if self.buttons == 0 {
+            self.on_controls = self.is_control(pane, at);
+        }
+        if was != self.on_controls {
+            self.show_cursor();
+        }
+        if self.full && pane == 0 && self.buttons == 0 && self.ui.desktop() {
+            let (w, f) = (f64::from(self.main().inner_size().width), self.main().scale_factor());
+            if at.y < 2.0 && (w * 0.2..w * 0.8).contains(&at.x) {
+                self.hide_bar_at = None;
+                if !std::mem::replace(&mut self.ui.bar, true) {
+                    self.repaint_at = Some(Instant::now());
                 }
-                Err(_) => break,
+            } else if self.ui.bar && !self.on_controls && at.y > 48.0 * f {
+                self.hide_bar_at.get_or_insert(Instant::now() + Duration::from_millis(500));
+            } else if self.on_controls {
+                self.hide_bar_at = None;
             }
         }
-        seen(&msg);
-        write_msg(&mut s, &msg).await?;
+        if self.on_controls {
+            return;
+        }
+        let p = &self.panes[pane];
+        let size = p.window.inner_size();
+        if let Some((w, h)) = p.picture {
+            let area = fit_below(self.top(pane) as i32, (size.width as i32, size.height as i32), (w as i32, h as i32));
+            let (x, y) = to_remote(area, at.x.floor() as i32, at.y.floor() as i32);
+            self.send(ClientMsg::MouseMove { screen: pane as u8, x, y });
+        }
     }
-}
 
-fn show(
-    mut video: Video, jobs: &mpsc::Receiver<Job>, feedback: &UnboundedSender<ClientMsg>, window: Handle, link: &LinkState,
-    args: &Args,
-) -> Result<()> {
-    println!("decoding on the {}", video.describe());
-    let started = Instant::now();
-    let (mut since, mut shown, mut bytes) = (Instant::now(), 0u32, 0usize);
-    let (mut times, mut gaps, mut last) = (vec![], vec![], None::<Instant>);
-    // Slowest wait for this thread, decode and present, in milliseconds.
-    let mut worst = [0f32; 3];
-    let ms = |t: Instant| t.elapsed().as_secs_f32() * 1e3;
-    let mut merged = 0u32;
-    let mut waiting_for_key = false;
-    let mut failures = 0;
-    let mut snapshot = args.snapshot.clone();
-    loop {
-        let first = match jobs.recv_timeout(Duration::from_millis(500)) {
-            Ok(j) => Some(j),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+    fn key(&mut self, code: u16, pressed: bool) {
+        if pressed {
+            self.held.insert(code);
+        } else if !self.held.remove(&code) {
+            // Its press went elsewhere, for example to the controls.
+            return;
+        }
+        self.send(ClientMsg::Key { code, pressed });
+    }
+
+    /// Text goes to the controls whenever they ask for some.
+    fn typing_here(&self) -> bool {
+        !self.ui.desktop() || (self.ui.settings && self.ctx.egui_wants_keyboard_input())
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, pane: usize, e: WindowEvent) {
+        // The controls need to know all about their window, but of the mouse and keys only what is theirs.
+        let theirs = match &e {
+            WindowEvent::CursorMoved { .. } => pane == 0,
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) => self.on_controls,
+            WindowEvent::KeyboardInput { event, .. } => self.typing_here() || (self.ui.settings && event.physical_key == PhysicalKey::Code(KeyCode::Escape)),
+            WindowEvent::Ime(_) => self.typing_here(),
+            _ => pane == 0,
         };
-        // Every frame must be decoded, but only the newest one is worth showing.
-        let (mut paint, mut arrived) = (false, None);
-        for job in first.into_iter().chain(std::iter::from_fn(|| jobs.try_recv().ok())) {
-            match job {
-                Job::Resize(s) => {
-                    video.resize(s)?;
-                    paint = true;
+        if let WindowEvent::CursorMoved { position, .. } = e {
+            let was = self.on_controls;
+            self.mouse_at(pane, position);
+            // Over the desktop, the controls hear once that the mouse has left them.
+            if pane == 0 && (self.on_controls || was) {
+                let w = self.main().clone();
+                let left = WindowEvent::CursorLeft { device_id: winit::event::DeviceId::dummy() };
+                if let Some(s) = self.egui.as_mut() {
+                    let _ = s.on_window_event(&w, if self.on_controls { &e } else { &left });
+                    self.repaint_at = Some(Instant::now());
                 }
-                Job::Restart => {
-                    video.reset();
-                    waiting_for_key = true;
+            }
+            return;
+        }
+        if theirs {
+            let w = self.main().clone();
+            if self.egui.as_mut().is_some_and(|s| s.on_window_event(&w, &e).repaint) {
+                self.repaint_at = Some(Instant::now());
+            }
+        }
+        match e {
+            WindowEvent::CloseRequested if pane == 0 => el.exit(),
+            WindowEvent::CloseRequested => self.full_screen(el, false),
+            WindowEvent::RedrawRequested if pane == 0 => self.repaint_at = Some(Instant::now()),
+            WindowEvent::Resized(PhysicalSize { width, height }) => {
+                let _ = self.panes[pane].jobs.send(Job::Resize((width, height)));
+                self.resize_at = Some(Instant::now() + Duration::from_millis(120));
+                if pane == 0 {
+                    // Along with the window, not after it.
+                    self.repaint(el);
                 }
-                Job::Frame(f, at) => {
-                    let h = &f.header;
-                    bytes += f.data.len();
-                    if video.size() != Some((h.width, h.height)) {
-                        video.set_size((h.width, h.height))?;
-                        window.picture((h.width, h.height));
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.resize_at = Some(Instant::now() + Duration::from_millis(120));
+                self.repaint_at = Some(Instant::now());
+            }
+            WindowEvent::Focused(on) => {
+                self.focused = on;
+                if on { self.offer_clipboard() } else { self.release_all() }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let pressed = event.state == ElementState::Pressed;
+                let ours = self.modifiers.control_key() && self.modifiers.alt_key() && self.ui.info.is_some();
+                if ours && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyM) {
+                    if pressed && !event.repeat {
+                        self.release_all();
+                        if code == KeyCode::KeyM {
+                            self.ui.settings ^= true;
+                            self.repaint_at = Some(Instant::now());
+                        } else {
+                            self.full_screen(el, !self.full);
+                        }
                     }
-                    let (data, pixels) = f.data.split_at(h.video_len as usize);
-                    if !data.is_empty() && (!waiting_for_key || h.keyframe) {
-                        worst[0] = worst[0].max(ms(at));
-                        let t = Instant::now();
-                        let decoded = tiles::unpack_blocks(&h.changed, h.width, h.height).and_then(|c| video.decode(data, c));
-                        worst[1] = worst[1].max(ms(t));
-                        match decoded {
-                            Ok(new) => {
-                                waiting_for_key = false;
-                                failures = 0;
-                                paint |= new;
-                                merged += (new && arrived.is_some()) as u32;
-                                arrived = new.then_some(at).or(arrived);
-                            }
-                            Err(e) => {
-                                failures += 1;
-                                anyhow::ensure!(failures < 5, "decoder keeps failing: {e:#}");
-                                eprintln!("frame {}: {e:#}; asking for a fresh picture", f.header.seq);
-                                video.reset();
-                                waiting_for_key = true;
-                                let _ = feedback.send(ClientMsg::RequestKeyframe { screen: 0 });
+                } else if !theirs {
+                    if let Some(code) = keys::evdev(code) {
+                        // Windows tells of Print Screen only when it is let go.
+                        if cfg!(windows) && code == 99 && !pressed && !self.held.contains(&code) {
+                            self.key(code, true);
+                        }
+                        self.key(code, pressed);
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                use winit::event::MouseButton as B;
+                let (bit, button) = match button {
+                    B::Left => (1, MouseButton::Left),
+                    B::Right => (2, MouseButton::Right),
+                    B::Middle => (4, MouseButton::Middle),
+                    B::Back => (8, MouseButton::Back),
+                    B::Forward => (16, MouseButton::Forward),
+                    B::Other(_) => return,
+                };
+                let pressed = state == ElementState::Pressed;
+                if pressed { self.buttons |= bit } else { self.buttons &= !bit }
+                if !self.on_controls {
+                    if pressed && std::mem::take(&mut self.ui.settings) {
+                        self.repaint_at = Some(Instant::now());
+                    }
+                    self.send(ClientMsg::MouseButton { button, pressed });
+                } else if self.buttons == 0 {
+                    let (pane, at) = self.pointer;
+                    self.mouse_at(pane, at);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if !self.on_controls => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (f64::from(x) * 120.0, f64::from(y) * 120.0),
+                    // About as far as a wheel notch scrolls.
+                    MouseScrollDelta::PixelDelta(p) => (p.x * 2.4, p.y * 2.4),
+                };
+                self.send(ClientMsg::Wheel { dx: -x.round() as i32, dy: -y.round() as i32 });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn icon() -> Option<Icon> {
+    Icon::from_rgba(ui::icon(64), 64, 64).ok()
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.panes.is_empty() {
+            return;
+        }
+        // As large as fits, up to a full HD desktop.
+        let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
+        let mut a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon()).with_min_inner_size(LogicalSize::new(480.0, 360.0));
+        a = match monitor {
+            Some(m) if m.size().width > 0 => {
+                let (s, f) = (m.size(), m.scale_factor());
+                let bar = (f64::from(ui::BAR) * f) as u32;
+                let size = PhysicalSize::new(1920.min(s.width * 9 / 10), (1080 + bar).min(s.height * 85 / 100));
+                let at = m.position();
+                a.with_inner_size(size).with_position(PhysicalPosition::new(
+                    at.x + (s.width - size.width) as i32 / 2, at.y + (s.height - size.height) as i32 / 3,
+                ))
+            }
+            _ => a.with_inner_size(LogicalSize::new(1280.0, 754.0)),
+        };
+        let pane = match Pane::new(el, a, 0, self) {
+            Ok(p) => p,
+            Err(e) => {
+                self.failed = Some(e);
+                return el.exit();
+            }
+        };
+        let w = pane.window.clone();
+        self.panes.push(pane);
+        self.egui = Some(egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, el, Some(w.scale_factor() as f32), Some(winit::window::Theme::Dark), Some(2048)));
+        let proxy = self.proxy.clone();
+        self.ctx.set_request_repaint_callback(move |_| drop(proxy.send_event(AppEvent::Repaint)));
+        let proxy = self.proxy.clone();
+        system::grab_keys(Arc::new(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed)))));
+        if let Some(t) = self.target.take() {
+            (self.ui.address, self.ui.user) = (t.address.clone(), t.user.clone());
+            self.connect(t);
+        }
+        self.repaint(el);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if let Some(i) = self.panes.iter().position(|p| p.window.id() == id) {
+            self.window_event(el, i, e);
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, e: AppEvent) {
+        match e {
+            AppEvent::Link(n, e) if n == self.link_number && self.link.is_some() => self.link_event(el, e),
+            AppEvent::Link(..) => {}
+            AppEvent::Key(code, pressed) => self.key(code, pressed),
+            AppEvent::Repaint => {
+                self.repaint_at.get_or_insert(Instant::now() + Duration::from_millis(8));
+            }
+            AppEvent::Screen(id, r) => {
+                let Some(i) = self.panes.iter().position(|p| p.window.id() == id) else { return };
+                match r {
+                    Report::How(h) => self.ui.how = h,
+                    Report::Size(s) => {
+                        self.panes[i].picture = Some(s);
+                        self.show_cursor();
+                    }
+                    Report::Speed { fps, mbps, network_ms, show_ms } if i == 0 => {
+                        let text = format!("{fps:.0} FPS   {mbps:.1} Mbps   network {network_ms:.1} ms   decode {show_ms:.1} ms");
+                        // A bar nobody sees needs no new text.
+                        if self.ui.info.is_some() && self.ui.speed != text {
+                            self.ui.speed = text;
+                            if !self.full || self.ui.bar || self.ui.pinned || self.ui.settings {
+                                self.repaint_at.get_or_insert(Instant::now());
                             }
                         }
                     }
-                    if !h.tiles.is_empty() {
-                        video.exact(&h.tiles, &tiles::unpack(&h.tiles, h.width, h.height, pixels)?)?;
-                        paint = true;
+                    Report::Speed { .. } => {}
+                    Report::Failed(why) => {
+                        eprintln!("{why}");
+                        self.failed = Some(anyhow::anyhow!(why));
+                        el.exit();
                     }
-                    let _ = feedback.send(ClientMsg::Ack { screen: h.screen, seq: h.seq });
                 }
             }
         }
-        if paint {
-            let t = Instant::now();
-            video.present()?;
-            worst[2] = worst[2].max(ms(t));
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, _: StartCause) {}
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.panes.is_empty() {
+            return;
         }
-        if let Some(at) = arrived {
-            let now = Instant::now();
-            shown += 1;
-            times.push((now - at).as_secs_f32() * 1e3);
-            if let Some(l) = last.replace(now) {
-                gaps.push((now - l).as_secs_f32() * 1e3);
-            }
+        let now = Instant::now();
+        let due = |t: &mut Option<Instant>| if t.is_some_and(|t| t <= now) { t.take().is_some() } else { false };
+        if due(&mut self.hide_bar_at) && std::mem::take(&mut self.ui.bar) {
+            self.repaint_at = Some(now);
         }
-        if snapshot.is_some() && started.elapsed() > Duration::from_secs(3) {
-            video.save(&snapshot.take().context("no path")?)?;
+        if due(&mut self.repaint_at) {
+            self.repaint(el);
         }
-        let secs = since.elapsed().as_secs_f32();
-        if secs >= 1.0 {
-            let max = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
-            let avg = times.iter().fold(0.0, |a, t| a + t) / times.len().max(1) as f32;
-            let line = format!(
-                "{:.0} FPS, {:.1} Mbps, network {:.1} ms, decode and show {avg:.1} ms",
-                shown as f32 / secs, bytes as f32 * 8e-6 / secs, link.rtt_us.load(Relaxed) as f32 / 1e3,
-            );
-            if args.stats {
-                println!(
-                    "{line} | slowest: total {:.1}, waiting {:.1}, decode {:.1}, present {:.1} | longest gap {:.1} ms | {merged} skipped",
-                    max(&times), worst[0], worst[1], worst[2], max(&gaps),
-                );
-            }
-            if !link.lost.load(Relaxed) {
-                window.title(format!("Slipstream - {line}  (Ctrl+Alt+Enter: full screen, Ctrl+Alt+M: menu)"));
-            }
-            (since, shown, bytes) = (Instant::now(), 0, 0);
-            (worst, merged) = ([0.0; 3], 0);
-            times.clear();
-            gaps.clear();
+        if due(&mut self.resize_at) {
+            self.ask_for_screens();
         }
+        system::grabbing(self.focused && self.full && self.ui.desktop() && !self.typing_here());
+        let next = [self.hide_bar_at, self.repaint_at, self.resize_at].into_iter().flatten().min();
+        el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

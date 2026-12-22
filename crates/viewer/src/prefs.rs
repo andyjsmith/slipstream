@@ -10,11 +10,17 @@ pub struct Prefs {
     pub auto_resize: bool,
     /// Keep the text on both clipboards the same.
     pub clipboard: bool,
+    /// How large the desktop draws things, in percent. 0 follows this computer's display.
+    pub scale: u32,
+    /// Use every display in full screen.
+    pub all_displays: bool,
+    /// Go to full screen once connected.
+    pub full_screen: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), auto_resize: true, clipboard: true }
+        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, full_screen: false }
     }
 }
 
@@ -36,6 +42,9 @@ impl Prefs {
                 "exact" => set(&mut p.settings.exact, value),
                 "sound" => set(&mut p.settings.audio, value),
                 "auto_resize" => set(&mut p.auto_resize, value),
+                "scale" => set(&mut p.scale, value),
+                "all_displays" => set(&mut p.all_displays, value),
+                "full_screen" => set(&mut p.full_screen, value),
                 "clipboard" => set(&mut p.clipboard, value),
                 _ => {}
             }
@@ -47,28 +56,50 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\n",
-            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard
+            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nfull_screen = {}\n",
+            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.full_screen
         )
     }
 
-    fn path() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("slip-viewer").join("settings.txt"))
-    }
-
     pub fn load() -> Self {
-        Self::path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Self::default, |t| Self::parse(&t))
+        read(FILE).map_or_else(Self::default, |t| Self::parse(&t))
     }
 
     pub fn save(&self) {
-        let Some(path) = Self::path() else { return };
-        let write = || {
-            std::fs::create_dir_all(path.parent().expect("has a folder"))?;
-            std::fs::write(&path, self.text())
-        };
-        if let Err(e) = write() {
-            eprintln!("settings were not saved to {}: {e}", path.display());
-        }
+        write(FILE, &self.text());
+    }
+}
+
+const FILE: &str = "settings.txt";
+
+/// Where the viewer keeps its files.
+fn folder() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
+    };
+    Some(base?.join("slip-viewer"))
+}
+
+pub fn read(name: &str) -> Option<String> {
+    std::fs::read_to_string(folder()?.join(name)).ok()
+}
+
+/// Replaces a file as a whole, so that a crash in between leaves the old one.
+pub fn write(name: &str, text: &str) {
+    let Some(folder) = folder() else { return };
+    let write = || {
+        std::fs::create_dir_all(&folder)?;
+        let new = folder.join(format!("{name}.{}.new", std::process::id()));
+        std::fs::write(&new, text)?;
+        std::fs::rename(&new, folder.join(name))
+    };
+    if let Err(e) = write() {
+        eprintln!("{name} was not saved to {}: {e}", folder.display());
     }
 }
 
@@ -78,7 +109,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { auto_resize: false, clipboard: false, ..Default::default() };
+        let mut p = Prefs { auto_resize: false, clipboard: false, scale: 150, all_displays: true, ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolour = red"), Prefs::default());

@@ -39,6 +39,12 @@ pub fn fit(window: (i32, i32), picture: (i32, i32)) -> Area {
     Area { x: (ww - w) / 2, y: (wh - h) / 2, w: w.max(1), h: h.max(1) }
 }
 
+/// The same with some rows at the top of the window kept free.
+pub fn fit_below(top: i32, window: (i32, i32), picture: (i32, i32)) -> Area {
+    let a = fit((window.0, (window.1 - top).max(1)), picture);
+    Area { y: a.y + top, ..a }
+}
+
 /// The desktop size to ask for so that it fills this window. Some screens only take widths in steps of 8.
 pub fn desktop_size((w, h): (u32, u32)) -> (u32, u32) {
     ((w & !7).max(320), (h & !1).max(200))
