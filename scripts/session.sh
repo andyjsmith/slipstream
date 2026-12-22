@@ -257,7 +257,8 @@ kwin_shaders() {
       *) continue ;;
     esac
     {
-      printf '#version 140\nuniform sampler2D sampler;\nin vec2 slipcoord;\nout vec4 fragColor;\n'
+      grep -m1 '^#version' "$f"; if grep -qm1 '^#version.* es' "$f"; then printf 'precision highp float;\nprecision highp sampler2D;\n'; fi
+      printf 'uniform sampler2D sampler;\nin vec2 slipcoord;\nout vec4 fragColor;\n'
       if [ "$on" = 0 ]; then printf 'void main() { fragColor = texture(sampler, slipcoord.yx); }\n'
       else printf 'uniform vec4 modulation;\nvoid main() { fragColor = texture(sampler, slipcoord.yx) * modulation; }\n'; fi
     } >"$to/${f##*/}"
