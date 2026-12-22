@@ -1,7 +1,8 @@
 #!/bin/bash
 # Starts a desktop of its own, without a monitor, and shares it with slip-host.
 # Usage: session.sh [--desktop kde|gnome|xfce|mate] [slip-host options]
-#   Without --desktop, the first installed one of these is used, in this order.
+#   Without --desktop, ~/.config/slip-host/desktop or /etc/slip-host/desktop can name one. Otherwise the first installed
+#   one of these is used, in this order.
 #   SLIP_SIZE=1920x1080   size until a viewer asks for another (KDE, XFCE and MATE)
 #   SLIP_MAX_SIZE=7680x4320  largest size of all screens together on XFCE and MATE
 #   SLIP_APP="foot"       run this program instead of the desktop's panels
@@ -22,6 +23,10 @@ while [ $# -gt 0 ]; do
 done
 set -- ${ARGS[@]+"${ARGS[@]}"}
 have() { command -v "$1" >/dev/null; }
+# A word in one of these files picks the desktop, for one user or for everyone.
+for f in "${XDG_CONFIG_HOME:-$HOME/.config}/slip-host/desktop" /etc/slip-host/desktop; do
+  if [ -z "$DESKTOP" ] && [ -r "$f" ]; then read -r DESKTOP <"$f" || true; fi
+done
 if [ -z "$DESKTOP" ]; then
   if have kwin_wayland; then DESKTOP=kde; elif have gnome-shell; then DESKTOP=gnome
   elif have xfce4-session; then DESKTOP=xfce; elif have mate-session; then DESKTOP=mate
