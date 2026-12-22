@@ -461,7 +461,17 @@ impl Screen {
         ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
         ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard");
         ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
-        ui.checkbox(&mut self.prefs.all_displays, "Use all displays in full screen");
+        let why_not = if self.info.as_ref().is_some_and(|i| i.max_screens < 2) {
+            Some("This desktop can only have one screen")
+        } else if view.displays < 2 {
+            Some("This computer has only one display")
+        } else {
+            None
+        };
+        ui.add_enabled(why_not.is_none(), egui::Checkbox::new(&mut self.prefs.all_displays, "Use all displays in full screen"));
+        if let Some(why) = why_not {
+            ui.label(RichText::new(why).size(12.0).color(DIM));
+        }
         ui.separator();
         let i = self.info.as_ref();
         ui.label(RichText::new(format!("{}, decoded on the {}", i.map_or("", |i| &i.desktop), self.how)).size(12.0).color(DIM));

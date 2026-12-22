@@ -297,6 +297,11 @@ case $DESKTOP in
     if [ -n "$SLIP_USER_SESSION" ]; then
       systemctl --user stop xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service 2>/dev/null || true
     fi
+    # The portal only accepts an app whose Exec program exists. KWin reads this file for whether the host may add
+    # screens, and does not look again for a while, so it must be there before KWin starts.
+    data=${XDG_DATA_HOME:-$HOME/.local/share}/applications; mkdir -p "$data"
+    printf '[Desktop Entry]\nType=Application\nName=Slipstream Host\nExec=%s\nNoDisplay=true\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1\n' \
+      "$(command -v "$HOST")" > "$data/io.github.slipstream.Host.desktop"
     before=$(ls /tmp/.X11-unix 2>/dev/null || true)
     (
       if [ -n "${SLIP_CPU_DRAWS:-}" ]; then kwin_shaders; fi
@@ -313,10 +318,6 @@ case $DESKTOP in
     done
     if [ -z "$SLIP_USER_SESSION" ]; then stop_service org.freedesktop.portal.Desktop; fi
     share_env
-    # The portal only accepts an app whose Exec program exists.
-    data=${XDG_DATA_HOME:-$HOME/.local/share}/applications; mkdir -p "$data"
-    printf '[Desktop Entry]\nType=Application\nName=Slipstream Host\nExec=%s\nNoDisplay=true\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1\n' \
-      "$(command -v "$HOST")" > "$data/io.github.slipstream.Host.desktop"
     # This desktop exists to be shared, and starting it is the consent, so nobody has to click a dialog in it.
     gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
       --object-path /org/freedesktop/impl/portal/PermissionStore \
