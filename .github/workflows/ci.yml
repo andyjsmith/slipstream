@@ -16,7 +16,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { kind: deb, image: "ubuntu:24.04" }
+          - { kind: deb, image: "debian:12" }
           - { kind: rpm, image: "fedora:44" }
     steps:
       - uses: actions/checkout@v5
@@ -29,7 +29,12 @@ jobs:
       - uses: actions/checkout@v5
       - run: docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 packaging/appimage.sh
       - uses: actions/upload-artifact@v4
-        with: { name: viewer-linux, path: dist/*.AppImage, if-no-files-found: error }
+        with:
+          name: viewer-linux
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+          if-no-files-found: error
   viewer-mac:
     strategy:
       matrix:
@@ -41,7 +46,12 @@ jobs:
       - uses: actions/checkout@v5
       - run: packaging/mac.sh
       - uses: actions/upload-artifact@v4
-        with: { name: "viewer-mac-${{ matrix.cpu }}", path: dist/*.dmg, if-no-files-found: error }
+        with:
+          name: viewer-mac-${{ matrix.cpu }}
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+          if-no-files-found: error
   display:
     runs-on: windows-latest
     steps:
@@ -49,7 +59,7 @@ jobs:
       - run: driver/build.ps1 -Out dist/display
       - uses: actions/upload-artifact@v4
         with: { name: display, path: dist/display, if-no-files-found: error }
-      - run: cargo test --locked -p slip-viewer
+      - run: cargo test --locked -p slip-viewer -p slip-client -p slip-capi
   windows:
     needs: display
     runs-on: ubuntu-latest
@@ -67,4 +77,5 @@ jobs:
             dist/slip-*-setup.exe
             dist/slip-host.exe
             dist/slip-viewer.exe
+            dist/*.tar.gz
           if-no-files-found: error

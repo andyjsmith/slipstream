@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Linux viewer as an AppImage into dist/. Runs as root in an old Ubuntu, so that it works on newer systems too.
+# Builds the Linux viewer as an AppImage, and the library for other programs, into dist/. Runs as root in an old Ubuntu, so that it works on newer systems too.
 set -euo pipefail
 cd "$(dirname "$0")/.."; export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target} CARGO_PROFILE_RELEASE_STRIP=true; mkdir -p dist
 export DEBIAN_FRONTEND=noninteractive
@@ -9,7 +9,8 @@ apt-get -qq install -y --no-install-recommends build-essential ca-certificates c
 command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "$HOME/.cargo/env"; }
 docker/ffmpeg.sh /opt/ffmpeg
 export PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig SLIP_STATIC_FFMPEG=1
-cargo build --release --locked -p slip-viewer
+cargo build --release --locked -p slip-viewer -p slip-capi
+packaging/library.sh linux-x86_64 "$CARGO_TARGET_DIR/release/libslipstream.so"
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/app; mkdir -p "$A/usr/bin" "$A/spare"
 cp "$CARGO_TARGET_DIR/release/slip-viewer" "$A/usr/bin/"
 cp packaging/slip-viewer.desktop "$A/"; cp packaging/icon.png "$A/slip-viewer.png"; cp LICENSE "$A/"

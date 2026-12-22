@@ -1,6 +1,6 @@
-//! Hosts the viewer has been connected to: how to recognise each, and who logged in there last.
+//! Hosts this computer has been connected to: how to recognise each, and who logged in there last.
 
-use crate::prefs;
+use crate::files;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Known {
@@ -58,7 +58,7 @@ impl Hosts {
     }
 
     pub fn load() -> Self {
-        prefs::read(FILE).map_or_else(Self::default, |t| Self::parse(&t))
+        files::read(FILE).map_or_else(Self::default, |t| Self::parse(&t))
     }
 
     pub fn find(&self, address: &str) -> Option<&Known> {
@@ -80,12 +80,12 @@ impl Hosts {
         // Line ends would break the file. No account has them.
         self.0.insert(0, Known { address, fingerprint, user: user.replace(['\n', '\r'], "") });
         self.0.truncate(MOST);
-        prefs::write(FILE, &self.text());
+        files::write(FILE, &self.text());
     }
 
     pub fn forget(&mut self, address: &str) {
         self.0.retain(|k| k.address != address);
-        prefs::write(FILE, &self.text());
+        files::write(FILE, &self.text());
     }
 }
 

@@ -1,27 +1,11 @@
 //! Pure helpers: fitting the remote picture into the window.
 
-use slip_proto::tiles::Tile;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
     pub w: i32,
     pub h: i32,
-}
-
-/// Joins areas that sit exactly below each other, so there is less to draw.
-/// Expects them in reading order, as they come out of a frame.
-pub fn merge_rows(tiles: Vec<Tile>) -> Vec<Tile> {
-    let mut out: Vec<Tile> = Vec::with_capacity(tiles.len());
-    for t in tiles {
-        let above = out.iter_mut().rev().take(64).find(|o| o.x == t.x && o.w == t.w && o.y + o.h == t.y);
-        match above {
-            Some(o) => o.h += t.h,
-            None => out.push(t),
-        }
-    }
-    out
 }
 
 /// Largest centred area with the picture's shape. A picture that nearly fills the window is shown
@@ -71,13 +55,6 @@ mod tests {
     fn small_differences_are_not_stretched() {
         assert_eq!(fit((1367, 768), (1360, 768)), Area { x: 3, y: 0, w: 1360, h: 768 });
         assert_eq!(fit((1920, 1040), (1920, 1080)).h, 1040);
-    }
-
-    #[test]
-    fn areas_below_each_other_are_joined() {
-        let t = |x, y, w, h| Tile { x, y, w, h };
-        let rows = vec![t(0, 0, 32, 16), t(64, 0, 16, 16), t(0, 16, 32, 16), t(64, 16, 32, 16), t(0, 48, 32, 16)];
-        assert_eq!(merge_rows(rows), [t(0, 0, 32, 32), t(64, 0, 16, 16), t(64, 16, 32, 16), t(0, 48, 32, 16)]);
     }
 
     #[test]

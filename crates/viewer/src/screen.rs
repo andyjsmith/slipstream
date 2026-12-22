@@ -1,8 +1,8 @@
 //! One window's picture: a thread that decodes frames as they arrive and draws them, with the controls on top.
 
-use crate::{link::Shared, video::{Surface, Video}};
+use crate::video::{Surface, Video};
 use anyhow::{Context, Result};
-use slip_net::Frame;
+use slip_client::link::{Shared, Update};
 use slip_proto::{tiles, ClientMsg};
 use std::{
     path::PathBuf,
@@ -11,12 +11,8 @@ use std::{
 };
 
 pub enum Job {
-    Frame(Frame, Instant),
+    Picture(Update),
     Resize((u32, u32)),
-    /// Frames of a new connection follow.
-    Restart,
-    /// There is no desktop to show any longer.
-    Clear,
     Overlay(Overlay),
     /// Everyone who needs the picture is gone.
     Quit,
@@ -96,16 +92,16 @@ fn show(
                     video.overlay(o)?;
                     paint = true;
                 }
-                Job::Restart => {
+                Job::Picture(Update::Restart) => {
                     video.reset();
                     waiting_for_key = true;
                 }
-                Job::Clear => {
+                Job::Picture(Update::Clear) => {
                     video.clear();
                     (waiting_for_key, first_frame) = (true, None);
                     paint = true;
                 }
-                Job::Frame(f, at) => {
+                Job::Picture(Update::Frame(f, at)) => {
                     let h = &f.header;
                     bytes += f.data.len();
                     first_frame.get_or_insert(at);

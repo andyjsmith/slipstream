@@ -6,8 +6,10 @@ command -v nasm >/dev/null || brew install -q nasm
 command -v pkg-config >/dev/null || brew install -q pkgconf
 F=$PWD/target/ffmpeg; docker/ffmpeg.sh "$F"
 export PKG_CONFIG_PATH=$F/lib/pkgconfig SLIP_STATIC_FFMPEG=1
-cargo test --release --locked -p slip-viewer
-cargo build --release --locked -p slip-viewer
+cargo test --release --locked -p slip-viewer -p slip-client -p slip-capi
+cargo build --release --locked -p slip-viewer -p slip-capi
+install_name_tool -id @rpath/libslipstream.dylib target/release/libslipstream.dylib
+packaging/library.sh "mac-$(uname -m)" target/release/libslipstream.dylib
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/dmg/Slipstream.app/Contents; mkdir -p "$A/MacOS" "$A/Resources" "$D/icon.iconset"
 cp target/release/slip-viewer "$A/MacOS/"; cp LICENSE "$A/Resources/"

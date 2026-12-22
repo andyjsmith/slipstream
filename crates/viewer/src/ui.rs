@@ -1,6 +1,7 @@
 //! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
 
-use crate::{hosts::{readable, Hosts}, link::Answer, prefs::Prefs};
+use crate::prefs::Prefs;
+use slip_client::{hosts::{readable, Hosts}, link::Answer};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
 use slip_proto::StreamInfo;
 
@@ -26,16 +27,6 @@ pub enum Act {
     Minimize,
     CtrlAltDel,
     Forget(String),
-}
-
-impl std::fmt::Debug for Answer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Trust => "Trust",
-            Self::Login { .. } => "Login(..)",
-            Self::Again => "Again",
-        })
-    }
 }
 
 pub enum Page {

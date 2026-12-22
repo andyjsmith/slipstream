@@ -1,18 +1,17 @@
 //! The program around the windows: where input goes, what is shown, and which screens the desktop should have.
 
 use crate::{
-    hosts::Hosts,
     keys,
     layout::{desktop_size, fit_below, to_remote},
-    link::{self, Link, Shared, Target},
     prefs::Prefs,
     screen::{self, Job, Options, Overlay, Report},
-    sound, system,
+    system,
     ui::{self, Act, Page, Screen, View},
     video::Surface,
     Args,
 };
 use anyhow::{Context, Result};
+use slip_client::{hosts::Hosts, link::{self, Link, Shared, Target}, sound};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
@@ -58,7 +57,8 @@ impl Pane {
         let report = move |r| drop(proxy.send_event(AppEvent::Screen(id, r)));
         let size = window.inner_size();
         let (jobs, done) = screen::start(surface, (size.width, size.height), i as u8, app.shared.clone(), app.options.clone(), report)?;
-        app.shared.show_on(i, Some(jobs.clone()));
+        let to = jobs.clone();
+        app.shared.show_on(i, Some(Box::new(move |u| to.send(Job::Picture(u)).is_ok())));
         Ok(Self { window, jobs, done, picture: None })
     }
 

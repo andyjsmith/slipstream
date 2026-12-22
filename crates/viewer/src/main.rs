@@ -2,15 +2,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
-mod hosts;
-mod jitter;
 mod keys;
 mod layout;
-mod link;
 mod prefs;
 mod screen;
-#[cfg_attr(windows, path = "sound_windows.rs")]
-mod sound;
 mod system;
 mod ui;
 #[cfg_attr(windows, path = "video_windows.rs")]
@@ -19,6 +14,7 @@ mod video;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
+use slip_client::{hosts, link};
 use std::{io::Read, path::{Path, PathBuf}};
 
 #[derive(Parser)]
@@ -124,7 +120,7 @@ fn target(args: &mut Args) -> Result<Option<link::Target>> {
     let user = args.user.clone().or(user).or_else(|| hosts::Hosts::load().find(&address).map(|k| k.user.clone()));
     Ok(Some(link::Target {
         address, user: user.unwrap_or_default(), password: password.unwrap_or_default(), key: args.key.take(), fingerprint: args.fingerprint,
-        accept_new: args.accept_new,
+        accept_new: args.accept_new, remember: true,
     }))
 }
 

@@ -3,11 +3,12 @@
 //! The remote picture lives in `canvas`. Video fills in the blocks that changed, exact pixels replace
 //! blocks that stopped moving, and the canvas is what gets drawn in the window.
 
-use crate::{layout::{fit_below, merge_rows, Area}, screen::Overlay};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{layout::{fit_below, Area}, screen::Overlay};
+use anyhow::{ensure, Context, Result};
 use egui_wgpu::{Renderer, ScreenDescriptor};
+use slip_client::{canvas::{merge_rows, Colour}, decoder::Decoder};
 use slip_proto::tiles::Tile;
-use std::{ffi::{c_char, c_int, CStr}, sync::Arc};
+use std::sync::Arc;
 use wgpu::*;
 
 const SHADERS: &str = r"
@@ -28,45 +29,6 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 }
 @fragment fn copy(v: V) -> @location(0) vec4f { return vec4f(textureSampleLevel(tex0, smooth_, v.uv, 0).rgb, 1); }
 ";
-
-#[repr(C)]
-#[derive(Default)]
-struct Picture {
-    plane: [Option<std::ptr::NonNull<u8>>; 3],
-    stride: [c_int; 3],
-    width: c_int,
-    height: c_int,
-    nv12: c_int,
-}
-enum Raw {}
-extern "C" {
-    fn slip_decoder_new(gpu: c_int, how: *mut *const c_char) -> *mut Raw;
-    fn slip_decoder_free(d: *mut Raw);
-    fn slip_decode(d: *mut Raw, data: *const u8, len: c_int, out: *mut Picture) -> c_int;
-}
-/// FFmpeg reads a little past the end.
-const PADDING: usize = 64;
-
-struct Decoder(*mut Raw, Option<String>);
-// SAFETY: used by one thread at a time.
-unsafe impl Send for Decoder {}
-impl Decoder {
-    fn new(gpu: bool) -> Result<Self> {
-        let mut how = std::ptr::null();
-        // SAFETY: the name is a constant inside FFmpeg.
-        unsafe {
-            let d = slip_decoder_new(gpu.into(), &mut how);
-            ensure!(!d.is_null(), "FFmpeg has no H.264 decoder");
-            Ok(Self(d, (!how.is_null()).then(|| CStr::from_ptr(how).to_string_lossy().into_owned())))
-        }
-    }
-}
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        // SAFETY: made by the matching call, and freed once.
-        unsafe { slip_decoder_free(self.0) };
-    }
-}
 
 struct Canvas {
     size: (u32, u32),
@@ -103,12 +65,10 @@ pub struct Video {
     copy_pipeline: RenderPipeline,
     ui: Renderer,
     overlay: Option<Overlay>,
-    gpu: bool,
-    decoder: Option<Decoder>,
+    decoder: Decoder,
     canvas: Option<Canvas>,
     /// Changed areas whose picture has not come out of the decoder yet.
     pending: Vec<Tile>,
-    packet: Vec<u8>,
     chroma: Vec<u8>,
 }
 
@@ -183,22 +143,19 @@ impl Video {
         let sampler = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() });
         let ui = Renderer::new(&device, format, Default::default());
         Ok(Self {
-            device, queue, surface, config, layout, sampler, video_pipeline, copy_pipeline, ui, overlay: None, gpu: !no_gpu, decoder: None,
-            canvas: None, pending: vec![], packet: vec![], chroma: vec![],
+            device, queue, surface, config, layout, sampler, video_pipeline, copy_pipeline, ui, overlay: None, decoder: Decoder::new(!no_gpu),
+            canvas: None, pending: vec![], chroma: vec![],
         })
     }
 
     /// How pictures are decoded, for people wondering why it is slow.
     pub fn describe(&self) -> String {
-        match &self.decoder {
-            Some(Decoder(_, Some(how))) => format!("GPU ({how})"),
-            _ => "CPU".into(),
-        }
+        self.decoder.describe()
     }
 
     /// Starts over with a fresh decoder. The next frame must be a keyframe.
     pub fn reset(&mut self) {
-        self.decoder = None;
+        self.decoder.reset();
     }
 
     pub fn clear(&mut self) {
@@ -224,7 +181,7 @@ impl Video {
         }
         let most = self.device.limits().max_texture_dimension_2d;
         ensure!((16..=most).contains(&size.0) && (16..=most).contains(&size.1), "unusable picture size {size:?}");
-        self.decoder = None;
+        self.decoder.reset();
         self.pending.clear();
         let tex = self.texture(size, CANVAS, TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC);
         let luma = self.texture(size, TextureFormat::R8Unorm, TextureUsages::empty());
@@ -247,8 +204,8 @@ impl Video {
         Ok(())
     }
 
-    fn write(&self, tex: &Texture, at: (u32, u32), size: (u32, u32), data: &[u8], stride: u32) {
-        self.queue.write_texture(
+    fn write(queue: &Queue, tex: &Texture, at: (u32, u32), size: (u32, u32), data: &[u8], stride: u32) {
+        queue.write_texture(
             TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: Origin3d { x: at.0, y: at.1, z: 0 }, aspect: TextureAspect::All },
             data,
             TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
@@ -258,55 +215,23 @@ impl Video {
 
     /// Decodes one frame and puts its changed areas on the canvas. Returns whether a picture came out.
     pub fn decode(&mut self, data: &[u8], changed: Vec<Tile>) -> Result<bool> {
-        let size = self.size().context("no picture size yet")?;
+        let c = self.canvas.as_ref().context("no picture size yet")?;
         self.pending.extend(changed);
-        self.packet.clear();
-        self.packet.extend_from_slice(data);
-        self.packet.resize(data.len() + PADDING, 0);
-        let mut p = Picture::default();
-        let r = loop {
-            let d = match &self.decoder {
-                Some(d) => d,
-                None => self.decoder.insert(Decoder::new(self.gpu)?),
-            };
-            // SAFETY: the data is padded as FFmpeg wants it.
-            let r = unsafe { slip_decode(d.0, self.packet.as_ptr(), data.len() as c_int, &mut p) };
-            if r < 0 && d.1.is_some() {
-                eprintln!("decoding on the CPU, because the GPU decoder failed (code {r})");
-                (self.gpu, self.decoder) = (false, None);
-                continue;
-            }
-            break r;
-        };
-        ensure!(r >= 0, "FFmpeg error {r}");
-        if r == 0 {
-            return Ok(false);
-        }
-        let (w, h) = (p.width as u32, p.height as u32);
-        if w < size.0 || h < size.1 {
-            bail!("the picture is {w}x{h} instead of {}x{}", size.0, size.1);
-        }
-        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-        let plane = |i: usize, bytes: u32, rows: u32| {
-            let stride = p.stride[i] as usize;
-            let start = p.plane[i].context("a part of the picture is missing")?;
-            // SAFETY: FFmpeg holds this many rows, the last of which may end where the picture does.
-            anyhow::Ok(unsafe { std::slice::from_raw_parts(start.as_ptr(), stride * (rows as usize - 1) + bytes as usize) })
-        };
-        let c = self.canvas.as_ref().context("no canvas")?;
-        self.write(&c.luma, (0, 0), size, plane(0, size.0, size.1)?, p.stride[0] as u32);
-        if p.nv12 != 0 {
-            self.write(&c.chroma, (0, 0), half, plane(1, half.0 * 2, half.1)?, p.stride[1] as u32);
-        } else {
-            let (u, v) = (plane(1, half.0, half.1)?, plane(2, half.0, half.1)?);
-            self.chroma.resize((half.0 * half.1 * 2) as usize, 0);
-            let rows = u.chunks(p.stride[1] as usize).zip(v.chunks(p.stride[2] as usize));
-            for (out, (u, v)) in self.chroma.chunks_exact_mut(half.0 as usize * 2).zip(rows) {
-                for (o, (u, v)) in out.chunks_exact_mut(2).zip(u.iter().zip(v)) {
-                    (o[0], o[1]) = (*u, *v);
+        let Some(p) = self.decoder.decode(data, c.size)? else { return Ok(false) };
+        let half = (c.size.0.div_ceil(2), c.size.1.div_ceil(2));
+        Self::write(&self.queue, &c.luma, (0, 0), c.size, p.luma.0, p.luma.1 as u32);
+        match p.colour {
+            Colour::Pairs(uv, stride) => Self::write(&self.queue, &c.chroma, (0, 0), half, uv, stride as u32),
+            Colour::Apart([(u, su), (v, sv)]) => {
+                self.chroma.resize((half.0 * half.1 * 2) as usize, 0);
+                let rows = u.chunks(su).zip(v.chunks(sv));
+                for (out, (u, v)) in self.chroma.chunks_exact_mut(half.0 as usize * 2).zip(rows) {
+                    for (o, (u, v)) in out.chunks_exact_mut(2).zip(u.iter().zip(v)) {
+                        (o[0], o[1]) = (*u, *v);
+                    }
                 }
+                Self::write(&self.queue, &c.chroma, (0, 0), half, &self.chroma, half.0 * 2);
             }
-            self.write(&c.chroma, (0, 0), half, &self.chroma, half.0 * 2);
         }
         let mut e = self.device.create_command_encoder(&Default::default());
         {
@@ -331,7 +256,7 @@ impl Video {
             ensure!(t.x + t.w <= c.size.0 && t.y + t.h <= c.size.1, "exact pixels outside the picture");
             let (now, after) = rest.split_at_checked((t.w * t.h * 4) as usize).context("exact pixels are missing")?;
             rest = after;
-            self.write(&c.tex, (t.x, t.y), (t.w, t.h), now, t.w * 4);
+            Self::write(&self.queue, &c.tex, (t.x, t.y), (t.w, t.h), now, t.w * 4);
         }
         Ok(())
     }

@@ -3,8 +3,9 @@
 //! The remote picture lives in `canvas`. Video fills in the blocks that changed, exact pixels replace
 //! blocks that stopped moving, and the canvas is what gets drawn in the window.
 
-use crate::{layout::{fit_below, merge_rows, Area}, screen::Overlay};
+use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{bail, ensure, Context, Result};
+use slip_client::{canvas::merge_rows, decoder::{new_decoder, set_output}};
 use slip_proto::tiles::Tile;
 use std::{collections::HashMap, mem::{offset_of, ManuallyDrop}, sync::Arc};
 use windows::{
@@ -17,7 +18,7 @@ use windows::{
             Dxgi::{Common::*, *},
         },
         Media::MediaFoundation::*,
-        System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+        System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
     },
 };
 
@@ -631,37 +632,4 @@ unsafe fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     }
     r?;
     Ok(bytes(&code.context("no shader code")?))
-}
-
-fn new_decoder(manager: Option<&IMFDXGIDeviceManager>, (w, h): (u32, u32)) -> Result<IMFTransform> {
-    // SAFETY: ordinary COM calls; the decoder keeps its own reference to the manager.
-    unsafe {
-        let t: IMFTransform =
-            CoCreateInstance(&CMSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).context("Windows has no H.264 decoder")?;
-        // Without this the decoder holds several pictures back.
-        t.GetAttributes()?.SetUINT32(&MF_LOW_LATENCY, 1)?;
-        if let Some(m) = manager {
-            t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, m.as_raw() as usize).context("decoder cannot use the GPU")?;
-        }
-        let ty = MFCreateMediaType()?;
-        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-        ty.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(w) << 32 | u64::from(h))?;
-        ty.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        t.SetInputType(0, &ty, 0)?;
-        set_output(&t)?;
-        t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-        t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-        Ok(t)
-    }
-}
-
-unsafe fn set_output(t: &IMFTransform) -> Result<()> {
-    for i in 0.. {
-        let Ok(ty) = t.GetOutputAvailableType(0, i) else { break };
-        if ty.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12 {
-            return t.SetOutputType(0, &ty, 0).context("set decoder output");
-        }
-    }
-    bail!("decoder offers no NV12 output")
 }

@@ -3064,6 +3064,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slip-capi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "slip-client",
+ "slip-net",
+ "slip-proto",
+ "tokio",
+]
+
+[[package]]
+name = "slip-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "cpal",
+ "pkg-config",
+ "slip-net",
+ "slip-proto",
+ "tokio",
+ "windows",
+]
+
+[[package]]
 name = "slip-clipboard"
 version = "0.1.0"
 dependencies = [
@@ -3147,15 +3172,13 @@ name = "slip-viewer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cc",
  "clap",
- "cpal",
  "egui",
  "egui-wgpu",
  "egui-winit",
  "embed-resource",
- "pkg-config",
  "pollster",
+ "slip-client",
  "slip-clipboard",
  "slip-net",
  "slip-proto",

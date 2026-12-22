@@ -1,0 +1,39 @@
+//! Linux and macOS: the current output device.
+
+use crate::sound::Shared;
+use anyhow::{Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use slip_proto::audio::{CHANNELS, RATE};
+use std::{
+    sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+/// Plays until nothing came for two seconds.
+pub fn play(shared: &Shared) -> Result<()> {
+    let device = cpal::default_host().default_output_device().context("no output device")?;
+    let config = |buffer_size| cpal::StreamConfig { channels: CHANNELS as u16, sample_rate: RATE, buffer_size };
+    let heard = Arc::new(Mutex::new(Instant::now()));
+    let failed = Arc::new(AtomicBool::new(false));
+    let open = |c: cpal::StreamConfig| {
+        let (shared, heard, failed) = (shared.clone(), heard.clone(), failed.clone());
+        device.build_output_stream(
+            c,
+            move |out: &mut [i16], _: &_| {
+                if shared.jitter().pull(out) {
+                    *heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                }
+            },
+            move |_| failed.store(true, Relaxed),
+            None,
+        )
+    };
+    // Ten milliseconds, or what the device insists on.
+    let stream = open(config(cpal::BufferSize::Fixed(RATE / 100))).or_else(|_| open(config(cpal::BufferSize::Default)))?;
+    stream.play()?;
+    while !shared.over() && heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < Duration::from_secs(2) {
+        anyhow::ensure!(!failed.load(Relaxed), "the output device went away");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}

@@ -1,0 +1,17 @@
+[package]
+name = "slip-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slipstream remote desktop as a library for C and everything that can call it"
+
+[lib]
+name = "slipstream"
+crate-type = ["cdylib"]
+
+[dependencies]
+slip-proto.workspace = true
+slip-net.workspace = true
+slip-client.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

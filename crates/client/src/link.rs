@@ -1,12 +1,12 @@
 //! The connection: reaching the host, logging in, and connecting again whenever the line breaks.
 
-use crate::{hosts::{self, Hosts}, screen::Job, sound};
+use crate::{hosts::{self, Hosts}, sound};
 use anyhow::{bail, Context, Result};
-use slip_net::{quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, PairingKey, Refused, WrongHost};
+use slip_net::{Frame, quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, PairingKey, Refused, WrongHost};
 use slip_proto::{Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
 use std::{
     net::SocketAddr,
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex, MutexGuard},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender}, oneshot};
@@ -23,7 +23,22 @@ pub struct Target {
     pub fingerprint: Option<[u8; 32]>,
     /// Do not ask about hosts never seen before.
     pub accept_new: bool,
+    /// Look the host up among the known ones, and keep it there once it let us in.
+    pub remember: bool,
 }
+
+/// News about one screen's picture.
+pub enum Update {
+    /// A frame, and when it arrived.
+    Frame(Frame, Instant),
+    /// Frames of a new connection follow.
+    Restart,
+    /// There is no desktop to show any longer.
+    Clear,
+}
+
+/// Takes the updates of one screen, on the network's thread. False means that nobody watches it now.
+pub type Watcher = Box<dyn Fn(Update) -> bool + Send>;
 
 /// What the window has to show or ask.
 #[derive(Debug)]
@@ -48,11 +63,21 @@ pub enum Answer {
     Again,
 }
 
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Trust => "Trust",
+            Self::Login { .. } => "Login(..)",
+            Self::Again => "Again",
+        })
+    }
+}
+
 /// What the window, the picture threads and the connection have in common.
 #[derive(Default)]
 pub struct Shared {
     wanted: Mutex<(Settings, Vec<ScreenMode>)>,
-    screens: Mutex<[Option<mpsc::Sender<Job>>; MAX_SCREENS]>,
+    screens: Mutex<[Option<Watcher>; MAX_SCREENS]>,
     feedback: Mutex<Option<UnboundedSender<ClientMsg>>>,
     pub rtt_us: AtomicU64,
     /// Texts copied on one side go to the other.
@@ -68,10 +93,16 @@ impl Shared {
     pub fn want(&self, settings: Settings, screens: Vec<ScreenMode>) {
         *lock(&self.wanted) = (settings, screens);
     }
-    /// Sends one screen's pictures to this window from now on.
-    pub fn show_on(&self, screen: usize, jobs: Option<mpsc::Sender<Job>>) {
+    pub fn want_settings(&self, settings: Settings) {
+        lock(&self.wanted).0 = settings;
+    }
+    pub fn want_screens(&self, screens: Vec<ScreenMode>) {
+        lock(&self.wanted).1 = screens;
+    }
+    /// Sends one screen's pictures there from now on.
+    pub fn show_on(&self, screen: usize, watcher: Option<Watcher>) {
         if let Some(s) = lock(&self.screens).get_mut(screen) {
-            *s = jobs;
+            *s = watcher;
         }
     }
     /// Messages about pictures, which must not wait behind input.
@@ -80,8 +111,10 @@ impl Shared {
             let _ = f.send(m);
         }
     }
-    fn to_all(&self, job: impl Fn() -> Job) {
-        lock(&self.screens).iter().flatten().for_each(|s| drop(s.send(job())));
+    fn to_all(&self, update: impl Fn() -> Update) {
+        lock(&self.screens).iter().flatten().for_each(|s| {
+            s(update());
+        });
     }
 }
 
@@ -97,6 +130,11 @@ impl Link {
     pub fn answer(&self, a: Answer) {
         let _ = self.answers.send(a);
     }
+    /// Says goodbye, and returns once nothing more will happen.
+    pub async fn close(self) {
+        drop(self._stop);
+        let _ = self.task.await;
+    }
 }
 
 pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emit: impl Fn(Event) + Send + Sync + 'static) -> Link {
@@ -107,7 +145,7 @@ pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emi
     *lock(&shared.feedback) = Some(feedback_tx);
     let known = target.key.as_ref().map(|k| k.fingerprint).or(target.fingerprint);
     let fixed = known.is_some();
-    let known = known.or_else(|| Hosts::load().fingerprint(&target.address));
+    let known = known.or_else(|| target.remember.then(|| Hosts::load().fingerprint(&target.address)).flatten());
     let run = Run { target, known, fixed, changed: false, shared, sound, input: input_rx, feedback, answers: answers_rx, emit: Box::new(emit), conn: None };
     let task = tokio::spawn(async move {
         let mut run = run;
@@ -126,7 +164,7 @@ pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emi
                 }
             }
         }
-        run.shared.to_all(|| Job::Clear);
+        run.shared.to_all(|| Update::Clear);
     });
     Link { input, answers, _stop: stop, task }
 }
@@ -152,11 +190,11 @@ impl Run {
         loop {
             let client = self.connect(first).await?;
             first = false;
-            self.shared.to_all(|| Job::Restart);
+            self.shared.to_all(|| Update::Restart);
             (self.emit)(Event::Connected(client.info.clone()));
             let why = self.session(client).await;
             self.conn = None;
-            println!("disconnected: {why}");
+            eprintln!("disconnected: {why}");
             let (code, reason) = match &why {
                 ConnectionError::ApplicationClosed(c) => {
                     (u32::try_from(c.error_code.into_inner()).ok(), String::from_utf8_lossy(&c.reason).into_owned())
@@ -245,7 +283,7 @@ impl Run {
             let hello = ClientHello { machine, settings, screens, ..ClientHello::new(auth) };
             match dialed.login(hello, |w| emit(Event::Status(w.into()))).await {
                 Ok(c) => {
-                    if self.target.key.is_none() {
+                    if self.target.key.is_none() && self.target.remember {
                         Hosts::load().remember(&self.target.address, fingerprint, &self.target.user);
                     }
                     return Ok(c);
@@ -273,8 +311,11 @@ impl Run {
         let pictures = async {
             while let Some(f) = frames.recv().await {
                 let (screen, seq) = (f.header.screen, f.header.seq);
-                let to = lock(&shared.screens).get(usize::from(screen)).cloned().flatten();
-                if to.is_none_or(|s| s.send(Job::Frame(f, Instant::now())).is_err()) {
+                let taken = match lock(&shared.screens).get(usize::from(screen)) {
+                    Some(Some(watcher)) => watcher(Update::Frame(f, Instant::now())),
+                    _ => false,
+                };
+                if !taken {
                     // Nobody watches this screen now, but the host must not wait for it.
                     shared.feedback(ClientMsg::Ack { screen, seq });
                 }
