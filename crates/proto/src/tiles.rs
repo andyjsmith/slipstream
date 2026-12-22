@@ -1,0 +1,156 @@
+//! Exact pixels for areas at rest, and the list of blocks a video frame touches.
+
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Side of a block in pixels. The same as an H.264 macroblock.
+pub const BLOCK: u32 = 16;
+
+/// An area in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub fn blocks_for(width: u32, height: u32) -> (usize, usize) {
+    (width.div_ceil(BLOCK) as usize, height.div_ceil(BLOCK) as usize)
+}
+
+/// Lengths of alternating runs, starting with unchanged blocks, as LEB128 numbers.
+pub fn pack_blocks(changed: impl Iterator<Item = bool>) -> Vec<u8> {
+    let (mut out, mut state, mut run) = (vec![], false, 0u32);
+    let mut put = |mut n: u32| loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        out.push(if n > 0 { b | 0x80 } else { b });
+        if n == 0 {
+            break;
+        }
+    };
+    for c in changed {
+        if c != state {
+            put(run);
+            (state, run) = (c, 0);
+        }
+        run += 1;
+    }
+    if state {
+        put(run);
+    }
+    out
+}
+
+/// Changed areas as strips one block high, clipped to the picture.
+pub fn unpack_blocks(packed: &[u8], width: u32, height: u32) -> Result<Vec<Tile>> {
+    let (bw, bh) = blocks_for(width, height);
+    let (total, bw) = (bw * bh, bw);
+    let (mut out, mut at, mut changed) = (vec![], 0usize, false);
+    let mut bytes = packed.iter();
+    while let Some(&first) = bytes.next() {
+        let (mut n, mut b, mut shift) = ((first & 0x7f) as usize, first, 7);
+        while b & 0x80 != 0 {
+            b = *bytes.next().context("block list is cut short")?;
+            ensure!(shift < 28, "block list has a bad number");
+            n |= ((b & 0x7f) as usize) << shift;
+            shift += 7;
+        }
+        let end = at + n;
+        ensure!(end <= total, "block list is longer than the picture");
+        while changed && at < end {
+            let (row, col) = (at / bw, at % bw);
+            let len = (end - at).min(bw - col);
+            let (x, y) = (col as u32 * BLOCK, row as u32 * BLOCK);
+            out.push(Tile { x, y, w: (len as u32 * BLOCK).min(width - x), h: BLOCK.min(height - y) });
+            at += len;
+        }
+        at = end;
+        changed = !changed;
+    }
+    Ok(out)
+}
+
+/// Compresses BGRA pixels, given as rows of `width * 4` bytes for each tile in turn.
+pub struct Packer(zstd::bulk::Compressor<'static>, Vec<u8>);
+
+impl Packer {
+    pub fn new() -> Result<Self> {
+        Ok(Self(zstd::bulk::Compressor::new(1)?, vec![]))
+    }
+    /// `rows` are the pixel rows of all tiles in order.
+    pub fn pack<'a>(&mut self, rows: impl Iterator<Item = &'a [u8]>) -> Result<Vec<u8>> {
+        self.1.clear();
+        for row in rows {
+            // Storing each pixel's difference from its left neighbour makes smooth areas compress well.
+            self.1.extend_from_slice(&row[..row.len().min(4)]);
+            self.1.extend(row.iter().skip(4).zip(row).map(|(p, left)| p.wrapping_sub(*left)));
+        }
+        Ok(self.0.compress(&self.1)?)
+    }
+}
+
+/// Reverses [`Packer::pack`]: the pixels of all tiles, one after another.
+pub fn unpack(tiles: &[Tile], width: u32, height: u32, data: &[u8]) -> Result<Vec<u8>> {
+    let mut size = 0usize;
+    for t in tiles {
+        let fits = |start: u32, len: u32, max: u32| len > 0 && start.checked_add(len).is_some_and(|e| e <= max);
+        ensure!(fits(t.x, t.w, width) && fits(t.y, t.h, height), "tile outside the picture");
+        size += t.w as usize * t.h as usize * 4;
+        ensure!(size <= width as usize * height as usize * 4, "more tiles than picture");
+    }
+    let mut px = zstd::bulk::decompress(data, size).context("damaged tile data")?;
+    ensure!(px.len() == size, "tile data has the wrong size");
+    let mut rest = &mut px[..];
+    for t in tiles {
+        let (tile, after) = rest.split_at_mut((t.w * t.h * 4) as usize);
+        for row in tile.chunks_exact_mut(t.w as usize * 4) {
+            for i in 4..row.len() {
+                row[i] = row[i].wrapping_add(row[i - 4]);
+            }
+        }
+        rest = after;
+    }
+    Ok(px)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_lists_round_trip() {
+        // 100x40 pixels: 7 by 3 blocks, the last column 4 wide and the last row 8 high.
+        let on = [0usize, 1, 6, 7, 8, 20];
+        let packed = pack_blocks((0..21).map(|i| on.contains(&i)));
+        let t = |x, y, w, h| Tile { x, y, w, h };
+        assert_eq!(
+            unpack_blocks(&packed, 100, 40).unwrap(),
+            [t(0, 0, 32, 16), t(96, 0, 4, 16), t(0, 16, 32, 16), t(96, 32, 4, 8)]
+        );
+        assert!(unpack_blocks(&pack_blocks((0..21).map(|_| false)), 100, 40).unwrap().is_empty());
+        let all = pack_blocks((0..8160).map(|_| true));
+        assert!(all.len() <= 3);
+        assert_eq!(unpack_blocks(&all, 1920, 1080).unwrap().len(), 68);
+    }
+
+    #[test]
+    fn hostile_block_lists_are_errors() {
+        assert!(unpack_blocks(&[0, 0xff], 100, 40).is_err());
+        assert!(unpack_blocks(&[0, 22], 100, 40).is_err());
+        assert!(unpack_blocks(&[0xff; 9], 100, 40).is_err());
+    }
+
+    #[test]
+    fn pixels_round_trip_exactly() {
+        let tiles = [Tile { x: 0, y: 0, w: 16, h: 16 }, Tile { x: 90, y: 32, w: 10, h: 8 }];
+        let px: Vec<u8> = (0..(256 + 80) * 4u32).map(|i| (i * i / 7) as u8).collect();
+        let (a, b) = px.split_at(1024);
+        let data = Packer::new().unwrap().pack(a.chunks(64).chain(b.chunks(40))).unwrap();
+        assert_eq!(unpack(&tiles, 100, 40, &data).unwrap(), px);
+        assert!(unpack(&tiles, 99, 40, &data).is_err());
+        assert!(unpack(&tiles[..1], 100, 40, &data).is_err());
+        assert!(unpack(&tiles, 100, 40, &data[..data.len() / 2]).is_err());
+    }
+}

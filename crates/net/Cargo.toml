@@ -1,0 +1,15 @@
+[package]
+name = "slip-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+slip-proto.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+ring = "0.17"
+serde.workspace = true

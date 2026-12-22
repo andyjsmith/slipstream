@@ -1,0 +1,11 @@
+[package]
+name = "slip-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+anyhow.workspace = true
+zstd = { version = "0.13", default-features = false }

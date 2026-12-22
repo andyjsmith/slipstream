@@ -1,0 +1,3 @@
+sleep 7; echo "== nodes"; pw-dump 2>/dev/null | jq -c '.[]|select(.type|test("Node|Link|Client$"))|{id,t:(.type|sub(".*:";"")),s:.info.state,p:(.info.props|{n:."node.name",mc:."media.class",ser:."object.serial",tgt:."target.object",auto:."node.autoconnect",drv:."node.driver",acc:."pipewire.access.effective",app:."application.name"}|with_entries(select(.value!=null)))}' | head -20
+echo "== formats of kwin node"; ID=$(pw-dump | jq '[.[]|select(.info.props."node.name"?//""|test("kwin|Virtual|screencast";"i"))][0].id'); pw-cli enum-params $ID EnumFormat 2>/dev/null | grep -E "Id |Rectangle|Fraction" | head -14
+echo "== wp link log"; grep -iE "link|target|Virtual|gst" /tmp/wp | cut -c1-220 | tail -14

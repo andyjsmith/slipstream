@@ -1,0 +1,121 @@
+#include "slip.h"
+#include <stdlib.h>
+#include <x264.h>
+
+/* One build runs everywhere, and the best version is picked at run time. The SSE one matters: many
+ * hypervisors hide AVX2 from their guests by default. (GCC's target_clones does not work on Windows.) */
+static inline __attribute__((always_inline)) void rows(const uint8_t *bgra, int stride, uint8_t *yp, uint8_t *uvp,
+						       int pitch, int x, int y, int w, int h)
+{
+	for (int j = y; j < y + h; j++) {
+		const uint8_t *restrict s = bgra + (size_t)j * stride + x * 4;
+		uint8_t *restrict d = yp + (size_t)j * pitch + x;
+		for (int i = 0; i < w; i++)
+			d[i] = (uint8_t)((16 * s[i * 4] + 157 * s[i * 4 + 1] + 47 * s[i * 4 + 2] + 128 + (16 << 8)) >> 8);
+	}
+	for (int j = y; j + 1 < y + h; j += 2) {
+		const uint8_t *restrict a = bgra + (size_t)j * stride + x * 4, *restrict b = a + stride;
+		uint8_t *restrict d = uvp + (size_t)(j / 2) * pitch + x;
+		for (int i = 0; i < w / 2; i++) {
+			int bl = a[i * 8] + a[i * 8 + 4] + b[i * 8] + b[i * 8 + 4];
+			int gr = a[i * 8 + 1] + a[i * 8 + 5] + b[i * 8 + 1] + b[i * 8 + 5];
+			int rd = a[i * 8 + 2] + a[i * 8 + 6] + b[i * 8 + 2] + b[i * 8 + 6];
+			d[i * 2] = (uint8_t)((112 * bl - 86 * gr - 26 * rd + 512 + (128 << 10)) >> 10);
+			d[i * 2 + 1] = (uint8_t)((112 * rd - 102 * gr - 10 * bl + 512 + (128 << 10)) >> 10);
+		}
+	}
+}
+
+#define VERSION(name, target_)                                                                                 \
+	target_ static void name(const uint8_t *b, int s, uint8_t *yp, uint8_t *uvp, int p, int x, int y,      \
+				 int w, int h)                                                                 \
+	{                                                                                                      \
+		rows(b, s, yp, uvp, p, x, y, w, h);                                                            \
+	}
+VERSION(rows_avx2, __attribute__((target("avx2"))))
+VERSION(rows_sse4, __attribute__((target("sse4.2"))))
+VERSION(rows_any, )
+
+void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *yp, uint8_t *uvp, int pitch,
+		     int x, int y, int w, int h)
+{
+	if (__builtin_cpu_supports("avx2"))
+		rows_avx2(bgra, stride, yp, uvp, pitch, x, y, w, h);
+	else if (__builtin_cpu_supports("sse4.2"))
+		rows_sse4(bgra, stride, yp, uvp, pitch, x, y, w, h);
+	else
+		rows_any(bgra, stride, yp, uvp, pitch, x, y, w, h);
+}
+
+struct slip_encoder { x264_t *x; int64_t frame; };
+
+struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
+{
+	x264_param_t p;
+	if (x264_param_default_preset(&p, "ultrafast", "zerolatency") < 0)
+		return NULL;
+	p.i_log_level = X264_LOG_WARNING;
+	p.i_width = c->width;
+	p.i_height = c->height;
+	p.i_csp = X264_CSP_NV12;
+	p.i_threads = c->threads;
+	p.b_sliced_threads = c->threads > 1;
+	p.i_fps_num = c->fps;
+	p.i_fps_den = 1;
+	/* Real timestamps would need b_vfr_input, which makes x264 hold every frame back by one. */
+	p.b_vfr_input = 0;
+	p.i_keyint_max = X264_KEYINT_MAX_INFINITE;
+	p.b_repeat_headers = 1;
+	p.b_annexb = 1;
+	p.analyse.b_mb_info = 1;
+	p.rc.i_rc_method = X264_RC_CRF;
+	p.rc.f_rf_constant = c->quality;
+	p.rc.i_vbv_max_bitrate = c->max_kbps;
+	/* Let one frame use up to four frame-times of bandwidth, so big changes stay sharp. */
+	p.rc.i_vbv_buffer_size = c->max_kbps * 4 / c->fps;
+	p.vui.b_fullrange = 0;
+	p.vui.i_colorprim = 1;
+	p.vui.i_transfer = 1;
+	p.vui.i_colmatrix = 1;
+	if (x264_param_apply_profile(&p, "high") < 0)
+		return NULL;
+
+	struct slip_encoder *e = calloc(1, sizeof(*e));
+	if (e && !(e->x = x264_encoder_open(&p))) {
+		free(e);
+		e = NULL;
+	}
+	return e;
+}
+
+int slip_encoder_encode(struct slip_encoder *e, uint8_t *y, uint8_t *uv, int pitch, uint8_t *unchanged,
+		      int force, const uint8_t **out, int *key)
+{
+	x264_picture_t in, res;
+	x264_picture_init(&in);
+	in.img.i_csp = X264_CSP_NV12;
+	in.img.i_plane = 2;
+	in.img.plane[0] = y;
+	in.img.plane[1] = uv;
+	in.img.i_stride[0] = in.img.i_stride[1] = pitch;
+	in.i_pts = e->frame++;
+	in.i_type = force ? X264_TYPE_IDR : X264_TYPE_AUTO;
+	in.prop.mb_info = force ? NULL : unchanged;
+
+	x264_nal_t *nal;
+	int count;
+	int size = x264_encoder_encode(e->x, &nal, &count, &in, &res);
+	if (size > 0) {
+		*out = nal[0].p_payload; /* x264 lays the NAL units out back to back */
+		*key = res.b_keyframe;
+	}
+	return size;
+}
+
+void slip_encoder_free(struct slip_encoder *e)
+{
+	if (e) {
+		x264_encoder_close(e->x);
+		free(e);
+	}
+}

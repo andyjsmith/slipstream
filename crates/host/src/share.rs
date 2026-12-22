@@ -1,0 +1,359 @@
+use crate::{
+    desktop::{self, Mode},
+    codec::{CaptureSink, Captured, Encoder, EncoderSettings},
+    native::{self, monotonic_us},
+    screen::{Encoding, Screen, Work},
+    Args,
+};
+use anyhow::{Context, Result};
+use slip_net::{quinn::Connection, Identity};
+use slip_proto::{audio, tiles::Packer, ClientMsg, Codec, CursorImage, FrameHeader, ServerMsg, Settings, StreamInfo};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc, watch};
+
+/// The outer `None` means the desktop has not said yet; the inner one hides the cursor.
+type Shape = Option<Option<CursorImage>>;
+
+/// Sends captured pictures and cursor shapes on to the rest of the host.
+pub struct Sink {
+    screen: Arc<Screen>,
+    cursor: watch::Sender<Shape>,
+}
+
+impl CaptureSink for Sink {
+    fn frame(&mut self, f: Captured<'_>) {
+        self.screen.update(&f);
+    }
+    fn cursor(&mut self, c: Option<CursorImage>) {
+        self.cursor.send_if_modified(|old| {
+            let new = Some(c);
+            let changed = *old != new;
+            if changed {
+                *old = new;
+            }
+            changed
+        });
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    frames: u32,
+    bytes: usize,
+    exact_bytes: usize,
+    encode_ms: Vec<f32>,
+}
+
+struct Viewer {
+    id: u64,
+    conn: Connection,
+    audio: bool,
+}
+
+/// Shared by every part of the host.
+struct Host {
+    screen: Arc<Screen>,
+    viewer: Mutex<Option<Viewer>>,
+    stats: Mutex<Stats>,
+    mode: std::sync::mpsc::Sender<Mode>,
+    /// Size last asked for, kept while only the frame rate changes.
+    size: Mutex<(u32, u32)>,
+    input: mpsc::UnboundedSender<ClientMsg>,
+    cursor: watch::Receiver<Shape>,
+    args: Args,
+}
+
+impl Host {
+    fn viewer(&self) -> std::sync::MutexGuard<'_, Option<Viewer>> {
+        self.viewer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn conn(&self, viewer: u64) -> Option<Connection> {
+        self.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.conn.clone())
+    }
+
+    fn fps(&self, s: &Settings) -> u32 {
+        if s.fps == 0 { self.args.fps } else { s.fps.min(self.args.fps) }
+    }
+
+    /// Asks the desktop for a size and for the refresh rate the viewer can use.
+    fn request_mode(&self, size: Option<(u32, u32)>, settings: &Settings) {
+        let mut current = self.size.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((w, h)) = size.filter(|_| !self.args.fixed_size) {
+            *current = (w.clamp(320, 7680) & !1, h.clamp(200, 4320) & !1);
+        }
+        let _ = self.mode.send(Mode { width: current.0, height: current.1, fps: self.fps(settings) });
+    }
+
+    fn encoder_settings(&self, s: &Settings, threads: u32) -> EncoderSettings {
+        let mbps = if s.bitrate_mbps == 0 { self.args.bitrate_mbps } else { s.bitrate_mbps.min(self.args.bitrate_mbps) };
+        EncoderSettings {
+            fps: self.fps(s),
+            threads,
+            max_kbps: mbps * 1000,
+            // Quality 1 to 100 becomes x264's CRF 40 to 10. Lower is sharper.
+            quality: 40.0 - f32::from(s.quality.clamp(1, 100)) * 0.3,
+        }
+    }
+}
+
+pub async fn run(args: Args, id: Identity) -> Result<()> {
+    let desktop = desktop::open(args.fps).await?;
+    let (width, height) = desktop.size;
+    let screen = Arc::new(Screen::new(args.max_in_flight, args.fps));
+    let (cursor_tx, cursor) = watch::channel(None);
+    let (input, input_rx) = mpsc::unbounded_channel();
+    let (mode, mode_rx) = std::sync::mpsc::channel();
+    let threads = args.threads.unwrap_or_else(|| {
+        // Leave a core for the desktop itself. More than four slices costs quality and gains little.
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u32).saturating_sub(1).clamp(1, 4)
+    });
+    let host = Arc::new(Host {
+        screen: screen.clone(), viewer: Mutex::new(None), stats: Mutex::default(), mode, size: Mutex::new(desktop.size),
+        input, cursor, args,
+    });
+
+    let (done_tx, mut done) = mpsc::channel::<Result<()>>(4);
+    let spawn = |name: &str, f: Box<dyn FnOnce() -> Result<()> + Send>| {
+        let tx = done_tx.clone();
+        std::thread::Builder::new().name(name.into()).spawn(move || {
+            let _ = tx.blocking_send(f());
+        })
+    };
+    let (capture, sink) = (desktop.capture, Sink { screen, cursor: cursor_tx });
+    spawn("capture", Box::new(move || {
+        capture(sink)?;
+        anyhow::bail!("the desktop stopped sharing its screen")
+    }))?;
+    let (h, rt) = (host.clone(), tokio::runtime::Handle::current());
+    spawn("encode", Box::new(move || encode_loop(&h, threads, &rt)))?;
+    let run_input = desktop.input;
+    spawn("input", Box::new(move || run_input(input_rx)))?;
+    if !host.args.no_audio {
+        let h = host.clone();
+        // Sound is a nicety: without it everything else still works.
+        std::thread::Builder::new().name("audio".into()).spawn(move || {
+            if let Err(e) = audio_loop(&h) {
+                eprintln!("no sound: {e:#}");
+            }
+        })?;
+    }
+    let mut set_mode = desktop.set_mode;
+    std::thread::Builder::new().name("mode".into()).spawn(move || {
+        let mut last = None;
+        while let Ok(mut m) = mode_rx.recv() {
+            while let Ok(newer) = mode_rx.try_recv() {
+                m = newer;
+            }
+            if last != Some(m) {
+                match set_mode(m) {
+                    Ok(()) => last = Some(m),
+                    Err(e) => eprintln!("could not change the screen to {}x{} at {} Hz: {e:#}", m.width, m.height, m.fps),
+                }
+            }
+        }
+    })?;
+    let _keep = desktop.keep;
+
+    let endpoint = slip_net::listen((host.args.bind, host.args.port).into(), &id)?;
+    eprintln!(
+        "ready on {}: {}, {width}x{height}, up to {} FPS, {threads} encoder threads",
+        endpoint.local_addr()?, desktop.name, host.args.fps
+    );
+    let id = Arc::new(id);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut last_captured = 0;
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let incoming = incoming.context("network endpoint closed")?;
+                let (id, host) = (id.clone(), host.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = serve(incoming, &id, &host).await {
+                        eprintln!("viewer: {e:#}");
+                    }
+                });
+            }
+            ended = done.recv() => return ended.context("workers gone")?,
+            _ = tick.tick() => {
+                let captured = host.screen.captured();
+                let drawn = captured - std::mem::replace(&mut last_captured, captured);
+                let mut s = std::mem::take(&mut *host.stats.lock().unwrap());
+                if host.args.stats && (s.frames > 0 || s.exact_bytes > 0) {
+                    s.encode_ms.sort_by(f32::total_cmp);
+                    let n = s.encode_ms.len();
+                    eprintln!(
+                        "drawn {drawn} sent {} fps | encode ms avg {:.1} p95 {:.1} | video {:.1} exact {:.1} Mbps",
+                        s.frames, s.encode_ms.iter().sum::<f32>() / n.max(1) as f32,
+                        s.encode_ms.get((n * 95 / 100).min(n.max(1) - 1)).copied().unwrap_or(0.0),
+                        s.bytes as f32 * 8e-6, s.exact_bytes as f32 * 8e-6,
+                    );
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                endpoint.close(0u32.into(), b"host stopped");
+                endpoint.wait_idle().await;
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn encode_loop(host: &Host, threads: u32, rt: &tokio::runtime::Handle) -> Result<()> {
+    let mut enc = Encoding::new();
+    let mut encoder: Option<(Encoder, (usize, usize), EncoderSettings)> = None;
+    let mut packer = Packer::new()?;
+    let send = |viewer: u64, header: FrameHeader, body: Vec<u8>| {
+        if let Some(conn) = host.conn(viewer) {
+            rt.spawn(async move {
+                // A failure here means the connection is ending, which `serve` handles.
+                let _ = slip_net::send_frame(&conn, &header, &body).await;
+            });
+        }
+    };
+    loop {
+        let work = host.screen.next(&mut enc);
+        let (width, height) = (enc.picture.width as u32, enc.picture.height as u32);
+        match work {
+            Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, settings } => {
+                let t = Instant::now();
+                let (size, wanted) = ((enc.picture.width, enc.picture.height), host.encoder_settings(&settings, threads));
+                if encoder.as_ref().is_none_or(|(_, s, w)| (*s, *w) != (size, wanted)) {
+                    // Dropped first, so there are never two sets of encoder threads.
+                    drop(encoder.take());
+                    encoder = Some((Encoder::new(size.0, size.1, &wanted)?, size, wanted));
+                    if !keyframe {
+                        keyframe = true;
+                        changed = slip_proto::tiles::pack_blocks(enc.unchanged.iter().map(|_| true));
+                    }
+                }
+                let (x, ..) = encoder.as_mut().expect("just made");
+                let (data, keyframe) = x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?;
+                {
+                    let mut s = host.stats.lock().unwrap();
+                    s.frames += 1;
+                    s.bytes += data.len();
+                    s.encode_ms.push(t.elapsed().as_secs_f32() * 1e3);
+                }
+                let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
+                let video_len = data.len() as u32;
+                send(viewer, FrameHeader { seq, keyframe, host_us, width, height, video_len, changed, tiles: vec![] }, data);
+            }
+            Work::Exact { viewer, seq, tiles } => {
+                let mut rest = &enc.pixels[..];
+                let rows = tiles.iter().flat_map(|t| {
+                    let (tile, after) = rest.split_at((t.w * t.h * 4) as usize);
+                    rest = after;
+                    tile.chunks_exact(t.w as usize * 4)
+                });
+                let data = packer.pack(rows)?;
+                enc.packed(data.len());
+                host.stats.lock().unwrap().exact_bytes += data.len();
+                let kbps = encoder.as_ref().map_or(100_000, |(.., s)| s.max_kbps);
+                host.screen.exact_sent(viewer, Duration::from_micros(data.len() as u64 * 8000 / u64::from(kbps.max(1))));
+                send(viewer, FrameHeader { seq, width, height, tiles, ..Default::default() }, data);
+            }
+        }
+    }
+}
+
+fn audio_loop(host: &Host) -> Result<()> {
+    let mut buf: Vec<i16> = Vec::with_capacity(audio::SAMPLES_PER_PACKET * 8);
+    let (mut seq, mut quiet) = (0u32, 0u32);
+    native::audio(|samples| {
+        buf.extend_from_slice(samples);
+        while buf.len() >= audio::SAMPLES_PER_PACKET {
+            let packet: Vec<i16> = buf.drain(..audio::SAMPLES_PER_PACKET).collect();
+            quiet = if packet.iter().all(|s| *s == 0) { quiet + 1 } else { 0 };
+            seq = seq.wrapping_add(1);
+            // After a tenth of a second of silence there is nothing worth sending.
+            if quiet > 20 {
+                continue;
+            }
+            if let Some(v) = host.viewer().as_ref().filter(|v| v.audio) {
+                let _ = v.conn.send_datagram(audio::encode(seq, &packet).into());
+            }
+        }
+    })
+}
+
+async fn serve(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<Host>) -> Result<()> {
+    let from = incoming.remote_address();
+    let (width, height) = *host.size.lock().unwrap();
+    let info = StreamInfo { width, height, max_fps: host.args.fps, codec: Codec::H264 };
+    let slip_net::Accepted { conn, mut control, hello } = slip_net::accept(incoming, id, &info).await?;
+    eprintln!("viewer connected from {from}: {:?}, size {:?}", hello.settings, hello.size);
+    let viewer = {
+        let mut current = host.viewer();
+        // The connection is stored before the lock is released, so the first frame finds it.
+        let id = host.screen.attach(hello.settings);
+        if let Some(old) = current.replace(Viewer { id, conn: conn.clone(), audio: hello.settings.audio }) {
+            old.conn.close(2u32.into(), b"another viewer connected");
+        }
+        id
+    };
+    // Whatever the previous viewer held down must not stay stuck.
+    let _ = host.input.send(ClientMsg::ReleaseAll);
+    host.request_mode(hello.size, &hello.settings);
+
+    let mut cursor = host.cursor.clone();
+    let shapes = async {
+        loop {
+            let shape = cursor.borrow_and_update().clone();
+            if let Some(shape) = shape {
+                slip_net::write_msg(&mut control, &ServerMsg::Cursor(shape)).await?;
+            }
+            cursor.changed().await?;
+        }
+        #[allow(unreachable_code)]
+        anyhow::Ok(())
+    };
+    let settings = Arc::new(Mutex::new(hello.settings));
+    let streams = async {
+        while let Ok(mut rx) = conn.accept_uni().await {
+            let (host, settings) = (host.clone(), settings.clone());
+            tokio::spawn(async move {
+                while let Ok(Some(msg)) = slip_net::read_msg::<ClientMsg>(&mut rx).await {
+                    match msg {
+                        ClientMsg::Ack { seq } => host.screen.ack(viewer, seq),
+                        ClientMsg::RequestKeyframe => host.screen.request_keyframe(viewer),
+                        ClientMsg::Settings(s) => {
+                            if let Some(v) = host.viewer().as_mut().filter(|v| v.id == viewer) {
+                                v.audio = s.audio;
+                            }
+                            *settings.lock().unwrap() = s;
+                            host.screen.configure(viewer, s);
+                            host.request_mode(None, &s);
+                        }
+                        ClientMsg::Resize { width, height } => {
+                            let s = *settings.lock().unwrap();
+                            host.request_mode(Some((width, height)), &s);
+                        }
+                        other => drop(host.input.send(other)),
+                    }
+                }
+            });
+        }
+    };
+    let ended = tokio::select! {
+        r = shapes => r,
+        () = streams => Ok(()),
+    };
+    if conn.close_reason().is_none() {
+        conn.close(3u32.into(), b"host error");
+    }
+    host.screen.detach(viewer);
+    let mut current = host.viewer();
+    if current.as_ref().is_some_and(|v| v.id == viewer) {
+        *current = None;
+        let _ = host.input.send(ClientMsg::ReleaseAll);
+    }
+    drop(current);
+    eprintln!("viewer {from} disconnected: {}", conn.close_reason().map_or("unknown".into(), |e| e.to_string()));
+    // A cursor write fails when the viewer just leaves, which is no error worth reporting.
+    let _ = ended;
+    Ok(())
+}

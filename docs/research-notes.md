@@ -1,0 +1,104 @@
+# Research notes (2026-12-21)
+
+## Decisions
+- POC host: Fedora KDE Plasma on Wayland, own virtual desktop. Other desktops and mirroring later.
+- Floor: 1920x1080 at 60 FPS with CPU-only rendering and encoding, mostly in VMs.
+- Codec: x264 first, behind an interface that allows others. Transport: QUIC from the first version.
+- Capture through xdg-desktop-portal (RemoteDesktop + ScreenCast), not KDE's private protocol directly.
+
+## KWin capture test (KWin 6.8.4, Fedora 44 container, i7-12700K cores, llvmpipe)
+| Cores | Window drag | Fast scroll | KWin CPU (of one core) |
+|---|---|---|---|
+| 4 | 60.0 FPS, max gap 18.8 ms | 60.0 FPS, max gap 18.9 ms | 61-69% |
+| 2 | 60.0 FPS, max gap 20.4-22.9 ms | 59.9-60.0 FPS, max gap 21.1-24.9 ms | 59-67% |
+
+- 4-second runs. Bare KWin, no Plasma shell, no encoder running, not a real VM.
+- Idle sends no frames. Every frame carries damage rectangles.
+- KWin needs a DRM render node. `vgem` (software) is enough; with no node it starts but draws nothing.
+- QPainter mode cannot be captured ("Unsupported compositing type"). OpenGL on llvmpipe can.
+- KWin supplied only 3 buffers whatever we asked for, so release them quickly.
+- GStreamer's pipewiresrc reached only 24 FPS here. A direct PipeWire client reached 60. Cause not found.
+- Unattended access: register an app ID with org.freedesktop.host.portal.Registry, then store
+  kde-authorized / remote-desktop / <app id> = yes in the permission store. Input via ConnectToEIS works.
+- The portal can also create a virtual display (source type 4). Creation tested, frame rate not.
+
+## Horizon Linux client 2609 (strings and symbols only; viewer side, no disassembly, no code copied)
+Observed names; the behaviour is inferred from them.
+- VNC-derived protocol: VNCDecode*, CopyRect, Tight, frame stamps, update acks (HZNUpdateAck).
+- BlastCodec: versioned; DCT_INTRA / DCT_INTER / DCT_BOOST; static and dynamic slices; resync request on error.
+- Two-level block cache with optional compression (BlastX1Cache / BlastX2Cache).
+- Decode: scan-ahead parser, async decode threads, scheduler with an interactive mode and optional video buffering.
+- Transport: UDP with FEC and retransmission, bandwidth estimation, multiple transports, deferred acks, QoS marking.
+- Cursor events can use a low-latency channel; mouse moves have a maximum latency setting.
+
+## Rerunning the test
+Build images in order as slip-kwin-probe, slip-kwin-bench (2, then 3 on top), slip-kwin-dev. Compile src/ in
+slip-kwin-dev and put `pwc` and `fcb` beside cap.py, then: `bash rx.sh result 0,2,4,6 4 -e FCB=1`
+
+## Blast server side, from public docs only
+The Horizon agent is not available to us, so server behaviour comes from published documentation.
+- Encoder CPU controller: on by default; lowers max FPS (floor 5) when average system CPU is high. Thresholds not published.
+  https://docs.omnissa.com/Horizon-Remote-Desktop-Features-V2309/EnablingtheEncoderCPUControllerforBlast
+- BlastCodec multi-threaded (multi-slice) encoding is on by default on Windows and Linux agents since 2206.
+  https://docs.omnissa.com/Horizon-Remote-Desktop-Features-V2512/ActivatingorDeactivatingBlastCodecMulti-threadedEncoding/
+- Build-to-lossless: lossy first image refined progressively; off by default because of CPU and bandwidth cost.
+  https://docs.omnissa.com/Horizon-Remote-Desktop-Features-V2512/EnablingLosslessCompressionforBlast/
+- Linux Wayland agent (read via a page summary): GNOME only, 8 vCPU / 16 GB minimum, PipeWire plus the omnkms kernel module.
+  https://docs.omnissa.com/Desktops-and-Applications-in-Horizon-V2609/WaylandSupportforLinuxDesktops/
+
+Our difference: when CPU is short, lower quality first and hold 60 FPS, rather than cutting FPS.
+
+## Horizon Linux agent 2603: desktop integration only
+Scope: file list plus KDE, Wayland and display lines in the install and session shell scripts.
+The encoder and protocol binaries were not examined. Nothing copied.
+- Setup is X11-based: it configures Xorg and has a setting to turn Wayland off in GDM. No Wayland capture setup found.
+- This version contains no file named omnkms.
+- KDE handling targets KDE 4 and Plasma 5 on X11. Nothing found for Plasma 6 or KWin on Wayland.
+- Session concerns worth covering ourselves: match display scaling to the client, clean logout,
+  and "switch user" / "new session" on the lock screen, which make little sense in a remote session.
+
+## First working stream (2026-12-21)
+
+- Works end to end: Plasma 6 in a container → PipeWire → x264 → QUIC → Windows viewer, with mouse, wheel and keyboard.
+- Drag test on full Plasma at 1920x1080, 17 one-second samples each: 8 CPUs, 60 FPS in all of them (longest gap 25 ms).
+  4 CPUs: 53–60 FPS, longest gap 37 ms. The host sent every frame KWin drew, so the loss is in drawing.
+- Without the Plasma shell, 4 CPUs held 60 FPS. Encoding averages 1.5–2 ms, viewer decode and display 0.7 ms.
+- x264's `b_vfr_input` delays output by one frame. Keep it off.
+- KWin crashes if `KDE_FULL_SESSION` and `KDE_SESSION_VERSION` are both set without the Plasma packages,
+  and needs `libglvnd-gles` installed.
+- The portal accepts an app ID only if the program in its `.desktop` file's `Exec` line exists.
+- Windows delayed the viewer by 15–50 ms at normal priority; high priority without power throttling fixed it.
+
+## Real VMs and four desktops (2026-12-21)
+
+Proxmox VMs with 4 CPUs, 4 GiB, no 3D and no AVX2 visible; Ubuntu 26.04; 1920x1080 at a 60 FPS setting.
+
+| Desktop | Dragging a window | Everything on screen changing |
+| --- | --- | --- |
+| KDE (KWin 6.6.7) | 60–65 FPS | 59 FPS (terminal) |
+| XFCE | 60 FPS, 17% of the CPU | 60 FPS (Firefox) |
+| MATE | 60 FPS, 17% of the CPU | not measured |
+| GNOME 50 | 48–65 FPS, limited by its drawing | 50 FPS (Firefox) |
+
+- KWin before 6.8 starts the wait for the next frame after drawing the last, so 60 Hz gave 40 FPS. The host runs the
+  screen at 2.5 times the wanted rate and paces the stream. KWin also fixes a stream's top rate when it starts.
+- After a size change, KWin 6.6 moves a running stream itself and ends it if asked for a size. KWin 6.8 waits to be asked.
+- KWin allocates from the first render node. Without 3D that needs `CREATE_DUMB`, which the kernel refuses on render
+  nodes. KWin then never finishes a frame, so programs waiting for one freeze, although sharing still works. Giving it
+  the card's main node under the render node's name fixes it. Doing that for KWin alone, in a user namespace, stops it
+  from identifying clients; the whole session has to be inside.
+- Snaps need the user's systemd and only reach sockets named like `/run/user/UID/wayland-7`.
+- D-Bus is not told when systemd fails to start a service, and holds callers for two minutes. So nothing may wake the
+  portal before the session is announced.
+- GNOME crashes on exit if PipeWire stops first.
+- Resizing takes about 100 ms on KWin 6.6, 360 ms on 6.8, 60–95 ms on GNOME and 25 ms on X11.
+- Xvfb's clock ticks at 60 Hz unless started with `-fakescreenfps`, and XFCE's window manager draws once per tick. With
+  240, dragging a window on XFCE went from 60 to 148 FPS at a setting of 165 (4 CPUs), and stayed at 60.0 at a setting
+  of 60. The screen mode now states the viewer's rate as well, for programs that go by it. Not measured on MATE.
+- Firefox froze in the demo container only. WSL's graphics device is a "faux" one, for which KWin 6.8 allocates only from
+  `/dev/udmabuf`, and WSL's kernel has none. KWin then completes no frame, tells programs that every frame was at time
+  zero, and Firefox stops drawing. `docker/no-udmabuf.c` works around it in the demo image. The same Fedora 44 image
+  without the workaround is fine on a VM with a virtio card. A full-page Firefox animation now runs at 37-40 FPS in the
+  container, limited by KWin drawing on the CPU.
+- KDE is not slower in WSL than elsewhere: the Firefox animation runs at 38-40 FPS on a VM with 4 CPUs too (KWin 6.6.7,
+  2.5 CPUs busy in KWin). Blur is off there already. GNOME reaches 56 FPS with the same page.

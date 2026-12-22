@@ -1,0 +1,50 @@
+//! QUIC transport, host identity and pairing.
+
+mod client;
+mod framing;
+mod identity;
+mod server;
+
+pub use client::{Client, FrameReceiver};
+pub use framing::{read_msg, write_msg};
+pub use identity::{Identity, PairingKey};
+pub use quinn;
+pub use server::{accept, listen, send_frame, Accepted};
+
+use std::{sync::Arc, time::Duration};
+
+/// A decoded frame envelope as it arrived from the host.
+pub struct Frame {
+    pub header: slip_proto::FrameHeader,
+    pub data: Vec<u8>,
+}
+
+/// `ring` builds everywhere without extra tools. It has no post-quantum key exchange, which rustls
+/// flags as deprecated; that is an acceptable trade for a LAN protocol, and this is the one place to change it.
+#[allow(deprecated)]
+fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn transport() -> Arc<quinn::TransportConfig> {
+    let mut t = quinn::TransportConfig::default();
+    t.keep_alive_interval(Some(Duration::from_secs(1)));
+    t.max_idle_timeout(Some(Duration::from_secs(8).try_into().expect("valid timeout")));
+    // Sound that has waited longer than this is too late to play.
+    t.datagram_send_buffer_size(16 << 10);
+    t.datagram_receive_buffer_size(Some(256 << 10));
+    t.max_concurrent_uni_streams(256u32.into());
+    t.max_concurrent_bidi_streams(1u32.into());
+    // Frames come in bursts. Large windows keep flow control from splitting a frame over round trips.
+    t.stream_receive_window((16u32 << 20).into());
+    t.receive_window((64u32 << 20).into());
+    t.send_window(64 << 20);
+    t.initial_rtt(Duration::from_millis(5));
+    let mut cc = quinn::congestion::CubicConfig::default();
+    cc.initial_window(1 << 20);
+    t.congestion_controller_factory(Arc::new(cc));
+    Arc::new(t)
+}
+
+#[cfg(test)]
+mod tests;

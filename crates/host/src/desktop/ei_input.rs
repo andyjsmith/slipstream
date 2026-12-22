@@ -1,0 +1,118 @@
+//! Sends the viewer's mouse and keyboard to the desktop through libei.
+
+use crate::native::monotonic_us;
+use anyhow::{Context, Result};
+use futures_util::StreamExt;
+use slip_proto::{ClientMsg, MouseButton};
+use reis::{ei, event::{Device, DeviceCapability, EiEvent}};
+use std::{collections::BTreeSet, os::{fd::OwnedFd, unix::net::UnixStream}};
+use tokio::sync::mpsc;
+
+const CAPS: [DeviceCapability; 4] =
+    [DeviceCapability::PointerAbsolute, DeviceCapability::Button, DeviceCapability::Scroll, DeviceCapability::Keyboard];
+
+struct Input {
+    conn: reis::event::Connection,
+    /// Devices the desktop has given us and that are ready for events.
+    devices: Vec<Device>,
+    mapping_id: Option<String>,
+    sequence: u32,
+    keys: BTreeSet<u32>,
+    buttons: BTreeSet<u32>,
+}
+
+/// Runs until the desktop closes the input connection or every sender is gone.
+pub async fn run(fd: OwnedFd, mapping_id: Option<String>, mut rx: mpsc::UnboundedReceiver<ClientMsg>) -> Result<()> {
+    let socket = UnixStream::from(fd);
+    socket.set_nonblocking(true)?;
+    let ctx = ei::Context::new(socket)?;
+    let (conn, mut events) = ctx
+        .handshake_tokio("slip-host", ei::handshake::ContextType::Sender)
+        .await
+        .map_err(|e| anyhow::anyhow!("input handshake failed: {e}"))?;
+    let mut s = Input { conn, devices: vec![], mapping_id, sequence: 0, keys: BTreeSet::new(), buttons: BTreeSet::new() };
+    loop {
+        tokio::select! {
+            ev = events.next() => {
+                let ev = ev.context("the desktop closed the input connection")?.map_err(|e| anyhow::anyhow!("input: {e}"))?;
+                s.on_event(ev);
+            }
+            msg = rx.recv() => match msg {
+                Some(msg) => s.send(msg),
+                None => return Ok(()),
+            }
+        }
+        s.conn.flush().context("send input")?;
+    }
+}
+
+impl Input {
+    fn on_event(&mut self, ev: EiEvent) {
+        match ev {
+            EiEvent::SeatAdded(e) => e.seat.bind_capabilities(CAPS.into_iter().collect()),
+            EiEvent::DeviceResumed(e) => {
+                self.sequence += 1;
+                e.device.device().start_emulating(self.conn.serial(), self.sequence);
+                self.devices.retain(|d| *d != e.device);
+                self.devices.push(e.device);
+            }
+            EiEvent::DevicePaused(e) => self.devices.retain(|d| *d != e.device),
+            EiEvent::DeviceRemoved(e) => self.devices.retain(|d| *d != e.device),
+            _ => {}
+        }
+    }
+
+    /// Runs `f` on the first ready device offering interface `T`, then closes the event group.
+    fn with<T: ei::Interface>(&self, f: impl FnOnce(&Device, T)) {
+        if let Some((d, i)) = self.devices.iter().find_map(|d| Some((d, d.interface::<T>()?))) {
+            f(d, i);
+            d.device().frame(self.conn.serial(), monotonic_us());
+        }
+    }
+
+    fn send(&mut self, msg: ClientMsg) {
+        match msg {
+            ClientMsg::MouseMove { x, y } => self.with::<ei::PointerAbsolute>(|d, p| {
+                let wanted = d.regions().iter().find(|r| self.mapping_id.is_some() && r.mapping_id == self.mapping_id);
+                if let Some(r) = wanted.or(d.regions().first()) {
+                    let at = |v: u16, start: u32, len: u32| {
+                        start as f32 + (f32::from(v) / 65535.0 * len as f32).min(len as f32 - 0.01)
+                    };
+                    p.motion_absolute(at(x, r.x, r.width), at(y, r.y, r.height));
+                }
+            }),
+            ClientMsg::MouseButton { button, pressed } => self.button(
+                match button {
+                    MouseButton::Left => 0x110,
+                    MouseButton::Right => 0x111,
+                    MouseButton::Middle => 0x112,
+                    MouseButton::Back => 0x113,
+                    MouseButton::Forward => 0x114,
+                },
+                pressed,
+            ),
+            ClientMsg::Wheel { dx, dy } => self.with::<ei::Scroll>(|_, s| s.scroll_discrete(dx, dy)),
+            ClientMsg::Key { code, pressed } => self.key(code.into(), pressed),
+            ClientMsg::ReleaseAll => {
+                self.keys.clone().into_iter().for_each(|k| self.key(k, false));
+                self.buttons.clone().into_iter().for_each(|b| self.button(b, false));
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, code: u32, pressed: bool) {
+        // The desktop repeats held keys itself, so repeats from the viewer are dropped here.
+        if if pressed { self.keys.insert(code) } else { self.keys.remove(&code) } {
+            let state = if pressed { ei::keyboard::KeyState::Press } else { ei::keyboard::KeyState::Released };
+            self.with::<ei::Keyboard>(|_, k| k.key(code, state));
+        }
+    }
+
+    fn button(&mut self, code: u32, pressed: bool) {
+        if if pressed { self.buttons.insert(code) } else { self.buttons.remove(&code) } {
+            let state = if pressed { ei::button::ButtonState::Press } else { ei::button::ButtonState::Released };
+            self.with::<ei::Button>(|_, b| b.button(code, state));
+        }
+    }
+}

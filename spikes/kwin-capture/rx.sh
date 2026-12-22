@@ -1,0 +1,3 @@
+# name cpus SEC extra docker args...
+n=$1; c=$2; s=$3; shift 3; V=$(stat -c %g /dev/dri/card0); G=$(stat -c %g /dev/dri/renderD128); cd $(dirname $0)
+timeout 60 docker run --rm --cpuset-cpus=$c -e SRC=${SRC:-1} -e ATT=serial -e SEC=$s -u u "$@" --device /dev/dri/card0 --device /dev/dri/renderD128 --group-add $V --group-add $G -v $PWD:/s:ro slip-kwin-bench bash /s/go.sh O2 > $n.txt 2>&1

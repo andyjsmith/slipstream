@@ -1,0 +1,12 @@
+[package]
+name = "slip-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+slip-proto.workspace = true
+slip-net.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+clap.workspace = true

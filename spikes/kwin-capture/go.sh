@@ -1,0 +1,1 @@
+export XDG_RUNTIME_DIR=/tmp/r HOME=/home/u LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe KWIN_COMPOSE=$1 LANG=C.UTF-8 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin_screencast*=true;kwin_scene*=true"; mkdir -m700 /tmp/r; exec dbus-run-session bash /s/in.sh

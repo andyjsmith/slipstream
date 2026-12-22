@@ -1,0 +1,195 @@
+use super::*;
+use crate::codec::{Encoder, EncoderSettings};
+use std::sync::Arc;
+
+const W: usize = 64;
+const H: usize = 48;
+
+fn shot<'a>(bgra: &'a [u8], w: usize, h: usize, rects: &'a [Rect]) -> Captured<'a> {
+    Captured { bgra, stride: w * 4, width: w, height: h, first_row: 0, rects, pts_us: 1 }
+}
+
+fn settings(fps: u32, exact: bool) -> Settings {
+    Settings { fps, exact, ..Default::default() }
+}
+
+fn seq_of(w: &Work) -> u64 {
+    match w {
+        Work::Video { seq, .. } | Work::Exact { seq, .. } => *seq,
+    }
+}
+
+#[test]
+fn rects_map_to_blocks_and_are_clipped() {
+    let r = |x, y, w, h| blocks_of(&Rect { x, y, w, h }, 4, 3);
+    assert_eq!(r(0, 0, 16, 16), Some(((0, 1), (0, 1))));
+    assert_eq!(r(15, 15, 2, 2), Some(((0, 2), (0, 2))));
+    assert_eq!(r(-10, -10, 12, 12), Some(((0, 1), (0, 1))));
+    assert_eq!(r(60, 40, 500, i32::MAX), Some(((3, 4), (2, 3))));
+    assert_eq!(r(64, 0, 5, 5), None);
+    assert_eq!(r(0, 0, 0, 5), None);
+}
+
+#[test]
+fn only_real_changes_count_and_skipped_frames_add_up() {
+    let s = Screen::new(8, 240);
+    let mut px = vec![200u8; W * H * 4];
+    let mut e = Encoding::new();
+    s.attach(settings(0, false));
+    s.update(&shot(&px, W, H, &[]));
+    let Work::Video { seq: 0, keyframe: true, .. } = s.next(&mut e) else { panic!() };
+    // Two captures before the encoder looks again: both changes must survive, and nothing else.
+    px[0] = 1;
+    s.update(&shot(&px, W, H, &[]));
+    px[(47 * W + 63) * 4] = 1;
+    s.update(&shot(&px, W, H, &[Rect { x: 63, y: 47, w: 1, h: 1 }]));
+    let Work::Video { seq: 1, keyframe: false, changed, .. } = s.next(&mut e) else { panic!() };
+    assert_eq!(e.unchanged, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
+    let t = tiles::unpack_blocks(&changed, W as u32, H as u32).unwrap();
+    assert_eq!(t.iter().map(|t| (t.x, t.y)).collect::<Vec<_>>(), [(0, 0), (48, 32)]);
+}
+
+#[test]
+fn padding_bytes_are_not_changes() {
+    let s = Screen::new(8, 60);
+    let mut px = vec![9u8; W * H * 4];
+    s.update(&shot(&px, W, H, &[]));
+    s.lock().any_changed = false;
+    px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 77);
+    s.update(&shot(&px, W, H, &[]));
+    assert!(!s.lock().any_changed);
+}
+
+#[test]
+fn partial_captures_land_in_the_right_rows() {
+    let s = Screen::new(8, 60);
+    s.update(&shot(&vec![0; W * H * 4], W, H, &[]));
+    let part = vec![5u8; W * 10 * 4];
+    let r = [Rect { x: 0, y: 20, w: W as i32, h: 10 }];
+    s.update(&Captured { bgra: &part, stride: W * 4, width: W, height: H, first_row: 20, rects: &r, pts_us: 1 });
+    let g = s.lock();
+    let rows: Vec<usize> = (0..H).filter(|y| g.bgra[y * W * 4] == 5).collect();
+    assert_eq!(rows, (20..30).collect::<Vec<_>>());
+}
+
+#[test]
+fn resting_blocks_are_sent_exactly_once() {
+    let s = Screen::new(8, 240);
+    let px: Vec<u8> = (0..W * H * 4).map(|i| (i % 251) as u8).collect();
+    let mut e = Encoding::new();
+    let id = s.attach(settings(0, true));
+    s.update(&shot(&px, W, H, &[]));
+    let start = Instant::now();
+    assert!(matches!(s.next(&mut e), Work::Video { .. }));
+    let Work::Exact { tiles, seq: 1, .. } = s.next(&mut e) else { panic!() };
+    assert!(start.elapsed() >= REST - Duration::from_millis(5));
+    assert_eq!(tiles.len(), 3); // one strip per block row
+    assert_eq!(e.pixels, px);
+    assert!(s.lock().blocks.iter().all(|b| b.exact));
+    s.request_keyframe(id);
+    assert!(matches!(s.next(&mut e), Work::Video { keyframe: true, .. }));
+    assert!(s.lock().blocks.iter().all(|b| !b.exact));
+}
+
+#[test]
+fn a_new_size_starts_over() {
+    let s = Screen::new(8, 240);
+    let mut e = Encoding::new();
+    s.attach(settings(0, false));
+    s.update(&shot(&vec![0; W * H * 4], W, H, &[]));
+    s.next(&mut e);
+    s.update(&shot(&vec![7; 33 * 35 * 4], 33, 35, &[]));
+    assert!(matches!(s.next(&mut e), Work::Video { keyframe: true, .. }));
+    assert_eq!((e.picture.width, e.picture.height, e.unchanged.len()), (32, 34, 6));
+}
+
+#[test]
+fn a_full_pipe_waits_for_an_ack() {
+    let s = Arc::new(Screen::new(2, 240));
+    let mut px = vec![9u8; W * H * 4];
+    let id = s.attach(settings(0, false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = s.clone();
+    std::thread::spawn(move || {
+        let mut e = Encoding::new();
+        while tx.send(seq_of(&t.next(&mut e))).is_ok() {}
+    });
+    let mut change = || {
+        px[0] = px[0].wrapping_add(1);
+        s.update(&shot(&px, W, H, &[]));
+    };
+    let soon = Duration::from_secs(2);
+    change();
+    assert_eq!(rx.recv_timeout(soon).unwrap(), 0);
+    change();
+    assert_eq!(rx.recv_timeout(soon).unwrap(), 1);
+    change();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    s.ack(id + 1, 0); // some other viewer
+    s.ack(id, 7); // never sent
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    s.ack(id, 0);
+    assert_eq!(rx.recv_timeout(soon).unwrap(), 2);
+}
+
+#[test]
+fn frame_rate_follows_the_viewer() {
+    let s = Arc::new(Screen::new(1000, 240));
+    let id = s.attach(settings(50, false));
+    let t = s.clone();
+    let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let c = count.clone();
+    std::thread::spawn(move || {
+        let mut e = Encoding::new();
+        loop {
+            t.next(&mut e);
+            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let mut px = vec![0u8; W * H * 4];
+    let mut run = || {
+        let (before, start) = (count.load(std::sync::atomic::Ordering::Relaxed), Instant::now());
+        while start.elapsed() < Duration::from_secs(1) {
+            px[0] = px[0].wrapping_add(1);
+            s.update(&shot(&px, W, H, &[]));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        count.load(std::sync::atomic::Ordering::Relaxed) - before
+    };
+    let slow = run();
+    s.configure(id, settings(100, false));
+    let fast = run();
+    assert!((46..=56).contains(&slow), "{slow}");
+    assert!((90..=110).contains(&fast), "{fast}");
+}
+
+#[test]
+fn encodes_a_keyframe_then_a_small_update() {
+    let (w, h) = (1920, 1080);
+    let mut px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 + i / 977) as u8).collect();
+    let s = Screen::new(3, 240);
+    let mut e = Encoding::new();
+    let cfg = EncoderSettings { fps: 60, threads: 2, max_kbps: 100_000, quality: 20.0 };
+    let mut x = Encoder::new(w, h, &cfg).unwrap();
+    s.attach(settings(0, false));
+    s.update(&shot(&px, w, h, &[]));
+    s.next(&mut e);
+    let (key, is_key) = x.encode(&mut e.picture, &mut e.unchanged, true).unwrap();
+    assert!(is_key && key.starts_with(&[0, 0, 0, 1]));
+    px[(100 * w + 100) * 4] ^= 0xff;
+    s.update(&shot(&px, w, h, &[Rect { x: 100, y: 100, w: 20, h: 20 }]));
+    s.next(&mut e);
+    let (delta, is_key) = x.encode(&mut e.picture, &mut e.unchanged, false).unwrap();
+    assert!(!is_key && delta.len() * 10 < key.len(), "{} vs {}", delta.len(), key.len());
+}
+
+#[test]
+fn colours_match_bt709() {
+    let mut p = Picture::black(16, 16);
+    for (bgr, want) in [([255, 255, 255], [235, 128, 128]), ([0, 0, 0], [16, 128, 128]), ([0, 0, 255], [63, 102, 240]), ([255, 0, 0], [32, 240, 118])] {
+        p.convert(&[bgr[0], bgr[1], bgr[2], 255].repeat(256), (0, 1), 0);
+        for (got, want) in p.first_pixel().iter().zip(want) {
+            assert!(got.abs_diff(want) <= 1, "{bgr:?}: {got} vs {want}");
+        }
+    }
+}

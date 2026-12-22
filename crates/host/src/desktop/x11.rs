@@ -1,0 +1,314 @@
+//! Any X11 desktop, such as XFCE and MATE: shared memory capture, XTest input, RandR sizes.
+
+use super::{Desktop, Mode};
+use crate::{
+    codec::{CaptureSink, Captured, Rect},
+    native::monotonic_us,
+    Sink,
+};
+use anyhow::{ensure, Context, Result};
+use slip_proto::{ClientMsg, CursorImage, MouseButton};
+use std::{
+    collections::BTreeSet,
+    os::fd::AsFd,
+    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc},
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        damage::{ConnectionExt as _, ReportLevel},
+        randr::{self, ConnectionExt as _},
+        shm::ConnectionExt as _,
+        xfixes::{ConnectionExt as _, CursorNotifyMask},
+        xproto::{self, ConnectionExt as _, ImageFormat},
+        xtest::ConnectionExt as _,
+        Event,
+    },
+    rust_connection::RustConnection,
+};
+
+pub fn open() -> Result<Desktop> {
+    let (conn, screen) = x11rb::connect(None).context("cannot reach the X server")?;
+    let root = &conn.setup().roots[screen];
+    ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit colour");
+    // The server starts at the largest size it can ever have. SLIP_SIZE says what to begin with.
+    if let Some((w, h)) = std::env::var("SLIP_SIZE").ok().as_deref().and_then(|s| s.split_once('x')) {
+        set_size(Mode { width: w.parse()?, height: h.parse()?, fps: 60 })?;
+    }
+    let g = conn.get_geometry(root.root)?.reply()?;
+    let fps = Arc::new(AtomicU32::new(60));
+    let rate = fps.clone();
+    Ok(Desktop {
+        name: "X11",
+        size: (g.width.into(), g.height.into()),
+        capture: Box::new(move |sink| capture(sink, &rate)),
+        input: Box::new(input),
+        set_mode: Box::new(move |m| {
+            fps.store(m.fps, Relaxed);
+            set_size(m)
+        }),
+        keep: Box::new(()),
+    })
+}
+
+/// Shared memory the X server draws screenshots into.
+struct Shared {
+    seg: u32,
+    map: *mut u8,
+    len: usize,
+}
+
+impl Shared {
+    fn new(conn: &RustConnection, len: usize) -> Result<Self> {
+        // SAFETY: an anonymous file of `len` bytes is created, checked and mapped; Drop unmaps it.
+        unsafe {
+            use std::os::fd::FromRawFd;
+            let fd = libc::memfd_create(c"slip-x11".as_ptr(), libc::MFD_CLOEXEC);
+            ensure!(fd >= 0, "cannot create shared memory");
+            let file = std::fs::File::from_raw_fd(fd);
+            file.set_len(len as u64)?;
+            let map = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+            ensure!(map != libc::MAP_FAILED, "cannot map shared memory");
+            let shared = Self { seg: conn.generate_id()?, map: map.cast(), len };
+            conn.shm_attach_fd(shared.seg, file.as_fd().try_clone_to_owned()?, false)?.check()?;
+            Ok(shared)
+        }
+    }
+    fn bytes(&self, len: usize) -> &[u8] {
+        // SAFETY: inside the mapping. The server writes only while a request is pending, and every
+        // request is waited for before this is called.
+        unsafe { std::slice::from_raw_parts(self.map, len.min(self.len)) }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: unmaps exactly what new() mapped.
+        unsafe { libc::munmap(self.map.cast(), self.len) };
+    }
+}
+
+fn capture(mut sink: Sink, fps: &AtomicU32) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    ensure!(conn.shm_query_version()?.reply()?.minor_version >= 2, "the X server cannot share memory");
+    conn.xfixes_query_version(5, 0)?.reply()?;
+    conn.damage_query_version(1, 1)?.reply()?;
+    conn.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?;
+    let damage = conn.generate_id()?;
+    conn.damage_create(damage, root, ReportLevel::NON_EMPTY)?;
+    let region = conn.generate_id()?;
+    conn.xfixes_create_region(region, &[])?;
+    conn.xproto_select_root(root)?;
+    cursor(&conn, &mut sink)?;
+
+    let g = conn.get_geometry(root)?.reply()?;
+    let mut size = (g.width as usize, g.height as usize);
+    let mut shm = Shared::new(&conn, size.0 * size.1 * 4)?;
+    let (mut dirty, mut whole, mut next) = (true, true, Instant::now());
+    loop {
+        // Wait for a change, then only as long as the frame rate asks for.
+        let mut event = if dirty { conn.poll_for_event()? } else { Some(conn.wait_for_event()?) };
+        while let Some(e) = event {
+            match e {
+                Event::DamageNotify(_) => dirty = true,
+                Event::XfixesCursorNotify(_) => cursor(&conn, &mut sink)?,
+                Event::ConfigureNotify(c) if c.window == root && (c.width as usize, c.height as usize) != size => {
+                    size = (c.width as usize, c.height as usize);
+                    conn.shm_detach(shm.seg)?;
+                    shm = Shared::new(&conn, size.0 * size.1 * 4)?;
+                    (dirty, whole) = (true, true);
+                }
+                _ => {}
+            }
+            event = conn.poll_for_event()?;
+        }
+        if !dirty {
+            continue;
+        }
+        let now = Instant::now();
+        if now < next {
+            // Short naps keep cursor changes prompt without a second thread.
+            std::thread::sleep((next - now).min(Duration::from_millis(4)));
+            continue;
+        }
+        let interval = Duration::from_secs(1) / fps.load(Relaxed).max(1);
+        next = if next + interval < now { now } else { next } + interval;
+
+        // Taking the list of changes first means anything drawn during the copy is reported again.
+        conn.damage_subtract(damage, x11rb::NONE, region)?;
+        let changed = conn.xfixes_fetch_region(region)?.reply()?;
+        dirty = false;
+        let full = Rect { x: 0, y: 0, w: size.0 as i32, h: size.1 as i32 };
+        let rects: Vec<Rect> = if std::mem::take(&mut whole) {
+            vec![full]
+        } else {
+            let r = |r: &xproto::Rectangle| Rect { x: r.x.into(), y: r.y.into(), w: r.width.into(), h: r.height.into() };
+            changed.rectangles.iter().map(r).collect()
+        };
+        let top = rects.iter().map(|r| r.y.clamp(0, full.h)).min().unwrap_or(0);
+        let bottom = rects.iter().map(|r| (r.y + r.h).clamp(0, full.h)).max().unwrap_or(0);
+        if top >= bottom {
+            continue;
+        }
+        let (rows, stride) = ((bottom - top) as usize, size.0 * 4);
+        let pts_us = monotonic_us();
+        let got = conn.shm_get_image(
+            root, 0, top as i16, size.0 as u16, rows as u16, !0, ImageFormat::Z_PIXMAP.into(), shm.seg, 0,
+        )?;
+        if got.reply().is_err() {
+            // The screen shrank in between; the resize event is on its way.
+            (dirty, whole) = (true, true);
+            continue;
+        }
+        sink.frame(Captured {
+            bgra: shm.bytes(stride * rows),
+            stride,
+            width: size.0,
+            height: size.1,
+            first_row: top as usize,
+            rects: &rects,
+            pts_us,
+        });
+    }
+}
+
+trait SelectRoot {
+    fn xproto_select_root(&self, root: u32) -> Result<()>;
+}
+impl SelectRoot for RustConnection {
+    /// Asks to be told when the screen changes size.
+    fn xproto_select_root(&self, root: u32) -> Result<()> {
+        let aux = xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::STRUCTURE_NOTIFY);
+        self.change_window_attributes(root, &aux)?.check()?;
+        Ok(())
+    }
+}
+
+fn cursor(conn: &RustConnection, sink: &mut Sink) -> Result<()> {
+    let c = conn.xfixes_get_cursor_image()?.reply()?;
+    let visible = c.width > 0 && c.height > 0 && c.cursor_image.iter().any(|p| p >> 24 != 0);
+    sink.cursor(visible.then(|| CursorImage {
+        width: c.width.into(),
+        height: c.height.into(),
+        hot_x: c.xhot.into(),
+        hot_y: c.yhot.into(),
+        bgra: c.cursor_image.iter().flat_map(|p| p.to_le_bytes()).collect(),
+    }));
+    Ok(())
+}
+
+fn input(mut rx: UnboundedReceiver<ClientMsg>) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let mut held = BTreeSet::<(u8, u8)>::new();
+    let mut wheel = (0, 0);
+    while let Some(msg) = rx.blocking_recv() {
+        let fake = |kind: u8, detail: u8, x: i16, y: i16| conn.xtest_fake_input(kind, detail, 0, root, x, y, 0);
+        // Press and release event numbers for keys and buttons.
+        const KEY: (u8, u8) = (xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT);
+        const BUTTON: (u8, u8) = (xproto::BUTTON_PRESS_EVENT, xproto::BUTTON_RELEASE_EVENT);
+        let mut set = |(press, release): (u8, u8), detail: u8, down: bool| -> Result<()> {
+            if if down { held.insert((release, detail)) } else { held.remove(&(release, detail)) } {
+                fake(if down { press } else { release }, detail, 0, 0)?;
+            }
+            Ok(())
+        };
+        match msg {
+            ClientMsg::MouseMove { x, y } => {
+                let g = conn.get_geometry(root)?.reply()?;
+                let at = |v: u16, len: u16| (u32::from(v) * u32::from(len.saturating_sub(1)) / 65535) as i16;
+                fake(xproto::MOTION_NOTIFY_EVENT, 0, at(x, g.width), at(y, g.height))?;
+            }
+            ClientMsg::MouseButton { button, pressed } => {
+                let n = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Middle => 2,
+                    MouseButton::Right => 3,
+                    MouseButton::Back => 8,
+                    MouseButton::Forward => 9,
+                };
+                set(BUTTON, n, pressed)?;
+            }
+            ClientMsg::Wheel { dx, dy } => {
+                wheel = (wheel.0 + dx, wheel.1 + dy);
+                for (sum, back, forward) in [(&mut wheel.1, 4, 5), (&mut wheel.0, 6, 7)] {
+                    while sum.abs() >= 120 {
+                        let n = if *sum < 0 { back } else { forward };
+                        *sum -= sum.signum() * 120;
+                        fake(BUTTON.0, n, 0, 0)?;
+                        fake(BUTTON.1, n, 0, 0)?;
+                    }
+                }
+            }
+            // X key codes are Linux key codes plus 8.
+            ClientMsg::Key { code, pressed } => {
+                if let Ok(code) = u8::try_from(code + 8) {
+                    set(KEY, code, pressed)?;
+                }
+            }
+            ClientMsg::ReleaseAll => {
+                for (release, detail) in std::mem::take(&mut held) {
+                    fake(release, detail, 0, 0)?;
+                }
+            }
+            _ => {}
+        }
+        conn.flush()?;
+    }
+    Ok(())
+}
+
+fn set_size(m: Mode) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let (w, h) = (u16::try_from(m.width)?, u16::try_from(m.height)?);
+    let range = conn.randr_get_screen_size_range(root)?.reply()?;
+    let (w, h) = (w.clamp(range.min_width, range.max_width), h.clamp(range.min_height, range.max_height));
+    let res = conn.randr_get_screen_resources_current(root)?.reply()?;
+    let (output, crtc) = (*res.outputs.first().context("no X output")?, *res.crtcs.first().context("no X screen")?);
+    // Programs such as Firefox draw at the rate the mode states.
+    let fps = m.fps.clamp(1, 600);
+    let clock = (u64::from(w) * u64::from(h) * u64::from(fps)).min(u32::MAX.into()) as u32;
+    let fits = |i: &&randr::ModeInfo| (i.width, i.height, i.dot_clock) == (w, h, clock) && (i.htotal, i.vtotal) == (w, h);
+    let now = conn.randr_get_crtc_info(crtc, 0)?.reply()?;
+    let g = conn.get_geometry(root)?.reply()?;
+    let same_size = (g.width, g.height) == (w, h);
+    let mode = match res.modes.iter().find(fits) {
+        Some(i) if i.id == now.mode && same_size => return Ok(()),
+        Some(i) => i.id,
+        None => {
+            let name = format!("slip-{w}x{h}-{fps}");
+            let info = randr::ModeInfo {
+                width: w,
+                height: h,
+                // There is no real display behind it, so no need for blanking.
+                dot_clock: clock,
+                htotal: w,
+                vtotal: h,
+                name_len: name.len() as u16,
+                ..Default::default()
+            };
+            conn.randr_create_mode(root, info, name.as_bytes())?.reply().context("X refused the size")?.mode
+        }
+    };
+    // Harmless if the output has the mode already.
+    let _ = conn.randr_add_output_mode(output, mode)?.check();
+    let (mm_w, mm_h) = (u32::from(w) * 254 / 960, u32::from(h) * 254 / 960);
+    conn.grab_server()?;
+    let change = || -> Result<()> {
+        if !same_size {
+            let off = conn.randr_set_crtc_config(crtc, 0, 0, 0, 0, x11rb::NONE, randr::Rotation::ROTATE0, &[])?;
+            off.reply()?;
+            conn.randr_set_screen_size(root, w, h, mm_w, mm_h)?.check()?;
+        }
+        let on = conn.randr_set_crtc_config(crtc, 0, 0, 0, 0, mode, randr::Rotation::ROTATE0, &[output])?;
+        ensure!(on.reply()?.status == randr::SetConfig::SUCCESS, "X refused the size");
+        Ok(())
+    };
+    let r = change();
+    conn.ungrab_server()?.check()?;
+    r
+}

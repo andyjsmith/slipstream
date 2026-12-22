@@ -1,0 +1,95 @@
+use anyhow::{ensure, Context, Result};
+use ring::{digest, rand::SecureRandom};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use std::{fmt, fs, io::Write, path::Path, str::FromStr};
+
+/// What a client needs to reach a host: a shared secret, and the host certificate's SHA-256 so
+/// nobody in between can pose as the host.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingKey {
+    pub token: [u8; 32],
+    pub fingerprint: [u8; 32],
+}
+
+impl fmt::Display for PairingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.token.iter().chain(&self.fingerprint).try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl fmt::Debug for PairingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairingKey(..)")
+    }
+}
+
+impl FromStr for PairingKey {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        let s = s.trim();
+        ensure!(s.len() == 128 && s.is_ascii(), "a pairing key is 128 hex characters");
+        let mut raw = [0u8; 64];
+        for (i, b) in raw.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).context("pairing key is not hex")?;
+        }
+        Ok(Self { token: raw[..32].try_into()?, fingerprint: raw[32..].try_into()? })
+    }
+}
+
+pub(crate) fn fingerprint(cert: &[u8]) -> [u8; 32] {
+    digest::digest(&digest::SHA256, cert).as_ref().try_into().expect("SHA-256 is 32 bytes")
+}
+
+/// Compares without revealing how many leading bytes matched.
+pub(crate) fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    std::hint::black_box(a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y))) == 0
+}
+
+/// The host's long-lived certificate, private key and pairing token.
+pub struct Identity {
+    cert: Vec<u8>,
+    key: Vec<u8>,
+    token: [u8; 32],
+}
+
+impl Identity {
+    pub fn generate() -> Result<Self> {
+        let c = rcgen::generate_simple_self_signed(vec!["slip-host".into()])?;
+        let mut token = [0u8; 32];
+        ring::rand::SystemRandom::new().fill(&mut token).ok().context("no system randomness")?;
+        Ok(Self { cert: c.cert.der().to_vec(), key: c.signing_key.serialize_der(), token })
+    }
+
+    /// Loads the identity from `dir`, creating it on first use.
+    pub fn load_or_create(dir: &Path) -> Result<Self> {
+        let path = |n: &str| dir.join(n);
+        if path("host.key").exists() {
+            let read = |n: &str| fs::read(path(n)).with_context(|| format!("read {}", path(n).display()));
+            let token = read("token")?.try_into().ok().context("token file is damaged")?;
+            return Ok(Self { cert: read("host.crt")?, key: read("host.key")?, token });
+        }
+        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let id = Self::generate()?;
+        write_private(&path("host.crt"), &id.cert)?;
+        write_private(&path("token"), &id.token)?;
+        // Written last: its presence marks a complete identity.
+        write_private(&path("host.key"), &id.key)?;
+        Ok(id)
+    }
+
+    pub fn pairing_key(&self) -> PairingKey {
+        PairingKey { token: self.token, fingerprint: fingerprint(&self.cert) }
+    }
+
+    pub(crate) fn tls(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        (self.cert.clone().into(), PrivatePkcs8KeyDer::from(self.key.clone()).into())
+    }
+}
+
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path).and_then(|mut f| f.write_all(data)).with_context(|| format!("write {}", path.display()))
+}
