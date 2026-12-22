@@ -18,19 +18,28 @@ use windows::Win32::{
 
 type Shared = Arc<(Mutex<Jitter>, Condvar)>;
 
-/// Plays sound from the connection until it closes.
-pub async fn run(conn: slip_net::quinn::Connection) {
+pub struct Player(Shared);
+
+/// Starts the thread that plays. It ends with the program and holds nothing that needs tidying up.
+pub fn start() -> Player {
     let shared = Shared::default();
     let s = shared.clone();
-    // Ends with the program. It holds nothing that needs tidying up.
     if let Err(e) = std::thread::Builder::new().name("sound".into()).spawn(move || play_forever(&s)) {
         eprintln!("no sound: {e}");
-        return;
     }
-    while let Ok(d) = conn.read_datagram().await {
-        if let Some((seq, samples)) = slip_proto::audio::decode(&d) {
-            shared.0.lock().unwrap_or_else(|e| e.into_inner()).push(seq, &samples);
-            shared.1.notify_one();
+    Player(shared)
+}
+
+impl Player {
+    /// Plays sound from a connection until it closes.
+    pub async fn feed(&self, conn: &slip_net::quinn::Connection) {
+        // Every host counts its packets from its own start.
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) = Jitter::default();
+        while let Ok(d) = conn.read_datagram().await {
+            if let Some((seq, samples)) = slip_proto::audio::decode(&d) {
+                self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).push(seq, &samples);
+                self.0 .1.notify_one();
+            }
         }
     }
 }

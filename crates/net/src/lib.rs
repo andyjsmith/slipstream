@@ -5,7 +5,7 @@ mod framing;
 mod identity;
 mod server;
 
-pub use client::{Client, FrameReceiver};
+pub use client::{Client, FrameReceiver, Refused};
 pub use framing::{read_msg, write_msg};
 pub use identity::{Identity, PairingKey};
 pub use quinn;
@@ -40,7 +40,7 @@ fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_secs(1)));
-    t.max_idle_timeout(Some(Duration::from_secs(8).try_into().expect("valid timeout")));
+    t.max_idle_timeout(Some(Duration::from_secs(5).try_into().expect("valid timeout")));
     // Sound that has waited longer than this is too late to play.
     t.datagram_send_buffer_size(16 << 10);
     t.datagram_receive_buffer_size(Some(256 << 10));

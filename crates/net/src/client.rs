@@ -43,6 +43,17 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// The host answered, but does not want this viewer. Trying again would not help.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "host refused the connection: {}", self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
 pub struct Client {
     pub conn: Connection,
     pub info: StreamInfo,
@@ -77,7 +88,7 @@ impl Client {
         write_msg(&mut tx, &hello).await?;
         match read_msg(&mut control).await?.context("host closed the connection")? {
             ServerMsg::Welcome(info) => Ok(Self { conn, info, control, _endpoint: endpoint, _control_tx: tx }),
-            ServerMsg::Rejected(why) => bail!("host refused the connection: {why}"),
+            ServerMsg::Rejected(why) => Err(Refused(why).into()),
             other => bail!("unexpected first message: {other:?}"),
         }
     }

@@ -41,6 +41,9 @@ struct Args {
     /// Desktop size to change to halfway
     #[arg(long, value_parser = size)]
     resize: Option<(u32, u32)>,
+    /// Put this text on the desktop's clipboard. Texts copied there are always printed
+    #[arg(long)]
+    copy: Option<String>,
     /// Pretend to be a slow viewer: wait this long before confirming each frame
     #[arg(long, default_value_t = 0)]
     ack_delay_ms: u64,
@@ -81,6 +84,9 @@ async fn main() -> Result<()> {
     let mut frames = client.frames();
     let mut acks = client.conn.open_uni().await?;
     let mut input = client.conn.open_uni().await?;
+    if let Some(t) = &a.copy {
+        write_msg(&mut acks, &ClientMsg::Clipboard(t.clone())).await?;
+    }
     let mut dump = a.dump.as_ref().map(std::fs::File::create).transpose()?;
 
     let (drag, text, clicks) = (a.drag, a.type_file.clone(), a.click.clone());
@@ -152,7 +158,12 @@ async fn main() -> Result<()> {
                 }
             }
             msg = slip_net::read_msg::<ServerMsg>(&mut client.control) => {
-                if let ServerMsg::Cursor(Some(_)) = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))? { cursors += 1 }
+                let msg = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))?;
+                match msg {
+                    ServerMsg::Cursor(Some(_)) => cursors += 1,
+                    ServerMsg::Clipboard(t) => println!("copied on the desktop: {} bytes, {:?}", t.len(), t.chars().take(60).collect::<String>()),
+                    _ => {}
+                }
             }
             f = frames.recv() => {
                 let f = f.context("connection lost")?;

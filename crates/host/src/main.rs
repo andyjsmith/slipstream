@@ -51,6 +51,9 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long)]
     remove_display: bool,
+    /// Do not share the clipboard
+    #[arg(long)]
+    no_clipboard: bool,
     /// Log speed and bandwidth once a second
     #[arg(long)]
     stats: bool,

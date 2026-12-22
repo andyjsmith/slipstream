@@ -73,6 +73,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         size: (u32::try_from(w)?, u32::try_from(h)?),
         capture: Box::new(move |sink| native::capture(source, &c, &mut Watch { sink, size: seen })),
         input: Box::new(move |rx| super::run_ei(eis, mapping_id, rx)),
+        clipboard: Box::new(slip_clipboard::wayland::run),
         set_mode: Box::new(move |m| {
             let size = set_mode(m, steady)?;
             // Older versions move a running stream to the new size by themselves, and end it if asked to.

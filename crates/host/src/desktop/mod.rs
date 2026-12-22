@@ -29,6 +29,7 @@ pub struct Mode {
     pub fps: u32,
 }
 
+pub type Clipboard = Box<dyn FnOnce(slip_clipboard::Incoming, slip_clipboard::Changed) -> Result<()> + Send>;
 type Job<T> = Box<dyn FnOnce(T) -> Result<()> + Send>;
 
 /// An open desktop. The jobs block and get a thread each.
@@ -37,6 +38,8 @@ pub struct Desktop {
     pub size: (u32, u32),
     pub capture: Job<Sink>,
     pub input: Job<UnboundedReceiver<ClientMsg>>,
+    /// Passes text between the clipboard and the viewer.
+    pub clipboard: Clipboard,
     /// Changes size and refresh rate. May take a moment.
     pub set_mode: Box<dyn FnMut(Mode) -> Result<()> + Send>,
     /// Whatever must stay alive for as long as the desktop is shared.

@@ -63,6 +63,9 @@ struct Host {
     /// Ways into the desktop being shared. They lead nowhere while there is none.
     mode: Mutex<std::sync::mpsc::Sender<Mode>>,
     input: Mutex<mpsc::UnboundedSender<ClientMsg>>,
+    paste: Mutex<mpsc::UnboundedSender<String>>,
+    /// The newest text copied on the desktop.
+    copied: Arc<watch::Sender<Arc<str>>>,
     cursor: watch::Receiver<Shape>,
     args: Args,
 }
@@ -123,6 +126,17 @@ fn attach(host: &Arc<Host>, desktop: Desktop, cursor: &Arc<watch::Sender<Shape>>
     let (input, input_rx) = mpsc::unbounded_channel();
     let run_input = desktop.input;
     spawn("input", Box::new(move || run_input(input_rx)))?;
+    if !host.args.no_clipboard {
+        let (paste, paste_rx) = mpsc::unbounded_channel();
+        let (run, copied) = (desktop.clipboard, host.copied.clone());
+        std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+            // Without it everything else still works.
+            if let Err(e) = run(paste_rx, Arc::new(move |t| drop(copied.send_replace(t.into())))) {
+                eprintln!("the clipboard is not shared: {e:#}");
+            }
+        })?;
+        *host.paste.lock().unwrap_or_else(|e| e.into_inner()) = paste;
+    }
     let (mode, mode_rx) = std::sync::mpsc::channel::<Mode>();
     let mut set_mode = desktop.set_mode;
     std::thread::Builder::new().name("mode".into()).spawn(move || {
@@ -192,6 +206,8 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
         wanted: Mutex::new(Mode { width, height, fps: args.fps.min(60) }),
         mode: Mutex::new(std::sync::mpsc::channel().0),
         input: Mutex::new(mpsc::unbounded_channel().0),
+        paste: Mutex::new(mpsc::unbounded_channel().0),
+        copied: Arc::new(watch::channel("".into()).0),
         cursor,
         args,
     });
@@ -368,13 +384,25 @@ async fn serve(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<Ho
     host.request_mode(hello.size, &hello.settings);
 
     let mut cursor = host.cursor.clone();
+    // Only what is copied from now on: connecting must not replace the viewer's clipboard.
+    let mut copied = host.copied.subscribe();
     let shapes = async {
+        cursor.mark_changed();
         loop {
-            let shape = cursor.borrow_and_update().clone();
-            if let Some(shape) = shape {
-                slip_net::write_msg(&mut control, &ServerMsg::Cursor(shape)).await?;
+            tokio::select! {
+                r = cursor.changed() => {
+                    r?;
+                    let shape = cursor.borrow_and_update().clone();
+                    if let Some(shape) = shape {
+                        slip_net::write_msg(&mut control, &ServerMsg::Cursor(shape)).await?;
+                    }
+                }
+                r = copied.changed() => {
+                    r?;
+                    let text = copied.borrow_and_update().to_string();
+                    slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?;
+                }
             }
-            cursor.changed().await?;
         }
         #[allow(unreachable_code)]
         anyhow::Ok(())
@@ -399,6 +427,11 @@ async fn serve(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<Ho
                         ClientMsg::Resize { width, height } => {
                             let s = *settings.lock().unwrap();
                             host.request_mode(Some((width, height)), &s);
+                        }
+                        ClientMsg::Clipboard(t) => {
+                            if t.len() <= slip_clipboard::MAX_TEXT {
+                                let _ = host.paste.lock().unwrap_or_else(|e| e.into_inner()).send(t);
+                            }
                         }
                         other => host.send_input(other),
                     }

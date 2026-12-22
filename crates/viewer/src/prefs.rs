@@ -8,11 +8,13 @@ pub struct Prefs {
     pub settings: Settings,
     /// Change the remote desktop's size along with the window.
     pub auto_resize: bool,
+    /// Keep the text on both clipboards the same.
+    pub clipboard: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), auto_resize: true }
+        Self { settings: Settings::default(), auto_resize: true, clipboard: true }
     }
 }
 
@@ -34,6 +36,7 @@ impl Prefs {
                 "exact" => set(&mut p.settings.exact, value),
                 "sound" => set(&mut p.settings.audio, value),
                 "auto_resize" => set(&mut p.auto_resize, value),
+                "clipboard" => set(&mut p.clipboard, value),
                 _ => {}
             }
         }
@@ -44,8 +47,8 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\n",
-            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize
+            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\n",
+            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard
         )
     }
 
@@ -75,7 +78,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { auto_resize: false, ..Default::default() };
+        let mut p = Prefs { auto_resize: false, clipboard: false, ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolour = red"), Prefs::default());

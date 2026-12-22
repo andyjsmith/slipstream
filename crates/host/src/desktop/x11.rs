@@ -45,6 +45,7 @@ pub fn open() -> Result<Desktop> {
         size: (g.width.into(), g.height.into()),
         capture: Box::new(move |sink| capture(sink, &rate)),
         input: Box::new(input),
+        clipboard: Box::new(slip_clipboard::x11::run),
         set_mode: Box::new(move |m| {
             fps.store(m.fps, Relaxed);
             set_size(m)

@@ -22,7 +22,7 @@ use windows::{
 const WM_CURSOR: u32 = WM_APP + 1;
 /// `lparam` is a `Box<String>`.
 const WM_TITLE: u32 = WM_APP + 2;
-/// `lparam` is a `Box<String>` with the reason.
+/// `lparam` is a `Box<String>` with the reason. `wparam` is 1 if connecting again makes sense.
 const WM_ENDED: u32 = WM_APP + 3;
 /// `wparam` and `lparam` are the picture's new width and height.
 const WM_PICTURE: u32 = WM_APP + 4;
@@ -32,6 +32,7 @@ const RESIZE_TIMER: usize = 1;
 struct State {
     hwnd: HWND,
     input: UnboundedSender<ClientMsg>,
+    retry: UnboundedSender<()>,
     on_resize: Box<dyn Fn((u32, u32))>,
     picture: (i32, i32),
     cursor: HCURSOR,
@@ -62,10 +63,13 @@ impl Handle {
         HWND(self.0 as *mut c_void)
     }
     fn post<T>(self, msg: u32, v: T) {
+        self.post_with(msg, 0, v);
+    }
+    fn post_with<T>(self, msg: u32, w: usize, v: T) {
         let p = Box::into_raw(Box::new(v));
         // SAFETY: the window procedure takes the box back; if posting fails it is freed here.
         unsafe {
-            if PostMessageW(Some(self.hwnd()), msg, WPARAM(0), LPARAM(p as isize)).is_err() {
+            if PostMessageW(Some(self.hwnd()), msg, WPARAM(w), LPARAM(p as isize)).is_err() {
                 drop(Box::from_raw(p));
             }
         }
@@ -82,6 +86,10 @@ impl Handle {
     }
     pub fn ended(self, why: String) {
         self.post(WM_ENDED, why);
+    }
+    /// Asks whether to connect again. The answer arrives on the channel given to [`create`].
+    pub fn stopped(self, why: String) {
+        self.post_with(WM_ENDED, 1, why);
     }
 }
 
@@ -146,7 +154,7 @@ pub fn connected(hwnd: HWND, picture: (u32, u32), asked: Option<(u32, u32)>, max
     show_menu_bar(hwnd);
 }
 
-pub fn create(prefs: Prefs, input: UnboundedSender<ClientMsg>, on_resize: Box<dyn Fn((u32, u32))>) -> Result<Handle> {
+pub fn create(prefs: Prefs, input: UnboundedSender<ClientMsg>, retry: UnboundedSender<()>, on_resize: Box<dyn Fn((u32, u32))>) -> Result<Handle> {
     // SAFETY: standard window creation, on the thread that later runs the message loop.
     unsafe {
         // Real pixels: Windows must not blur the picture by scaling it.
@@ -169,7 +177,7 @@ pub fn create(prefs: Prefs, input: UnboundedSender<ClientMsg>, on_resize: Box<dy
         place(hwnd, (1920, 1080));
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
-                hwnd, input, on_resize, picture: (1920, 1080), cursor: arrow,
+                hwnd, input, retry, on_resize, picture: (1920, 1080), cursor: arrow,
                 own_cursor: false, buttons: 0, fullscreen: None, focused: false,
                 prefs, max_fps: 0, sizing: false, asked: None,
             })
@@ -188,6 +196,7 @@ enum Action {
     Exact,
     Sound,
     AutoResize,
+    Clipboard,
     FullScreen,
     Close,
 }
@@ -245,6 +254,7 @@ unsafe fn build_menu(prefs: &Prefs, max_fps: u32, display_hz: u32, full: bool, b
     let view = CreatePopupMenu()?;
     add(view, "Full screen\tCtrl+Alt+Enter", full, Action::FullScreen)?;
     add(view, "Resize desktop with window", prefs.auto_resize, Action::AutoResize)?;
+    add(view, "Share clipboard", prefs.clipboard, Action::Clipboard)?;
     add(view, "Play sound", s.audio, Action::Sound)?;
     if !bar {
         AppendMenuW(view, MF_SEPARATOR, 0, None)?;
@@ -309,6 +319,10 @@ unsafe fn act(hwnd: HWND, a: Action) {
             Action::Exact => p.settings.exact ^= true,
             Action::Sound => p.settings.audio ^= true,
             Action::AutoResize => p.auto_resize ^= true,
+            Action::Clipboard => {
+                p.clipboard ^= true;
+                crate::app::SHARE_CLIPBOARD.store(p.clipboard, std::sync::atomic::Ordering::Relaxed);
+            }
             Action::FullScreen | Action::Close => return,
         }
         p.save();
@@ -546,8 +560,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_TITLE => drop(SetWindowTextW(hwnd, &HSTRING::from(*Box::from_raw(lp.0 as *mut String)))),
         WM_ENDED => {
             let why = *Box::from_raw(lp.0 as *mut String);
-            MessageBoxW(Some(hwnd), &HSTRING::from(why), w!("Slipstream"), MB_OK | MB_ICONINFORMATION);
-            let _ = DestroyWindow(hwnd);
+            let buttons = if wp.0 == 1 { MB_RETRYCANCEL } else { MB_OK };
+            if MessageBoxW(Some(hwnd), &HSTRING::from(why), w!("Slipstream"), buttons | MB_ICONINFORMATION) == IDRETRY {
+                with(|s| s.retry.send(()));
+            } else {
+                let _ = DestroyWindow(hwnd);
+            }
         }
         WM_DESTROY => PostQuitMessage(0),
         _ => return DefWindowProcW(hwnd, msg, wp, lp),

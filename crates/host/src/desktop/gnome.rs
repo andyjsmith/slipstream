@@ -43,6 +43,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let eis: wire::OwnedFd = session.call("ConnectToEIS", &(Options::new(),)).await.context("no input access")?;
     let eis = OwnedFd::from(eis);
 
+    let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
     let size = (1920, 1080);
     let control = CaptureControl::default();
     let source = Source { fd: None, node, serial: None, max_fps: fps, size: Some(size) };
@@ -52,10 +53,67 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         size,
         capture: Box::new(move |mut sink| native::capture(source, &c, &mut sink)),
         input: Box::new(move |rx| super::run_ei(eis, mapping_id, rx)),
+        clipboard: Box::new(move |rx, changed| rt.block_on(clipboard(clip, rx, changed))),
         set_mode: Box::new(move |m: Mode| {
             ensure!(control.request((m.width, m.height), m.fps), "the capture is not running yet");
             Ok(())
         }),
         keep: Box::new((bus, session, casting, stream)),
     })
+}
+
+/// The clipboard through the remote control session: whoever pastes our text asks for it when it is needed.
+async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incoming, changed: slip_clipboard::Changed) -> Result<()> {
+    const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+    let mut owner = session.receive_signal("SelectionOwnerChanged").await?;
+    let mut wanted = session.receive_signal("SelectionTransfer").await?;
+    session.call::<_, _, ()>("EnableClipboard", &(Options::new(),)).await.context("GNOME does not share its clipboard")?;
+    let mut text = String::new();
+    // GNOME starts by telling what is there already.
+    let start = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            new = incoming.recv() => {
+                let Some(new) = new else { return Ok(()) };
+                text = new;
+                let options = Options::from([("mime-types", Variant::from(&TEXT[..]))]);
+                session.call::<_, _, ()>("SetSelection", &(options,)).await?;
+            }
+            msg = owner.next() => {
+                let msg = msg.context("GNOME closed the session")?;
+                let info: HashMap<String, OwnedVariant> = msg.body().deserialize()?;
+                let ours = info.get("session-is-owner").is_some_and(|v| bool::try_from(v).unwrap_or(false));
+                // A list, which some versions wrap in a structure.
+                let kinds = info.get("mime-types").map(|v| v.to_string()).unwrap_or_default();
+                let Some(kind) = TEXT.iter().find(|t| kinds.contains(&format!("\"{t}\""))) else { continue };
+                if ours || start.elapsed() < Duration::from_millis(500) {
+                    continue;
+                }
+                let fd: wire::OwnedFd = match session.call("SelectionRead", &(*kind,)).await {
+                    Ok(fd) => fd,
+                    Err(e) => {
+                        eprintln!("clipboard: {e}");
+                        continue;
+                    }
+                };
+                let changed = changed.clone();
+                std::thread::spawn(move || {
+                    if let Some(t) = slip_clipboard::read_text(std::fs::File::from(OwnedFd::from(fd))) {
+                        changed(t);
+                    }
+                });
+            }
+            msg = wanted.next() => {
+                let (_, serial): (String, u32) = msg.context("GNOME closed the session")?.body().deserialize()?;
+                let fd: wire::OwnedFd = session.call("SelectionWrite", &(serial,)).await?;
+                let text = text.clone();
+                let done = tokio::task::spawn_blocking(move || {
+                    use std::io::Write;
+                    std::fs::File::from(OwnedFd::from(fd)).write_all(text.as_bytes()).is_ok()
+                });
+                let ok = done.await?;
+                session.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await?;
+            }
+        }
+    }
 }

@@ -13,7 +13,7 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const ALPN: &[u8] = b"slip/2";
 /// Addresses may be written as slip://host or slip://host:port.
 pub const SCHEME: &str = "slip://";
@@ -82,6 +82,8 @@ pub enum ServerMsg {
     Rejected(String),
     /// `None` hides the cursor.
     Cursor(Option<CursorImage>),
+    /// New text on the desktop's clipboard.
+    Clipboard(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +95,7 @@ pub enum MouseButton {
     Forward,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     /// Position across the desktop, 0..=65535 on each axis.
     MouseMove { x: u16, y: u16 },
@@ -110,6 +112,8 @@ pub enum ClientMsg {
     Settings(Settings),
     /// Ask for another desktop size. The pictures that follow say what it became.
     Resize { width: u32, height: u32 },
+    /// New text on the viewer's clipboard.
+    Clipboard(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

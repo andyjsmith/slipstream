@@ -41,6 +41,7 @@ pub fn open(fps: u32) -> Result<Desktop> {
         name: "Windows",
         size: ((r.right - r.left) as u32, (r.bottom - r.top) as u32),
         capture: Box::new(move |sink| capture(sink, &rate)),
+        clipboard: Box::new(slip_clipboard::windows::run),
         input: Box::new(input),
         set_mode: Box::new(move |m| {
             fps.store(m.fps, Relaxed);
