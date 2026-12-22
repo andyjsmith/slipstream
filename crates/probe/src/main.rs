@@ -16,7 +16,10 @@ struct Args {
     /// Hold the left button at this point and drag in circles, as "x,y" in 0..1
     #[arg(long, value_parser = point)]
     drag: Option<(f32, f32)>,
-    /// Click here and type "echo ok > FILE", to prove that the keyboard works
+    /// Click these points one after another, as "x,y" in 0..1
+    #[arg(long, value_parser = point)]
+    click: Vec<(f32, f32)>,
+    /// Click the middle and type "echo ok > FILE", to prove that the keyboard works
     #[arg(long)]
     type_file: Option<String>,
     /// Write the received H.264 stream to this file
@@ -80,10 +83,17 @@ async fn main() -> Result<()> {
     let mut input = client.conn.open_uni().await?;
     let mut dump = a.dump.as_ref().map(std::fs::File::create).transpose()?;
 
-    let (drag, text) = (a.drag, a.type_file.clone());
+    let (drag, text, clicks) = (a.drag, a.type_file.clone(), a.click.clone());
     tokio::spawn(async move {
         let click = |pressed| ClientMsg::MouseButton { button: MouseButton::Left, pressed };
         tokio::time::sleep(Duration::from_millis(500)).await;
+        for (x, y) in clicks {
+            for m in [at(x, y), click(true), click(false)] {
+                write_msg(&mut input, &m).await?;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         if let Some(file) = text {
             write_msg(&mut input, &at(0.5, 0.5)).await?;
             write_msg(&mut input, &click(true)).await?;
@@ -142,7 +152,7 @@ async fn main() -> Result<()> {
                 }
             }
             msg = slip_net::read_msg::<ServerMsg>(&mut client.control) => {
-                if let ServerMsg::Cursor(Some(_)) = msg?.context("host ended the session")? { cursors += 1 }
+                if let ServerMsg::Cursor(Some(_)) = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))? { cursors += 1 }
             }
             f = frames.recv() => {
                 let f = f.context("connection lost")?;

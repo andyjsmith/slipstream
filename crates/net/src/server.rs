@@ -54,7 +54,7 @@ pub async fn accept(incoming: Incoming, id: &Identity, info: &StreamInfo) -> Res
             Ok(Accepted { conn, control, hello })
         }
         Ok(Err(e)) | Err(e) => {
-            conn.close(1u32.into(), b"rejected");
+            conn.close(crate::close::REJECTED.into(), b"rejected");
             Err(e)
         }
     }

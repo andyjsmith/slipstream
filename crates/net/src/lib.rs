@@ -13,6 +13,17 @@ pub use server::{accept, listen, send_frame, Accepted};
 
 use std::{sync::Arc, time::Duration};
 
+/// Why a connection was closed on purpose.
+pub mod close {
+    pub const DONE: u32 = 0;
+    pub const REJECTED: u32 = 1;
+    /// Another viewer took over.
+    pub const REPLACED: u32 = 2;
+    pub const ERROR: u32 = 3;
+    /// Someone ended the sharing on the desktop itself.
+    pub const STOPPED: u32 = 4;
+}
+
 /// A decoded frame envelope as it arrived from the host.
 pub struct Frame {
     pub header: slip_proto::FrameHeader,
