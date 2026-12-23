@@ -1,4 +1,7 @@
-# Roadmap
+---
+title: Roadmap
+description: What is missing, what is slower than it should be, and what needs more testing.
+---
 
 ## Missing, most useful first
 
@@ -11,6 +14,7 @@
   that nobody sits at.
 - **Lossy networks.** The bandwidth follows the speed of the link and loss is repaired, but every repair takes a round trip.
 - **Scaling for high-DPI viewers** on X11 desktops. GNOME, KDE and Windows scale.
+- **Logging out** of a GNOME desktop that Slipstream started. It has to be ended [from a terminal](/slipstream/host/linux/#ending-a-desktop).
 - File transfer, microphone, printers, USB, touch and pen.
 - Encoding on a GPU, newer codecs, and full color detail while things move. In a first comparison at 1080p on 4 cores, AV1 (libaom)
   needed a half to a fifth of x264's bandwidth and VP9 about 60-80%, but took 7-9 and 5-7 ms for a picture instead of 2.

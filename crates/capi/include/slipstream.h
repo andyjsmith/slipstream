@@ -1,7 +1,8 @@
 /* Slipstream: shows a remote desktop, or a virtual machine's own screen, inside any program.
  *
  * The library connects, logs in, decodes and plays sound. It hands over ready pictures and takes keys, mouse and
- * clipboard texts. How to use it: docs/library.md
+ * clipboard texts. How to use it:
+ * https://andyjsmith.github.io/slipstream/technical/library/
  *
  * Every function may be called from any thread. The callbacks come from the library's own threads: hand their
  * content over to the thread that draws, and return soon. Pointers in them are valid until they return. */

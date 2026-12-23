@@ -1,4 +1,7 @@
-# Slipstream inside other programs
+---
+title: Slipstream in other programs
+description: Starting the viewer from other programs, or putting a remote desktop into your own window with libslipstream.
+---
 
 `libslipstream` puts a Slipstream desktop, or a virtual machine's own screen on Proxmox, into any program. It connects, logs in, decodes and plays sound. The program gets ready pictures to draw and passes on keys, mouse and clipboard texts.
 
@@ -21,7 +24,7 @@ The first line of the standard input is the password. On Proxmox that may also b
 
 ## The C library
 
-A release has `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](../crates/capi/include/slipstream.h) and an example. To build it here:
+A release has `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/include/slipstream.h) and an example. To build it here:
 
 ```
 cargo build --release -p slip-capi     # target/release/libslipstream.so or .dylib
@@ -47,7 +50,7 @@ slip_key_scancode(c, 0x1e, true);
 slip_close(c);
 ```
 
-[shot.c](../crates/capi/examples/shot.c) is a complete program that saves a picture and types.
+[shot.c](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/examples/shot.c) is a complete program that saves a picture and types.
 
 Things to know:
 
@@ -71,6 +74,6 @@ The library is under the MIT license, unlike the host, so programs under any lic
 | `slip-net` | QUIC: dialing, recognizing hosts, logging in, receiving frames |
 | `slip-client` | What the viewer and the C library share: reconnecting, questions, decoding, sound |
 
-`slip-client::link::start` runs a whole connection and reports events. `slip-client::canvas::Canvas` turns frames into BGRA pictures. The [probe](../crates/probe/src/main.rs) is a small program that uses `slip-net` alone.
+`slip-client::link::start` runs a whole connection and reports events. `slip-client::canvas::Canvas` turns frames into BGRA pictures. The [probe](https://github.com/andyjsmith/slipstream/blob/main/crates/probe/src/main.rs) is a small program that uses `slip-net` alone.
 
-The crates are not on crates.io, and their interfaces may still change. What goes over the network is in [protocol.md](protocol.md).
+The crates are not on crates.io, and their interfaces may still change. What goes over the network is in [the protocol](/slipstream/technical/protocol/).

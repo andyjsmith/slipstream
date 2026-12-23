@@ -1,8 +1,11 @@
-# The protocol
+---
+title: The protocol
+description: What goes over the network, for people who write another client or host.
+---
 
-What goes over the network, for people who write another client or host. It is version 5 and still changes: both sides must have the same protocol version, whatever release they are. The number goes up whenever a change would make the two sides misread each other. The definitions are in [slip-proto](../crates/proto/src/lib.rs), and the code there decides if this page and it disagree.
+What goes over the network, for people who write another client or host. It is version 5 and still changes: both sides must have the same protocol version, whatever release they are. The number goes up whenever a change would make the two sides misread each other. The definitions are in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs), and the code there decides if this page and it disagree.
 
-Most programs do not need this. [The library](library.md) does all of it.
+Most programs do not need this. [The library](/slipstream/technical/library/) does all of it.
 
 ## Connection
 
@@ -81,7 +84,65 @@ A still desktop sends nothing at all.
 | 1 | Refused | See `Rejected` |
 | 2 | Another client took over | Ask before going back, or two clients fight over the desktop |
 | 3 | An error | Connect again |
-| 4 | Somebody stopped the sharing, or the machine was switched off | Ask |
+| 4 | Somebody stopped the sharing or logged out, or the machine was switched off | Ask |
 | 5 | No longer allowed | Show the reason, stop |
+| 6 | No protocol version in common. The reason is the host's version, such as `5 0.1.0` | Say which side to update |
 
 If the connection simply dies, connect again with the same login.
+
+## All messages
+
+In the order of their numbers, with the fields in the order in which they are sent. `u32?` stands for an option, and `[…]` for a list.
+
+**From the client, once: `ClientHello`**
+
+| Field | Type | |
+| --- | --- | --- |
+| `version` | u32 | 5 |
+| `machine` | text | A virtual machine, or empty |
+| `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
+| `codecs` | [`Codec`] | 0 is H.264 |
+| `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool |
+| `screens` | [`ScreenMode`] | `x` i32, `y` i32, `width` u32, `height` u32, `scale` u32 in percent. An empty list keeps what is there |
+
+**From the host: `ServerMsg`**
+
+| No. | Message | Fields |
+| --- | --- | --- |
+| 0 | `Welcome` | `max_fps` u32, `codec`, `max_screens` u32, `host` text, `desktop` text |
+| 1 | `Rejected` | `kind` (0 `Login`, 1 `Other`), `why` text |
+| 2 | `Wait` | text to show |
+| 3 | `Handoff` | `token` 32 bytes, `fingerprint` 32 bytes |
+| 4 | `Cursor` | an option of: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
+| 5 | `Clipboard` | text |
+
+**From the client: `ClientMsg`**
+
+| No. | Message | Fields |
+| --- | --- | --- |
+| 0 | `MouseMove` | `screen` u8, `x` u16, `y` u16 |
+| 1 | `MouseButton` | `button` (0 left, 1 right, 2 middle, 3 back, 4 forward), `pressed` bool |
+| 2 | `Wheel` | `dx` i32, `dy` i32 |
+| 3 | `Key` | `code` u16, `pressed` bool |
+| 4 | `ReleaseAll` | |
+| 5 | `Ack` | `screen` u8, `seq` u64 |
+| 6 | `RequestKeyframe` | `screen` u8 |
+| 7 | `Settings` | as in `ClientHello` |
+| 8 | `Screens` | [`ScreenMode`] |
+| 9 | `Clipboard` | text |
+| 10 | `MouseMotion` | `dx` i32, `dy` i32. Only with `slip/5+motion` |
+
+**From the host, before each picture: `FrameHeader`**
+
+| Field | Type | |
+| --- | --- | --- |
+| `screen` | u8 | |
+| `seq` | u64 | Counts up from 0 on each screen |
+| `keyframe` | bool | |
+| `host_us` | u32 | Microseconds from the desktop drawing the picture to sending it |
+| `width`, `height` | u32 | |
+| `video_len` | u32 | Bytes of video that follow |
+| `changed` | bytes | Runs of blocks, see above |
+| `tiles` | [`Tile`] | `x` u32, `y` u32, `w` u32, `h` u32 |
+
+**Limits.** Up to 4 screens, each from 320×200 to 7680×4320 with even numbers. `scale` is between 100 and 500 percent.

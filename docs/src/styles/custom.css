@@ -1,0 +1,11 @@
+/* The viewer's own blue. */
+:root {
+  --sl-color-accent-low: #10264f;
+  --sl-color-accent: #2f7bf5;
+  --sl-color-accent-high: #b9d3ff;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d5e4ff;
+  --sl-color-accent: #1f66dd;
+  --sl-color-accent-high: #0f3579;
+}

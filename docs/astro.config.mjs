@@ -1,0 +1,46 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import linksValidator from 'starlight-links-validator';
+
+const repo = 'https://github.com/andyjsmith/slipstream';
+
+export default defineConfig({
+  site: 'https://andyjsmith.github.io',
+  base: '/slipstream',
+  trailingSlash: 'always',
+  integrations: [
+    starlight({
+      title: 'Slipstream',
+      description: 'Remote desktop for Linux and Windows machines without a GPU',
+      logo: { src: './src/assets/logo.png', alt: '' },
+      favicon: '/favicon.png',
+      social: [{ icon: 'github', label: 'GitHub', href: repo }],
+      editLink: { baseUrl: `${repo}/edit/main/docs/` },
+      lastUpdated: true,
+      customCss: ['./src/styles/custom.css'],
+      plugins: [linksValidator()],
+      sidebar: [
+        { label: 'Start here', items: ['start/overview', 'start/quick-start'] },
+        {
+          label: 'Using the viewer',
+          items: ['viewer/connecting', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/command-line', 'viewer/troubleshooting'],
+        },
+        {
+          label: 'Running a host',
+          items: [
+            'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/proxmox',
+            'host/performance', 'host/security', 'host/options', 'host/troubleshooting',
+          ],
+        },
+        {
+          label: 'How it works',
+          items: [
+            'technical/architecture', 'technical/protocol', 'technical/video', 'technical/linux', 'technical/software-rendering',
+            'technical/windows', 'technical/library', 'technical/building',
+          ],
+        },
+        { label: 'Project', items: ['project/roadmap', 'project/license'] },
+      ],
+    }),
+  ],
+});
