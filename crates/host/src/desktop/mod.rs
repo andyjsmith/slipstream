@@ -7,6 +7,8 @@ mod ei_input;
 #[cfg(target_os = "linux")]
 mod gnome;
 #[cfg(target_os = "linux")]
+mod gnome_input;
+#[cfg(target_os = "linux")]
 mod gnome_session;
 #[cfg(target_os = "linux")]
 mod kde;

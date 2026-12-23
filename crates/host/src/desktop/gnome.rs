@@ -1,7 +1,10 @@
 //! GNOME on Wayland, through Mutter's own interfaces, which GNOME's built-in remote desktop uses too.
 //! They offer a virtual screen that takes the size the capture asks for.
 
-use super::{nearest_scale, one_screen, scaled_places, Desktop, Mapping, ScreenMode};
+use super::{
+    gnome_input::{Input, Place, Places},
+    nearest_scale, one_screen, scaled_places, Desktop, Mapping, ScreenMode,
+};
 use crate::{
     native::{self, CaptureControl, Source},
     Sinks,
@@ -12,7 +15,7 @@ use std::{
     collections::HashMap,
     os::fd::OwnedFd,
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zbus::{
     wire::{self, OwnedObjectPath, OwnedVariant, Variant},
@@ -37,26 +40,28 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
 
     let cast = Proxy::new(&bus, CAST, "/org/gnome/Mutter/ScreenCast", CAST).await?;
     let options = Options::from([("remote-desktop-session-id", Variant::from(id.as_str()))]);
-    let path: OwnedObjectPath = cast.call("CreateSession", &(options,)).await.context("GNOME refused screen sharing")?;
-    let casting = Proxy::new(&bus, CAST, path, "org.gnome.Mutter.ScreenCast.Session").await?;
+    let casting = new_session(&bus, &cast, options).await?;
     let first = Stream::record(&bus, &casting).await?;
     let mut added = first.proxy.receive_signal("PipeWireStreamAdded").await?;
     session.call::<_, _, ()>("Start", &()).await.context("GNOME did not start sharing")?;
     let node = node(&mut added).await?;
-    let eis: wire::OwnedFd = session
-        .call("ConnectToEIS", &(Options::new(),))
-        .await
-        .map_err(|e| anyhow::anyhow!("GNOME gives no input access, which needs GNOME 45 or newer: {e}"))?;
-    let eis = OwnedFd::from(eis);
+    let eis = match session.call::<_, _, wire::OwnedFd>("ConnectToEIS", &(Options::new(),)).await {
+        Ok(fd) => Some(OwnedFd::from(fd)),
+        // Before GNOME 45, every movement and key is a call.
+        Err(e) if matches!(zbus::fdo::Error::from(e.clone()), zbus::fdo::Error::UnknownMethod(_)) => None,
+        Err(e) => return Err(e).context("no input access"),
+    };
 
     let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
     let size = (1920, 1080);
     let source = Source { fd: None, node, serial: None, max_fps: fps, size: Some(size) };
     let mapping = Mapping::new(Mutex::new(vec![(first.mapping_id.clone(), (0, 0))]));
     let (c, map) = (first.control.clone(), mapping.clone());
+    let places = Places::default();
+    let by_calls = Input::new(session.clone(), first.proxy.path().to_string(), places.clone());
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps, borrowed };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, top_fps: fps, borrowed, opened: Instant::now() };
     let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
@@ -66,13 +71,21 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
         input: Box::new(move |rx| {
             // GNOME 46 crashes if input asks where a screen is that is not there yet.
             let _ = input_rt.block_on(arrival(&input_bus, 1));
-            super::run_ei(eis, map, rx)
+            match eis {
+                Some(eis) => super::run_ei(eis, map, rx),
+                None => input_rt.block_on(by_calls.run(rx)),
+            }
         }),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
         set_mode: Box::new(move |want, fps| rt.block_on(screens.set(want, fps))),
         alone: borrowed,
         keep: Box::new((bus, session, casting)),
     })
+}
+
+async fn new_session(bus: &Connection, cast: &Proxy<'_>, options: Options<'_>) -> Result<Proxy<'static>> {
+    let path: OwnedObjectPath = cast.call("CreateSession", &(options,)).await.context("GNOME refused screen sharing")?;
+    Ok(Proxy::new(bus, CAST, path, "org.gnome.Mutter.ScreenCast.Session").await?)
 }
 
 async fn node(added: &mut SignalStream<'_>) -> Result<u32> {
@@ -85,6 +98,8 @@ struct Stream {
     proxy: Proxy<'static>,
     mapping_id: Option<String>,
     control: CaptureControl,
+    /// Before GNOME 45, only whole sessions can be stopped, so every further screen gets one.
+    own_session: Option<Proxy<'static>>,
 }
 
 impl Stream {
@@ -95,7 +110,7 @@ impl Stream {
         let proxy = Proxy::new(bus, CAST, path, "org.gnome.Mutter.ScreenCast.Stream").await?;
         let params: HashMap<String, OwnedVariant> = proxy.get_property("Parameters").await.unwrap_or_default();
         let mapping_id = params.get("mapping-id").and_then(|v| String::try_from(v.clone()).ok());
-        Ok(Self { proxy, mapping_id, control: CaptureControl::default() })
+        Ok(Self { proxy, mapping_id, control: CaptureControl::default(), own_session: None })
     }
 }
 
@@ -105,10 +120,14 @@ struct Screens {
     casting: Proxy<'static>,
     streams: Vec<Stream>,
     mapping: Mapping,
+    /// GNOME before version 45, and where the pointer finds the screens in it.
+    old: bool,
+    places: Places,
     sinks: Arc<OnceLock<Sinks>>,
     /// GNOME never changes the rate that a screen starts with.
     top_fps: u32,
     borrowed: bool,
+    opened: Instant,
 }
 
 /// Name, width, height, rate, preferred scale, possible scales and more.
@@ -117,20 +136,32 @@ type Named = (String, String, String, String);
 type Monitor = (Named, Vec<MonitorMode>, HashMap<String, OwnedVariant>);
 type Logical = (i32, i32, f64, u32, bool, Vec<Named>, HashMap<String, OwnedVariant>);
 
-async fn state(bus: &Connection) -> Result<(Proxy<'static>, u32, Vec<Monitor>, Vec<Logical>)> {
+struct State {
+    display: Proxy<'static>,
+    serial: u32,
+    /// Ours, in the order in which they came.
+    monitors: Vec<Monitor>,
+    places: Vec<Logical>,
+    /// Older versions place screens by their pixels whatever the scale is, and do not let anyone change that.
+    in_pixels: bool,
+}
+
+async fn state(bus: &Connection) -> Result<State> {
     const DISPLAY: &str = "org.gnome.Mutter.DisplayConfig";
     let p = Proxy::new(bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
-    let (serial, mut monitors, places, _): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) =
+    let (serial, mut monitors, places, more): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) =
         p.call("GetCurrentState", &()).await?;
     monitors.retain(|m| m.0 .1 == "MetaVendor");
     monitors.sort_by(|a, b| a.0 .3.cmp(&b.0 .3));
-    Ok((p, serial, monitors, places))
+    let changeable = more.get("supports-changing-layout-mode").is_some_and(|v| bool::try_from(v).unwrap_or(false));
+    let in_pixels = !changeable && more.get("layout-mode").is_some_and(|v| u32::try_from(v) == Ok(2));
+    Ok(State { display: p, serial, monitors, places, in_pixels })
 }
 
 /// Waits until GNOME has this many of our screens. They come with their first picture.
 async fn arrival(bus: &Connection, count: usize) -> Result<()> {
     for _ in 0..500 {
-        if state(bus).await?.2.len() == count {
+        if state(bus).await?.monitors.len() == count {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -141,9 +172,12 @@ async fn arrival(bus: &Connection, count: usize) -> Result<()> {
 impl Screens {
     async fn set(&mut self, want: &[ScreenMode], fps: u32) -> Result<()> {
         let sinks = self.sinks.get().context("the capture is not running yet")?.clone();
+        if self.old && !self.borrowed {
+            self.greeted().await;
+        }
         while self.streams.len() > want.len().max(1) {
             if let Some(old) = self.streams.pop() {
-                old.proxy.call::<_, _, ()>("Stop", &()).await.context("GNOME kept a screen")?;
+                old.own_session.as_ref().unwrap_or(&old.proxy).call::<_, _, ()>("Stop", &()).await.context("GNOME kept a screen")?;
             }
         }
         for (s, m) in self.streams.iter().zip(want) {
@@ -152,9 +186,16 @@ impl Screens {
         // One after another, as GNOME numbers them in this order.
         for (i, m) in want.iter().enumerate().skip(self.streams.len()) {
             arrival(&self.bus, i).await?;
-            let s = Stream::record(&self.bus, &self.casting).await?;
+            let own_session = if self.old {
+                let cast = Proxy::new(&self.bus, CAST, "/org/gnome/Mutter/ScreenCast", CAST).await?;
+                Some(new_session(&self.bus, &cast, Options::new()).await?)
+            } else {
+                None
+            };
+            let mut s = Stream::record(&self.bus, own_session.as_ref().unwrap_or(&self.casting)).await?;
             let mut added = s.proxy.receive_signal("PipeWireStreamAdded").await?;
-            s.proxy.call::<_, _, ()>("Start", &()).await.context("GNOME did not share another screen")?;
+            own_session.as_ref().unwrap_or(&s.proxy).call::<_, _, ()>("Start", &()).await.context("GNOME did not share another screen")?;
+            s.own_session = own_session;
             let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: self.top_fps, size: Some((m.width, m.height)) };
             let (control, mut sink) = (s.control.clone(), sinks.on(i));
             std::thread::Builder::new().name(format!("capture {i}")).spawn(move || {
@@ -165,10 +206,17 @@ impl Screens {
         }
         *self.mapping.lock().unwrap_or_else(|e| e.into_inner()) = self.streams.iter().map(|s| (s.mapping_id.clone(), (0, 0))).collect();
         self.arrange(want).await?;
+        if self.old {
+            // It arranges the screens by itself a moment after their sizes changed, without our scale.
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                self.arrange(want).await?;
+            }
+        }
         // With only virtual screens left, GNOME 50 forgets to tell the hardware, and the last picture stays on the monitor.
         // Saving power switches everything off, and what is not in use stays off afterward.
         if self.borrowed && crate::seat::screens_on() {
-            let display = state(&self.bus).await?.0;
+            let display = state(&self.bus).await?.display;
             display.set_property("PowerSaveMode", 3i32).await.context("GNOME kept the screen on")?;
             tokio::time::sleep(Duration::from_millis(200)).await;
             display.set_property("PowerSaveMode", 0i32).await.context("GNOME did not come back")?;
@@ -176,10 +224,20 @@ impl Screens {
         Ok(())
     }
 
+    /// Waits for the end of the animation that old versions start with. If a screen comes or changes
+    /// its size in the middle of it, it never ends, and GNOME ignores the mouse until then. Only its log tells.
+    async fn greeted(&self) {
+        let Some(log) = std::env::var_os("SLIP_DIR").map(|d| std::path::Path::new(&d).join("logs/gnome-shell")) else { return };
+        let ended = || std::fs::read(&log).map_or(true, |l| String::from_utf8_lossy(&l).contains("GNOME Shell started at"));
+        while self.opened.elapsed() < Duration::from_secs(15) && !ended() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Puts the screens where the viewer has them, with its scale.
     async fn arrange(&self, want: &[ScreenMode]) -> Result<()> {
         for _ in 0..100 {
-            let (display, serial, monitors, places) = state(&self.bus).await?;
+            let State { display, serial, monitors, places, in_pixels } = state(&self.bus).await?;
             let modes: Vec<_> = monitors
                 .iter()
                 .zip(want)
@@ -191,7 +249,16 @@ impl Screens {
                 continue;
             }
             let scales: Vec<_> = modes.iter().zip(want).map(|(m, w)| nearest_scale(w.scale, &m.5, m.4)).collect();
-            let at = scaled_places(want, &scales);
+            let units = if in_pixels { vec![1.0; scales.len()] } else { scales.clone() };
+            let at = scaled_places(want, &units);
+            *self.places.lock().unwrap_or_else(|e| e.into_inner()) = (0..want.len())
+                .map(|i| Place {
+                    x: f64::from(at[i].0 - at[0].0),
+                    y: f64::from(at[i].1 - at[0].1),
+                    width: f64::from(want[i].width) / units[i],
+                    height: f64::from(want[i].height) / units[i],
+                })
+                .collect();
             // Real screens are not in the arrangement, which turns them off for as long as ours are there.
             let same = places.len() == want.len() && monitors.iter().enumerate().all(|(i, m)| {
                 places.iter().any(|p| (p.0, p.1) == at[i] && (p.2 - scales[i]).abs() < 0.01 && p.4 == (i == 0) && p.5.first() == Some(&m.0))
@@ -207,7 +274,7 @@ impl Screens {
                 .collect();
             const FOR_NOW: u32 = 1;
             // A size may have changed since, which GNOME refuses. The next round will know.
-            let logical = Options::from([("layout-mode", Variant::from(1u32))]);
+            let logical = if in_pixels { Options::new() } else { Options::from([("layout-mode", Variant::from(1u32))]) };
             match display.call::<_, _, ()>("ApplyMonitorsConfig", &(serial, FOR_NOW, config, logical)).await {
                 Ok(()) => return Ok(()),
                 Err(e) if e.to_string().contains("stale") => {}

@@ -41,6 +41,9 @@ struct Args {
     /// How many times
     #[arg(long, default_value_t = 100)]
     pushes: u32,
+    /// Turn the mouse wheel by this many notches after the clicks; more than 0 is down
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    wheel: i32,
     /// Which screen to click and drag on
     #[arg(long, default_value_t = 0)]
     on: u8,
@@ -154,7 +157,7 @@ async fn main() -> Result<()> {
     let (drag_seconds, drag_to) = (a.drag_seconds, a.drag_to);
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
     let (push, pushes, motion) = (a.push, a.pushes, client.motion);
-    let middle = a.type_file.is_some();
+    let (middle, wheel) = (a.type_file.is_some(), a.wheel);
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
     tokio::spawn(async move {
         let click = |pressed| ClientMsg::MouseButton { button: MouseButton::Left, pressed };
@@ -168,6 +171,10 @@ async fn main() -> Result<()> {
         }
         for (code, pressed) in chord.iter().map(|c| (*c, true)).chain(chord.iter().rev().map(|c| (*c, false))) {
             write_msg(&mut input, &ClientMsg::Key { code, pressed }).await?;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        for _ in 0..wheel.abs() {
+            write_msg(&mut input, &ClientMsg::Wheel { dx: 0, dy: wheel.signum() * 120 }).await?;
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
         if let Some((dx, dy)) = push {
