@@ -264,7 +264,7 @@ impl Screen {
                     )).color(BAD));
                 } else {
                     title(ui, "First time here");
-                    ui.label(format!("{} has not been used from this computer before. On it, \"slip-host --show-key\" shows the same identity:", self.address));
+                    ui.label(format!("{} has not been used from this computer before. On it, \"slip-host --show-key\", run as administrator or with sudo, shows the same identity:", self.address));
                 }
                 ui.add_space(4.0);
                 Frame::new().fill(FIELD).corner_radius(6).inner_margin(Margin::same(10)).show(ui, |ui| {

@@ -47,7 +47,7 @@ pub struct Args {
     /// Where the host's certificate and pairing token are kept
     #[arg(long)]
     config_dir: Option<PathBuf>,
-    /// Print the pairing key for the viewer and exit
+    /// Print the pairing key for the viewer and exit. With administrator rights, that of the service
     #[arg(long)]
     show_key: bool,
     /// Install the virtual display from this folder and exit. Needs administrator rights
@@ -172,6 +172,19 @@ fn config_dir() -> anyhow::Result<PathBuf> {
     Ok(base.ok_or_else(|| anyhow::anyhow!("no home directory: pass --config-dir"))?.join("slip-host"))
 }
 
+#[cfg(target_os = "linux")]
+const SERVICE_DIR: &str = "/var/lib/slip-host";
+
+/// Where the service keeps its identity, if this system has one.
+fn service_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return Some(SERVICE_DIR.into());
+    #[cfg(windows)]
+    return std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("Slipstream"));
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
+}
+
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     #[cfg(windows)]
@@ -214,13 +227,22 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(target_os = "linux")]
     if args.service {
-        let dir = args.config_dir.clone().unwrap_or("/var/lib/slipstream".into());
+        let dir = args.config_dir.clone().unwrap_or(SERVICE_DIR.into());
         let id = slip_net::Identity::load_or_create(&dir)?;
         return tokio::runtime::Runtime::new()?.block_on(service::run(args, id));
     }
-    let dir = args.config_dir.clone().map_or_else(config_dir, Ok)?;
+    // With an administrator's rights, the key is that of the service, which viewers see. Others cannot read it.
+    let service = service_dir().filter(|_| args.show_key && args.config_dir.is_none());
+    let readable = service.as_ref().is_some_and(|d| std::fs::File::open(d.join("host.key")).is_ok());
+    if service.as_ref().is_some_and(|d| d.exists()) && !readable {
+        eprintln!("This is the key of a host that you start yourself. For that of the service, run this as administrator (on Linux with sudo).");
+    }
+    let dir = service.filter(|_| readable).or_else(|| args.config_dir.clone()).map_or_else(config_dir, Ok)?;
     let id = slip_net::Identity::load_or_create(&dir)?;
     if args.show_key {
+        // Grouped as the viewer shows it. Apart from the key, so that scripts get only that.
+        let hex: Vec<_> = id.pairing_key().fingerprint.chunks(2).map(|b| format!("{:02x}{:02x}", b[0], b[1])).collect();
+        eprintln!("Identity, as viewers show it:\n  {}\n  {}\nPairing key, which gives access and is secret:", hex[..8].join(" "), hex[8..].join(" "));
         println!("{}", id.pairing_key());
         return Ok(());
     }
