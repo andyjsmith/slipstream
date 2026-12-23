@@ -1,50 +1,56 @@
 ---
 title: Command line
-description: Starting the viewer from scripts and other programs.
+description: Viewer options for scripts and other programs.
 ---
 
 ```
 slip-viewer [OPTIONS] [HOST]
 ```
 
-`HOST` is an [address](/slipstream/viewer/connecting/#addresses), such as `slip://ann@myserver` or `slip://root@pam@node/101`. Without it the viewer opens its connect page.
+`HOST` is an [address](/slipstream/viewer/connecting/#addresses), such as `slip://ann@myserver` or `slip://root@pam@node/101`. Without it, the viewer opens the connect page.
 
-## Connecting without questions
+## Connect without prompts
+
+With a password file:
 
 ```bash
 slip-viewer slip://ann@myserver --password-file secret.txt --accept-new
 ```
 
+With a pairing key:
+
 ```bash
 slip-viewer myserver --key KEY
 ```
 
-With the password from another program:
+With a password from another program:
 
 ```bash
 get-password | slip-viewer slip://ann@myserver --password-file - --fingerprint HEX
 ```
 
-Do not use `--password` in scripts. Every program on the computer can read another one's command line. The variable `SLIP_PASSWORD` or a file is safer.
+Avoid `--password` in scripts, because other programs on the computer can read command lines. Use `--password-file` or the `SLIP_PASSWORD` variable.
 
 ## Options
 
-| Option | |
+| Option | Description |
 | --- | --- |
 | `-u`, `--user NAME` | Account on the host |
-| `--password-file FILE` | Read the password from the first line of a file, or of the standard input for `-` |
-| `--password TEXT` | The password itself. Also from `SLIP_PASSWORD` |
-| `--key KEY` | A pairing key from `slip-host --show-key` instead of an account. Also from `SLIP_KEY` |
-| `--fingerprint HEX` | Accept only the host with this SHA-256 fingerprint, and do not ask. Colons are fine |
-| `--accept-new` | Do not ask about hosts that were never used before. One that has *changed* is still asked about |
-| `--fps N` | Most frames a second; 0 takes the host's limit |
-| `--quality N` | 1 to 100 |
-| `--bitrate-mbps N` | Most bandwidth; 0 is automatic and 4294967295 is no limit |
-| `--sound true\|false` | |
-| `--auto-resize true\|false` | Fit the remote desktop to the window |
-| `--scale N` | Size of things in percent; 0 is like this display, 1 leaves it to the desktop |
+| `--password-file FILE` | Read the password from the first line of a file. `-` reads standard input |
+| `--password TEXT` | Password. Also read from `SLIP_PASSWORD` |
+| `--key KEY` | Pairing key from `slip-host --show-key`. Also read from `SLIP_KEY` |
+| `--fingerprint HEX` | Only accept the host with this SHA-256 fingerprint. Colons are allowed |
+| `--accept-new` | Accept unknown hosts without asking. The viewer still asks if a known host's fingerprint changed |
+| `--fps N` | Maximum frame rate. 0 uses the host's limit |
+| `--quality N` | Video quality, 1 to 100 |
+| `--bitrate-mbps N` | Maximum bandwidth. 0 is automatic, 4294967295 is no limit |
+| `--sound true\|false` | Play audio from the host |
+| `--auto-resize true\|false` | Resize the remote desktop to match the window |
+| `--scale N` | Display scale in percent. 0 matches the local display, 1 keeps the remote setting |
 | `--fullscreen` | Start in full screen |
-| `--all-displays` | Use several displays in full screen, up to four |
-| `--stats` | Print speed and timing once a second |
+| `--all-displays` | Use up to four monitors in full screen |
+| `--stats` | Print statistics every second |
 
-Settings given here start from the remembered ones. To show a remote desktop inside your own program, use [the library](/slipstream/technical/library/).
+Options override the saved settings.
+
+To embed a remote desktop in your own program, use [libslipstream](/slipstream/technical/library/).

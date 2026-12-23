@@ -1,74 +1,76 @@
 ---
-title: Drawing without a graphics card
-description: Why desktops were slow on a CPU, and what Slipstream changes about it.
+title: Software rendering
+description: How Slipstream speeds up desktops on hosts without a GPU.
 ---
 
-Modern desktops draw with OpenGL. Without a graphics card, Mesa's `llvmpipe` does that on the CPU, and it can be quick: it has a fast path for plain copying and blending, which is nearly everything a desktop does. That path is picky, however, and none of the desktops used it. Slipstream brings them onto it without changing the picture.
+Modern desktops render with OpenGL. Without a GPU, Mesa's `llvmpipe` driver runs OpenGL on the CPU. It has a fast path for simple copying and blending, which covers most desktop rendering. The desktops tested here did not meet its conditions. Slipstream changes how they render so that they do. The result looks the same.
 
-This applies only where the CPU draws, and only to the window managers in Slipstream's own desktops. Nothing on the system is replaced, and a [desktop taken over](/slipstream/host/local-desktop/) from the computer is left as it is.
+These optimizations only apply to window managers in Slipstream sessions that use software rendering. They do not modify system files, and they are not used for [existing local sessions](/slipstream/host/local-desktop/).
 
-| Desktop | Before | After | |
+| Desktop | Test | Before | After |
 | --- | --- | --- | --- |
-| KDE | 27 | 57 | FPS, full-page animation |
-| KDE | 56 | 82, later 170 | FPS, dragging a window |
-| GNOME | 49 | 59 | FPS, full-page animation |
-| GNOME | 75 | 161 to 168 | FPS, dragging a window |
-| Cinnamon | 29 | 50 to 54 | FPS, full-page animation |
-| COSMIC | 42 | 55 | FPS, full-page animation |
-| COSMIC, idle | 109 % | 5 % | of a CPU |
-| niri | 34 | 39 | FPS, full-page animation |
+| KDE | Full-page animation | 27 FPS | 57 FPS |
+| KDE | Dragging a window | 56 FPS | 170 FPS |
+| GNOME | Full-page animation | 49 FPS | 59 FPS |
+| GNOME | Dragging a window | 75 FPS | 161 to 168 FPS |
+| Cinnamon | Full-page animation | 29 FPS | 50 to 54 FPS |
+| COSMIC | Full-page animation | 42 FPS | 55 FPS |
+| COSMIC | CPU usage when idle | 109 % | 5 % |
+| niri | Full-page animation | 34 FPS | 39 FPS |
 
-The numbers are from different days and versions; browsers have become slower since on some. All are from 4 CPUs at 1080p.
+Measured at 1080p with 4 CPUs, at different times and with different software versions. The [desktop comparison](/slipstream/host/linux-desktops/#comparison) has newer results.
 
-## The fast path
+## Mesa's fast path
 
-Mesa recognizes a shader that only copies a texture by the form of its coordinates. It looks for a pair *put together from single values*, and overlooks one that is used just as it came. Swapping the two coordinates in the vertex shader and swapping them back in the fragment shader has no effect on the picture, but gives Mesa the form it looks for.
+Mesa detects shaders that only copy a texture by how the texture coordinates are built. It recognizes coordinates assembled from separate values, but not a coordinate pair that is used directly. Slipstream swaps the two coordinates in the vertex shader and swaps them back in the fragment shader. The output is identical, and Mesa detects the shader.
 
-Three more things keep a program off the fast path:
+These also prevent the fast path:
 
-- a depth or stencil buffer, even if unused,
-- a color that comes with every pixel, even if it is the same everywhere,
-- writing to an output that stands for all eight OpenGL ES may have.
+- A depth or stencil buffer, even if it is unused
+- A per-vertex color, even if it is the same for all vertices
+- Writing to `gl_FragColor`, which represents all eight possible OpenGL ES outputs
 
 ## KDE
 
-Mesa can replace shaders by the hash of their source (`MESA_SHADER_READ_PATH`) and write down those it gets (`MESA_SHADER_DUMP_PATH`). The session gives it KWin's copying shaders in the other form. The package has those of KWin 6.6 and 6.8. After an update of KWin, new ones are written down during the first session and are faster from the next one on. They are kept in `~/.cache/slip-host/kwin-shaders`.
+Mesa can replace shaders by source hash (`MESA_SHADER_READ_PATH`) and save the shaders it receives (`MESA_SHADER_DUMP_PATH`). The session uses this to replace KWin's copy shaders. The package includes replacements for KWin 6.6 and 6.8. After a KWin update, new shaders are saved during the first session and replaced from the next session on. They are stored in `~/.cache/slip-host/kwin-shaders`.
 
-`KWIN_NO_TIMER_QUERY=1` turns off KWin's timing of its own drawing, which also rules out the fast path.
+The session also sets `KWIN_NO_TIMER_QUERY=1`, because KWin's render timing prevents the fast path.
 
 ## GNOME
 
-`libslip_gnome_gl.so` is loaded into `gnome-shell` with `LD_PRELOAD`. It
+The session loads `libslip_gnome_gl.so` into `gnome-shell` with `LD_PRELOAD`. The library:
 
-- rewrites the coordinates in Cogl's shaders,
-- attaches the depth and stencil buffer only while depth or stencil testing is on,
-- gives each program a twin that takes one color for everything, and uses it when all corners have the same,
-- copies the finished screen for a recording. GNOME draws the whole desktop a second time for every recorded picture, unless there is a graphics card.
+- Rewrites the texture coordinates in Cogl's shaders.
+- Attaches the depth and stencil buffer only while depth or stencil testing is enabled.
+- Creates a second version of each shader program with a single color, and uses it when all vertices have the same color.
+- Copies the finished screen for screen recording. Without a GPU, GNOME would otherwise render the whole desktop again for each recorded frame.
 
 ## Cinnamon
 
-Cinnamon's window manager, Muffin, is a relative of GNOME's, and the same library covers it. It has two problems of its own. Muffin works out which parts are hidden behind windows and leaves them out, but
+Cinnamon's window manager, Muffin, is a fork of Mutter, so it uses the same library. The library also fixes two rendering problems. Muffin should skip areas that are covered by windows, but:
 
-- the group with the wallpaper and the desktop works that out again for itself alone, and so forgets the windows above it,
-- the function that cuts the wallpaper to what is visible is never called, and there are two wallpapers on top of each other.
+- The group that contains the wallpaper and desktop recalculates the covered areas without the windows above it.
+- The function that limits wallpaper drawing to visible areas is never called, and there are two overlapping wallpapers.
 
-A graphics card hardly notices. A CPU draws three layers as large as the screen for nothing. The library passes on what the outer group found.
+As a result, Muffin draws three full-screen layers that are not visible. The library passes the covered areas to the inner group. This reduced CPU usage from 140 % to 22 % in our test.
 
 ## COSMIC and niri
 
-Both are built on Smithay. `libslip_smithay_gl.so` rewrites its shaders and gives its window no depth buffer. COSMIC, when it runs as a window, also redrew in an endless loop and sent "everything changed" when nothing had: 180 full pictures a second. The library leaves out those without changes.
+COSMIC and niri use the Smithay library. `libslip_smithay_gl.so` rewrites Smithay's shaders and removes the depth buffer.
+
+When nested in a window, COSMIC also redraws continuously and reports the whole screen as changed, about 180 times per second. The library skips frames without changes.
 
 ## Sway, labwc and Budgie
 
-These are built on wlroots, which has a renderer for the CPU, `pixman`. The session selects it with `WLR_RENDERER=pixman`.
+These desktops use wlroots, which has a CPU renderer called `pixman`. The session selects it with `WLR_RENDERER=pixman`.
 
-## Turning it off
+## Disable the optimizations
 
-If a desktop looks wrong and you suspect these changes, point the session at files that do not exist. For all users, in `/etc/environment` or `/etc/security/pam_env.conf`:
+If a desktop is not drawn correctly, disable the libraries by setting paths that do not exist. For all users, set these variables in `/etc/environment` or `/etc/security/pam_env.conf`:
 
 ```ini
 SLIP_GNOME_GL=/none
 SLIP_SMITHAY_GL=/none
 ```
 
-Please [report it](https://github.com/andyjsmith/slipstream/issues) if that helps.
+If this fixes the problem, please [report it](https://github.com/andyjsmith/slipstream/issues).

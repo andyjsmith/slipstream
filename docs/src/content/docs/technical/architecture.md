@@ -1,12 +1,12 @@
 ---
 title: Architecture
-description: The parts of Slipstream and what happens from a change on the desktop to a picture in the viewer.
+description: Components, frame pipeline, desktop backends and session handling.
 ---
 
-## The programs
+## Processes
 
 ```
- viewer's computer                          host
+ local computer                             host
 ┌──────────────────────────┐      ┌───────────────────────────────────────┐
 │ slip-viewer              │      │ slip-host --service      (root)       │
 │   or a program with      │ QUIC │   checks the login, finds or starts   │
@@ -21,62 +21,62 @@ description: The parts of Slipstream and what happens from a change on the deskt
                                   └───────────────────────────────────────┘
 ```
 
-On Windows and for a host started by hand there is no second process: one host does all of it.
+On Windows, and for hosts started manually, a single host process does everything.
 
-## The crates
+## Repository layout
 
-| Path | What it is | License |
+| Path | Contents | License |
 | --- | --- | --- |
-| `crates/proto` | The messages, picture tiles and sound packets. No input or output | MIT |
-| `crates/net` | QUIC, recognizing hosts, logging in, measuring the link | MIT |
-| `crates/client` | What every client needs: reconnecting, questions, decoding, sound | MIT |
-| `crates/viewer` | The viewer's window, toolbar and drawing | MIT |
-| `crates/capi` | [The library for other programs](/slipstream/technical/library/), with a C interface | MIT |
-| `crates/clipboard` | Clipboards of X11, Wayland and Windows | MIT |
-| `crates/probe` | A client without a window, which measures and tests | MIT |
-| `crates/host` | The host: one backend for each kind of desktop, capture, encoder, sound, the services | GPL |
-| `crates/gnome-gl`, `crates/smithay-gl` | [Speed-ups](/slipstream/technical/software-rendering/) for drawing without a graphics card | GPL |
-| `driver` | [The virtual display](/slipstream/technical/windows/#the-display-driver) for Windows | GPL |
-| `scripts/session.sh` | Starts a desktop without a monitor; installed as `slip-session` | GPL |
+| `crates/proto` | Protocol messages, lossless tiles and audio packets. Does no I/O | MIT |
+| `crates/net` | QUIC transport, host verification, login and bandwidth measurement | MIT |
+| `crates/client` | Shared client code: reconnecting, prompts, decoding and audio | MIT |
+| `crates/viewer` | Viewer window, toolbar and rendering | MIT |
+| `crates/capi` | [libslipstream](/slipstream/technical/library/), the C API | MIT |
+| `crates/clipboard` | Clipboard access for X11, Wayland and Windows | MIT |
+| `crates/probe` | Command-line client for tests and measurements | MIT |
+| `crates/host` | Host: desktop backends, capture, encoder, audio and services | GPL |
+| `crates/gnome-gl`, `crates/smithay-gl` | [Software rendering optimizations](/slipstream/technical/software-rendering/) | GPL |
+| `driver` | Windows [virtual display driver](/slipstream/technical/windows/#display-driver) | GPL |
+| `scripts/session.sh` | Starts virtual sessions. Installed as `slip-session` | GPL |
 
-## From a change to a picture
+## Frame pipeline
 
-1. **The desktop draws** something and tells the host which areas changed: through PipeWire (GNOME, KDE), X Damage (X11), Desktop Duplication (Windows) or QEMU's display interface.
-2. **Capture** compares these areas with the last picture in blocks of 16×16 pixels, and copies the ones that really differ. Desktops often report more than they changed, and comparing is far cheaper than encoding.
-3. **The encoder** waits until the viewer is ready for another frame and the frame rate allows it. Then it takes whatever is newest. x264 is told which blocks are unchanged and skips them.
-4. **The frame** travels on a QUIC stream of its own, so a lost packet delays only this frame.
-5. **The viewer** decodes it, on the graphics card if possible, and copies the changed blocks into its *canvas*, the picture it draws in its window. It then confirms the frame.
-6. **Blocks that have been still** for 120 milliseconds are sent once more, as exact pixels, and replace the ones from the video.
+1. **Change notification.** The desktop reports which areas changed: through PipeWire (GNOME, KDE), X Damage (X11), Desktop Duplication (Windows) or the QEMU display interface.
+2. **Capture.** The host compares these areas with the previous frame in 16×16 pixel blocks and copies the blocks that differ. Desktops often report more changes than there are, and comparing is much cheaper than encoding.
+3. **Encoding.** The encoder waits until the viewer can accept another frame and the frame rate limit allows it. It then encodes the latest state of the screen. x264 receives a list of unchanged blocks and skips them.
+4. **Transport.** Each frame uses its own QUIC stream, so a lost packet only delays that frame.
+5. **Display.** The viewer decodes the frame, with hardware acceleration if available, copies the changed blocks into its canvas, and acknowledges the frame.
+6. **Lossless update.** Blocks that have not changed for 120 ms are sent again as lossless pixels and replace the video in the canvas.
 
-There is no queue of frames anywhere. A slow viewer or network gets *fewer* frames, never older ones. [Video and pacing](/slipstream/technical/video/) has the details.
+Frames are never queued. If the viewer or network is slow, the frame rate drops, but latency does not build up. See [Video and pacing](/slipstream/technical/video/).
 
-The other direction is simpler: input travels on one stream in order, and goes to the desktop at once.
+Input uses a single ordered stream and is applied immediately.
 
 ## Backends
 
-A backend in `crates/host/src/desktop/` opens one kind of desktop and returns a set of jobs: one that captures, one that takes input, one for the clipboard, and a function that changes the screens. Everything else is common to all.
+Each backend in `crates/host/src/desktop/` supports one type of desktop. It provides screen capture, input, clipboard access and a function to change the screen layout. All other code is shared.
 
-| Backend | Picture | Input | Sizes |
+| Backend | Capture | Input | Screen layout |
 | --- | --- | --- | --- |
-| `gnome.rs` | Mutter's ScreenCast, over PipeWire | libei | Virtual monitors |
-| `kde.rs`, `kde_cast.rs` | Portal and KWin's screencast protocol, over PipeWire | libei | Virtual outputs, `kscreen-doctor` |
+| `gnome.rs` | Mutter ScreenCast through PipeWire | libei | Virtual monitors |
+| `kde.rs`, `kde_cast.rs` | Portal and KWin screencast protocol through PipeWire | libei | Virtual outputs, `kscreen-doctor` |
 | `x11.rs` | MIT-SHM with Damage | XTest | RandR |
-| `windows.rs`, `virtual_display.rs` | Desktop Duplication | `SendInput` | The display driver |
-| `qemu.rs` | QEMU's D-Bus display | The same | The machine's own driver |
+| `windows.rs`, `virtual_display.rs` | Desktop Duplication | `SendInput` | Display driver |
+| `qemu.rs` | QEMU D-Bus display | QEMU D-Bus display | Guest driver |
 
-## Handing over a connection on Linux
+## Connection handoff on Linux
 
-The service listens on the network, but a user's desktop should not have to pass through a process of root. So the connection moves:
+The service runs as root, but session traffic should not pass through a root process. After login, the connection moves to a process that runs as the user:
 
 1. The client connects to the service and logs in.
-2. The service finds or starts the user's host, which listens on a socket in `/run/slipstream/UID/`. The two make a key for a single connection.
-3. The client gets this key in a `Handoff`, closes its connection, and connects again **from the same local port** to the same address.
-4. Meanwhile the service has opened a second UDP socket on port 47800 that is *connected* to exactly this client's address, and passed it to the user's host over the Unix socket. The kernel prefers a connected socket over the one that listens to all, so the client's packets now reach the user's process directly.
+2. The service finds or starts the user's host process, which listens on a socket in `/run/slipstream/UID/`. They agree on a single-use token.
+3. The service sends the token to the client in a `Handoff` message. The client closes the connection and reconnects **from the same local port** to the same address.
+4. The service opens a second UDP socket on port 47800, connects it to the client's address, and passes it to the user's host process over the Unix socket. The kernel prefers connected sockets, so the client's packets go directly to the user's process.
 
-The service is out of the picture from then on, and could even be busy with other logins without anyone noticing.
+After this, the service is no longer involved in the connection.
 
 ## Sessions on Linux
 
-A helper process opens each session, because the system books a session on the process that opened it. It gets the password on its standard input, opens a PAM session of the class `user`, and runs `slip-session` in the user's login shell. When the desktop ends, it closes the session again.
+A helper process opens each session, because logind assigns a session to the process that opens it. The helper receives the password on standard input, opens a PAM session of class `user`, and runs `slip-session` in the user's login shell. When the desktop ends, the helper closes the session.
 
-For a [desktop at the computer](/slipstream/host/local-desktop/) there is a different helper. It finds the session through logind, takes the environment from the oldest program in it, grabs the keyboards and mice (`EVIOCGRAB`), unlocks the session, and runs the host inside. Whatever happens to that host, the helper locks the session afterward.
+[Existing local sessions](/slipstream/host/local-desktop/) use a different helper. It finds the session through logind, reads the environment from the session's oldest process, grabs the keyboards and mice (`EVIOCGRAB`), unlocks the session, and runs the host in it. The helper locks the session when the host exits for any reason, including a crash.

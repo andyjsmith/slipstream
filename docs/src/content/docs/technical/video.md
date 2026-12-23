@@ -1,70 +1,78 @@
 ---
 title: Video and pacing
-description: How pictures are encoded, how exact pixels work, and how the bandwidth follows the network.
+description: Video encoding, lossless updates, frame pacing, bandwidth control and audio.
 ---
 
-## The encoder
+## Encoder
 
-[x264](https://www.videolan.org/developers/x264.html), with the preset `ultrafast` and the tuning `zerolatency`. It was chosen for its speed on ordinary CPUs: about 2 milliseconds for a 1080p picture on four cores.
+The host uses [x264](https://www.videolan.org/developers/x264.html) with the preset `ultrafast` and the tuning `zerolatency`. Encoding a 1080p frame takes about 2 ms on four cores.
 
-| Setting | Value | Why |
+| Setting | Value | Reason |
 | --- | --- | --- |
-| Color | NV12, BT.709, limited range | What decoders in graphics cards take |
-| Threads | One slice for each, up to 4 | Slices of one frame are encoded at the same time, so threads add no delay |
-| Keyframes | Only when needed | For a new viewer or size, or when the viewer asks. Regular ones would be peaks in bandwidth for nothing |
-| Rate control | CRF with a limit | Constant quality, as long as the bandwidth allows. *Quality* 1 to 100 becomes CRF 40 to 10 |
-| B-frames, lookahead | None | Both hold frames back |
-| `mb_info` | One flag for each 16×16 block | Unchanged blocks are skipped without looking at them |
+| Color | NV12, BT.709, limited range | Supported by hardware decoders |
+| Threads | One slice per thread, up to 4 | Slices of a frame are encoded in parallel, without adding latency |
+| Keyframes | On demand only | Sent for a new viewer, a new size, or on request. Periodic keyframes would cause bandwidth peaks |
+| Rate control | CRF with a bitrate limit | Constant quality within the bandwidth limit. *Quality* 1 to 100 maps to CRF 40 to 10 |
+| B-frames, lookahead | None | Both add latency |
+| `mb_info` | One flag per 16×16 block | Lets x264 skip unchanged blocks |
 
-The conversion from BGRA to NV12 is done only for changed blocks. It has versions for AVX2 and SSE4.2, chosen while running, because many virtual machines hide AVX2.
+Only changed blocks are converted from BGRA to NV12. The conversion has AVX2 and SSE4.2 versions, selected at runtime, because many VMs do not expose AVX2.
 
-Newer codecs were tried. At 1080p on four cores, AV1 (libaom) needed a half to a fifth of the bandwidth and VP9 60 to 80 %, but they took 7 to 9 and 5 to 7 milliseconds for a frame. The protocol has room for them.
+Newer codecs were also tested at 1080p on four cores:
 
-## Exact pixels
+| Codec | Bandwidth compared to x264 | Time per frame |
+| --- | --- | --- |
+| x264 | 100 % | 2 ms |
+| VP9 | 60 to 80 % | 5 to 7 ms |
+| AV1 (libaom) | 20 to 50 % | 7 to 9 ms |
 
-Video at 4:2:0 stores color at half the resolution, which is visible on text. So a block that has not changed for 120 milliseconds is sent again without loss: each pixel is stored as the difference from its left neighbor, and the result is compressed with zstd at its fastest level.
+The protocol supports adding other codecs later.
 
-- Exact pixels go in batches. A batch is no larger than what the network takes in a fortieth of a second (between 6 and 96 KB, compressed), so that video never waits long behind one.
-- One slot is always kept free for video.
-- `FrameHeader.changed` tells the viewer which blocks a video frame really changed. Only those are copied, so exact pixels elsewhere stay exact.
+## Lossless updates
+
+4:2:0 video stores color at half resolution, which makes text less sharp. When a block has not changed for 120 ms, the host sends it again without loss. Each pixel is stored as the difference from its left neighbor, and the data is compressed with zstd at its fastest level.
+
+- Updates are sent in batches of 6 to 96 KB (compressed). A batch is limited to what the network can carry in 25 ms, so it does not delay video.
+- One in-flight slot is always reserved for video.
+- `FrameHeader.changed` lists the blocks that a video frame changed. The viewer copies only those, so lossless blocks elsewhere are kept.
 
 ## Pacing
 
-The host encodes the next frame when all of these are true:
+The host encodes the next frame when all of these conditions are met:
 
-- something changed,
-- the viewer has confirmed enough earlier frames: at most four are on the way, and more only where the round trip takes several frames' time,
-- the time for the next frame has come, by the frame rate the viewer chose,
-- with automatic bandwidth, the network is done with what it was given, give or take 30 milliseconds.
+- The screen changed.
+- The number of unacknowledged frames is below the limit. The limit is four, or more if the round-trip time is longer than several frames.
+- The frame interval set by the viewer's frame rate has passed.
+- With automatic bandwidth, the network has at most about 30 ms of data left to deliver.
 
-It then encodes what the desktop looks like *at that moment*. Everything that changed since the last frame goes into one.
+The frame contains the state of the screen at that moment, including all changes since the previous frame.
 
 ## Bandwidth
 
-With the setting **Automatic**, the host measures the link from the ordinary traffic, without sending anything extra.
+With the **Automatic** setting, the host measures bandwidth from normal traffic and sends no extra data.
 
-**Measuring.** A frame leaves in one go, as a burst of packets. A slow link stretches the burst, so the confirmations come back as far apart as the slowest part of the way made them. Every frame therefore tells the speed of the link, even one that uses only a fraction of it. A link is taken for 40 Mbps until something is known.
+**Measurement.** Each frame is sent as a burst of packets. The slowest link on the path spreads the packets out, and the spacing of the acknowledgments shows its speed. This works even if a frame uses only a fraction of the available bandwidth. The initial estimate is 40 Mbps.
 
-**Using it.**
+**Control.**
 
-- The encoder's limit is 80 % of the measured speed, shared between the screens that show something. x264 takes a new limit without starting over.
-- If that would leave less than 0.03 bits for each pixel, the frame rate goes down, to 10 at least. Fewer but better frames look nicer.
-- A single frame may use more than its share, so that big changes stay sharp, but not so much that it takes long to arrive.
+- The encoder's bitrate limit is 80 % of the measured bandwidth, divided between active screens. x264 applies new limits without a restart.
+- If the limit is below 0.03 bits per pixel, the host reduces the frame rate, down to 10 FPS, to keep the image quality acceptable.
+- A single frame can exceed its share so that large changes stay sharp, within a latency limit.
 
-**Loss.** QUIC's usual congestion control (CUBIC) takes every lost packet for a sign of a full link. Some links just lose a few. The window therefore never goes below what the link was measured to carry. Lost packets are repaired by QUIC, at the cost of a round trip.
+**Packet loss.** QUIC's default congestion control (CUBIC) treats each lost packet as a sign of congestion, but some networks lose packets without being congested. The host therefore keeps the congestion window at or above the measured bandwidth. QUIC retransmits lost packets, which takes one round trip.
 
-With a fixed number in the viewer, that number is the limit and nothing is measured. With **No limit** it is the host's own `--bitrate-mbps`.
+With a fixed value, the host uses that limit and does not measure. With **No limit**, it uses its own `--bitrate-mbps` limit.
 
-## Sound
+## Audio
 
-Sound is plain 48 kHz stereo with 16 bits, in packets of 5 milliseconds as QUIC datagrams. That is 1.5 Mbps, costs no CPU, and adds no delay for a codec. Lost packets are not sent again. The viewer collects 25 milliseconds before it starts to play, and drops what exceeds 70. After a tenth of a second of silence nothing is sent.
+Audio is uncompressed 48 kHz, 16-bit stereo, sent as QUIC datagrams of 5 ms each. It uses 1.5 Mbps and has no codec latency. Lost packets are not retransmitted. The viewer buffers 25 ms before playback and discards audio beyond 70 ms. After 100 ms of silence, the host stops sending audio.
 
-## In the viewer
+## Viewer
 
-| System | Decoding | Drawing |
+| System | Decoding | Rendering |
 | --- | --- | --- |
-| Windows | Media Foundation, on the graphics card where possible | Direct3D 11 |
-| Linux | FFmpeg with VA-API, CUDA or VDPAU, or on the CPU | Vulkan or OpenGL, through wgpu |
-| macOS | FFmpeg with VideoToolbox | Metal, through wgpu |
+| Windows | Media Foundation, hardware accelerated if available | Direct3D 11 |
+| Linux | FFmpeg with VA-API, CUDA, VDPAU or software decoding | Vulkan or OpenGL through wgpu |
+| macOS | FFmpeg with VideoToolbox | Metal through wgpu |
 
-The cursor is not part of the picture. Its shape is sent when it changes, and the viewer shows it as its window's own pointer. It moves without any delay, whatever the network does.
+The cursor is not part of the video. The host sends its image when it changes, and the viewer uses it as the local window's cursor. Cursor movement is therefore not affected by network latency.

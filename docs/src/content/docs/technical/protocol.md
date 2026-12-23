@@ -1,122 +1,144 @@
 ---
-title: The protocol
-description: What goes over the network, for people who write another client or host.
+title: Protocol
+description: Wire format reference for implementing a compatible client or host.
 ---
 
-What goes over the network, for people who write another client or host. It is version 5 and still changes: both sides must have the same protocol version, whatever release they are. The number goes up whenever a change would make the two sides misread each other. The definitions are in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs), and the code there decides if this page and it disagree.
+This page describes protocol version 5. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
-Most programs do not need this. [The library](/slipstream/technical/library/) does all of it.
+To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/), which implements the protocol.
 
 ## Connection
 
-- QUIC (RFC 9000) with datagrams (RFC 9221), on UDP port 47800. TLS 1.3, with the ALPN name `slip/5`.
-- Both sides offer `slip/5+motion` before it if they know `MouseMotion`. Everything else is the same, so either side can be older.
-- Both sides also offer the ALPN name `slip-version`, after the others. They end up with it when they have no version in common. Then the host only closes the connection, with code 6 and its protocol and release as the reason, such as `5 0.1.0`. This stays the same in all versions. Hosts from before December 22, 2026 do not have it, and end the handshake with the TLS alert `no_application_protocol`.
-- The host's certificate is usually self-signed. A client recognizes it by the SHA-256 of the certificate in DER form, and asks a person, or fails, when that is new or different. It must also check the handshake's signature. On Proxmox it is the node's own certificate, whose fingerprint Proxmox's API tells under `/nodes/NODE/certificates/info`.
-- Both sides send something at least once a second, and give up after 5 seconds of silence.
+- **Transport**: QUIC (RFC 9000) with datagrams (RFC 9221) on UDP port 47800, using TLS 1.3.
+- **Certificate**: usually self-signed. The client identifies the host by the SHA-256 hash of the DER-encoded certificate. If the hash is unknown or changed, the client must ask the user or fail. The client must also verify the handshake signature. Proxmox nodes use their own certificate, and the Proxmox API returns its fingerprint at `/nodes/NODE/certificates/info`.
+- **Keepalive**: each side sends data at least once per second. The connection times out after 5 seconds without data.
+- **Address format**: `slip://HOST[:PORT][/MACHINE]`. `MACHINE` is a VM, identified by its ID on Proxmox.
 
-An address is `slip://HOST[:PORT][/MACHINE]`, where the last part is a virtual machine, by its number on Proxmox.
+### Version negotiation
 
-## Messages
+Both sides offer these ALPN names, in this order:
 
-A message is its length as a 32-bit little-endian number, at most 4 MiB, followed by the value in [postcard's format](https://postcard.jamesmunns.com/wire-format). In short:
+| ALPN name | Meaning |
+| --- | --- |
+| `slip/5+motion` | Protocol version 5 with `MouseMotion` support |
+| `slip/5` | Protocol version 5 |
+| `slip-version` | Fallback if there is no common version |
 
-- `u8`, `i8` and `bool` are one byte. Larger numbers are LEB128 varints, the signed ones zigzag-encoded first.
-- Texts and lists have their length in front, as a varint. Fixed arrays such as the 32-byte token do not.
-- Structures are their fields in order. Enumerations are the number of the variant as a varint, counted from 0, then its fields. An option is a byte, 0 or 1, then the value.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `5 0.1.0`. This mechanism stays the same in all protocol versions. Hosts built before December 22, 2026 do not support it and fail the handshake with the TLS alert `no_application_protocol`.
+
+## Message encoding
+
+Each message starts with its length as a 32-bit little-endian integer, at most 4 MiB. The message follows in [postcard format](https://postcard.jamesmunns.com/wire-format):
+
+- `u8`, `i8` and `bool` use one byte. Larger integers are LEB128 varints. Signed integers are zigzag-encoded first.
+- Text and lists start with their length as a varint. Fixed-size arrays, such as 32-byte tokens, have no length.
+- Structures contain their fields in order.
+- Enumerations contain the variant number as a varint, counted from 0, followed by the variant's fields.
+- Optional values start with a byte, 0 or 1, followed by the value if present.
 
 ## Streams
 
-| Stream | Opened by | What it carries |
+| Stream | Opened by | Contents |
 | --- | --- | --- |
-| One in both directions | Client | `ClientHello`, then `ServerMsg` after `ServerMsg` back |
-| One-way, as many as wanted | Client | `ClientMsg` after `ClientMsg`. The viewer uses one for input and one for feedback |
-| One-way, one for each picture | Host | `FrameHeader`, video, exact pixels |
-| Datagrams | Host | Sound |
+| One bidirectional stream | Client | `ClientHello`, followed by `ServerMsg` messages from the host |
+| Any number of unidirectional streams | Client | `ClientMsg` messages. The viewer uses one for input and one for feedback |
+| One unidirectional stream per frame | Host | `FrameHeader`, video data, lossless pixels |
+| Datagrams | Host | Audio |
 
-A picture has a stream of its own so that a lost packet of one does not hold up what belongs to the next. They can arrive in the wrong order. The client puts them in order by `seq`, for each screen separately.
+Each frame uses its own stream, so a lost packet does not delay other frames. Frames can arrive out of order. The client must order them by `seq` for each screen.
 
-## Logging in
+## Login
 
-1. The client sends `ClientHello`: version, virtual machine (or empty), a user name with password or the secret from a pairing key, its codecs, settings, and the screens it would like.
-2. The host answers `Welcome` (its name, kind of desktop, frame rate limit, number of screens), or `Rejected` with a reason. `Login` as the kind means that another password may work. Before either, there may be any number of `Wait` with a text such as "Starting the desktop".
-3. Or it answers `Handoff`, with a token and a fingerprint. Then the client closes the connection and connects again, *from the same local UDP port* to the same address. The user's own desktop answers there, shows that fingerprint, and takes that token.
+1. The client sends `ClientHello` with the protocol version, VM (or empty), credentials, supported codecs, settings and requested screens. The credentials are a user name and password, or the token from a pairing key.
+2. The host responds with one of these messages. It can send any number of `Wait` messages first, with a status text such as "Starting the desktop".
+   - `Welcome`: login succeeded.
+   - `Rejected`: login failed. The kind `Login` means the client can try again with other credentials.
+   - `Handoff`: the client must reconnect to the user's host process.
+3. After `Handoff`, the client closes the connection and reconnects **from the same local UDP port** to the same address. It must verify the new fingerprint from the `Handoff` message and log in with the included token.
 
-A pairing key is 128 hexadecimal digits: the token, then the fingerprint.
+A pairing key has 128 hexadecimal digits: the token, followed by the fingerprint.
 
-On Proxmox, the password may be a login ticket (`PVE:…`), or an API token's secret with `user@realm!name` as the user.
+On Proxmox, the password can also be a login ticket (`PVE:…`), or an API token secret with `user@realm!name` as the user name.
 
-## Pictures
+## Frames
 
-`FrameHeader` says which screen, its number, whether it is a keyframe, the size, how many bytes of video follow, which blocks changed, and a list of exact areas. The rest of the stream is `video_len` bytes of video, then the exact pixels. All of it together is at most 64 MiB.
+Each frame stream contains a `FrameHeader`, `video_len` bytes of video, and compressed lossless pixels. The maximum total size is 64 MiB.
 
-- **Video** is H.264, the only codec so far. `ClientHello` lists what the client can decode, and `Welcome` says what the host sends, so there is room for others.
-- The profile is High, 4:2:0, BT.709 with limited range, as an Annex B byte stream. Keyframes bring their SPS and PPS. There are no B-frames, so every picture can be shown as soon as it is decoded. A picture without video only has exact areas.
-- **Changed blocks**: the picture is divided into blocks of 16×16 pixels, row by row. `changed` holds lengths of runs as LEB128 numbers, alternating between unchanged and changed, starting with unchanged. Only copy changed blocks out of the decoded picture. The others may already show exact pixels, which the video would make blurry again.
-- **Exact pixels**: for all areas in `tiles`, one after the other and row by row, BGRA with 8 bits each. In each row, a pixel is stored as the difference (modulo 256) from its left neighbor, byte by byte, and the first as it is. All of it is compressed with zstd. The host sends these for parts of the picture that have come to rest.
-- After a new size, the first picture is a keyframe.
+**Video.** H.264 High profile, 4:2:0, BT.709 limited range, as an Annex B byte stream. Keyframes include SPS and PPS. There are no B-frames, so each frame can be displayed as soon as it is decoded. Frames without video contain only lossless pixels. H.264 is currently the only codec. `ClientHello` and `Welcome` contain codec fields so that others can be added.
 
-The client answers each picture with `Ack` when it has been decoded and shown. The host keeps only a few pictures on the way, so this is what sets the pace on a slow line or a slow client. A client that cannot go on, for example after an error of its decoder, sends `RequestKeyframe`.
+**Changed blocks.** The frame is divided into 16×16 pixel blocks, in row order. `changed` contains run lengths as LEB128 integers, alternating between unchanged and changed blocks and starting with unchanged. The client must copy only the changed blocks from the decoded video. Other blocks may already contain lossless pixels.
 
-A still desktop sends nothing at all.
+**Lossless pixels.** Contains the pixels of all areas in `tiles`, in order, row by row, as 8-bit BGRA. In each row, the first pixel is stored unchanged. Each following pixel is stored as the bytewise difference (modulo 256) from its left neighbor. The data for all areas is compressed together with zstd.
+
+**Resizing.** The first frame after a size change is a keyframe.
+
+**Acknowledgment.** The client sends `Ack` after it has decoded and displayed a frame. The host limits the number of unacknowledged frames, so this controls the frame rate. If the client cannot continue decoding, it sends `RequestKeyframe`.
+
+The host sends no frames while the screen is unchanged.
 
 ## Input
 
-- `MouseMove` counts from 0 to 65535 across one screen, in both directions.
-- `MouseMotion` moves the mouse by an amount, in the mouse's own steps, wherever the pointer is. Games that hide the pointer need this. Only send it if both sides settled on `slip/5+motion`; an older host takes it for a damaged message.
-- `Wheel` has 120 units for a notch. Positive is down and right.
-- `Key` is a [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h), which stands for a place on the keyboard and not for a letter. The keyboard layout is the desktop's business.
-- `ReleaseAll` lets go of everything held. Send it when the window loses the focus.
-- `bitrate_mbps` in `Settings` is 0 for a bandwidth that follows the network, which the host measures by itself. Other numbers are a fixed limit, and 4294967295 is none. Hosts from before December 23, 2026 take 0 for no limit.
-- `Settings` and `Screens` can change at any time. The pictures say what came of it.
+| Message | Description |
+| --- | --- |
+| `MouseMove` | Absolute position on a screen, from 0 to 65535 on each axis |
+| `MouseMotion` | Relative movement, for applications that hide the pointer. Only allowed if `slip/5+motion` was negotiated |
+| `Wheel` | 120 units per notch. Positive values scroll down and right |
+| `Key` | [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h) for the physical key. The remote desktop applies its keyboard layout |
+| `ReleaseAll` | Releases all keys and buttons. Send it when the window loses focus |
 
-## The rest
+## Settings and screens
 
-- **Sound** is 48 kHz stereo with 16 bits, little-endian. A datagram is a 32-bit little-endian counter and 240 samples for each of both channels, taking turns: 5 ms, or 964 bytes. What is lost stays lost.
-- **Cursor** is a picture with premultiplied alpha as BGRA, or nothing, which hides it. Its position is not sent, as the client knows where its own mouse is.
-- **Clipboard** is text, in both directions.
+The client can send `Settings` and `Screens` at any time. The host does not confirm changes. The frames show the resulting size.
 
-## Closing
+`bitrate_mbps` in `Settings` is 0 for automatic bandwidth, 4294967295 for no limit, or a fixed limit. Hosts built before December 23, 2026 treat 0 as no limit.
 
-| Code | Meaning | What a client should do |
+## Audio, cursor and clipboard
+
+- **Audio**: 48 kHz, 16-bit little-endian stereo. Each datagram has 964 bytes: a 32-bit little-endian counter and 240 interleaved samples per channel (5 ms). Lost datagrams are not retransmitted.
+- **Cursor**: a BGRA image with premultiplied alpha, or no image if the cursor is hidden. The position is not sent.
+- **Clipboard**: text, in both directions.
+
+## Close codes
+
+| Code | Meaning | Client action |
 | --- | --- | --- |
-| 0 | Done | |
-| 1 | Refused | See `Rejected` |
-| 2 | Another client took over | Ask before going back, or two clients fight over the desktop |
-| 3 | An error | Connect again |
-| 4 | Somebody stopped the sharing or logged out, or the machine was switched off | Ask |
-| 5 | No longer allowed | Show the reason, stop |
-| 6 | No protocol version in common. The reason is the host's version, such as `5 0.1.0` | Say which side to update |
+| 0 | Normal close | None |
+| 1 | Rejected | See the `Rejected` message |
+| 2 | Another client connected | Ask the user before reconnecting |
+| 3 | Error | Reconnect |
+| 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
+| 5 | Access is no longer allowed | Show the reason and stop |
+| 6 | No common protocol version. The reason contains the host's version, such as `5 0.1.0` | Show which side to update |
 
-If the connection simply dies, connect again with the same login.
+If the connection is lost without a close code, reconnect with the same credentials.
 
-## All messages
+## Message reference
 
-In the order of their numbers, with the fields in the order in which they are sent. `u32?` stands for an option, and `[…]` for a list.
+Fields are listed in the order they are sent. `[…]` is a list.
 
-**From the client, once: `ClientHello`**
+### ClientHello (client, sent once)
 
-| Field | Type | |
+| Field | Type | Description |
 | --- | --- | --- |
 | `version` | u32 | 5 |
-| `machine` | text | A virtual machine, or empty |
+| `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
 | `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool |
-| `screens` | [`ScreenMode`] | `x` i32, `y` i32, `width` u32, `height` u32, `scale` u32 in percent. An empty list keeps what is there |
+| `screens` | [`ScreenMode`] | `x` i32, `y` i32, `width` u32, `height` u32, `scale` u32 in percent. An empty list keeps the current screens |
 
-**From the host: `ServerMsg`**
+### ServerMsg (host)
 
 | No. | Message | Fields |
 | --- | --- | --- |
 | 0 | `Welcome` | `max_fps` u32, `codec`, `max_screens` u32, `host` text, `desktop` text |
 | 1 | `Rejected` | `kind` (0 `Login`, 1 `Other`), `why` text |
-| 2 | `Wait` | text to show |
+| 2 | `Wait` | `text`, the status to show |
 | 3 | `Handoff` | `token` 32 bytes, `fingerprint` 32 bytes |
-| 4 | `Cursor` | an option of: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
+| 4 | `Cursor` | Optional: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
 | 5 | `Clipboard` | text |
 
-**From the client: `ClientMsg`**
+### ClientMsg (client)
 
 | No. | Message | Fields |
 | --- | --- | --- |
@@ -127,22 +149,26 @@ In the order of their numbers, with the fields in the order in which they are se
 | 4 | `ReleaseAll` | |
 | 5 | `Ack` | `screen` u8, `seq` u64 |
 | 6 | `RequestKeyframe` | `screen` u8 |
-| 7 | `Settings` | as in `ClientHello` |
+| 7 | `Settings` | See `ClientHello` |
 | 8 | `Screens` | [`ScreenMode`] |
 | 9 | `Clipboard` | text |
 | 10 | `MouseMotion` | `dx` i32, `dy` i32. Only with `slip/5+motion` |
 
-**From the host, before each picture: `FrameHeader`**
+### FrameHeader (host, before each frame)
 
-| Field | Type | |
+| Field | Type | Description |
 | --- | --- | --- |
 | `screen` | u8 | |
-| `seq` | u64 | Counts up from 0 on each screen |
+| `seq` | u64 | Frame number, counted from 0 for each screen |
 | `keyframe` | bool | |
-| `host_us` | u32 | Microseconds from the desktop drawing the picture to sending it |
+| `host_us` | u32 | Time from drawing to sending, in microseconds |
 | `width`, `height` | u32 | |
-| `video_len` | u32 | Bytes of video that follow |
-| `changed` | bytes | Runs of blocks, see above |
-| `tiles` | [`Tile`] | `x` u32, `y` u32, `w` u32, `h` u32 |
+| `video_len` | u32 | Size of the video data in bytes |
+| `changed` | bytes | Changed blocks, see [Frames](#frames) |
+| `tiles` | [`Tile`] | Lossless areas: `x` u32, `y` u32, `w` u32, `h` u32 |
 
-**Limits.** Up to 4 screens, each from 320×200 to 7680×4320 with even numbers. `scale` is between 100 and 500 percent.
+### Limits
+
+- Up to 4 screens
+- Screen size from 320×200 to 7680×4320, even numbers only
+- `scale` from 100 to 500 percent

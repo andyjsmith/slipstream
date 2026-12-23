@@ -1,83 +1,85 @@
 ---
-title: Problems with the host
-description: Where the logs are, what the messages mean, and what to do about them.
+title: Host troubleshooting
+description: Log locations, error messages and solutions.
 ---
 
 ## Logs
 
-**Linux.** There are two. The service says who logged in and why somebody was refused:
+### Linux
+
+The service log contains logins and login errors:
 
 ```bash
 journalctl -u slip-host -e
 ```
 
-Each user's desktop has a log of its own, as long as the service runs. `1000` is the user's number, from `id -u NAME`:
+Each user's session has its own log while the service is running. Replace `1000` with the user ID from `id -u NAME`:
 
 ```bash
 sudo cat /run/slipstream/1000/log
 ```
 
-The logs of the parts of a desktop, such as `kwin` or `gnome-shell`, are in a folder that exists while the desktop runs:
+Logs from desktop components, such as `kwin` and `gnome-shell`, are available while the session is running:
 
 ```bash
 sudo sh -c 'ls /run/user/1000/slip-session.*/logs/ /tmp/slip-session.*/logs/'
 ```
 
-**Windows.** `C:\ProgramData\Slipstream\host.log`, in an editor or terminal run as administrator.
+### Windows
+
+Open `C:\ProgramData\Slipstream\host.log` as administrator.
 
 ## "It did not start"
 
-The viewer shows the last line of the desktop's log. Some common ones:
+The viewer shows the last line of the session log. Common messages:
 
-| Message | What to do |
+| Message | Solution |
 | --- | --- |
-| `no desktop is installed` | Install one, such as XFCE |
-| `unknown desktop '…'` | The name in `/etc/slip-host/desktop` or `~/.config/slip-host/desktop` is wrong. See [the names](/slipstream/host/linux/#choosing-the-desktop) |
-| `Xvfb is needed for X11 desktops`, the same for `xauth` | Install [these packages](/slipstream/host/linux/#what-it-needs) |
-| `KDE cannot share its screen with this graphics card` | Set the machine's display to VirtIO-GPU, or see [KDE Plasma](/slipstream/host/linux-desktops/#kde-plasma) |
-| `KDE cannot share its screen, because … may not use the graphics device` | Run the command it shows, then log out and in |
-| `it takes too long` | The desktop did not answer within 60 seconds. The machine may be out of memory |
-| `the session ended at once` | On Fedora, check that the SELinux module is loaded: `sudo semodule -l \| grep slip`. If not, install the package again |
+| `no desktop is installed` | Install a desktop environment, such as XFCE |
+| `unknown desktop '…'` | Correct the name in `/etc/slip-host/desktop` or `~/.config/slip-host/desktop`. See [valid names](/slipstream/host/linux/#choose-the-desktop-environment) |
+| `Xvfb is needed for X11 desktops`, or the same for `xauth` | Install the [required packages](/slipstream/host/linux/#requirements) |
+| `KDE cannot share its screen with this graphics card` | Set the VM's display to VirtIO-GPU, or see [KDE Plasma](/slipstream/host/linux-desktops/#kde-plasma) |
+| `KDE cannot share its screen, because … may not use the graphics device` | Run the command shown in the message, then log out and back in |
+| `it takes too long` | The desktop did not start within 60 seconds. Check that the host has enough memory |
+| `the session ended at once` | On Fedora, run `sudo semodule -l \| grep slip` to check that the SELinux module is loaded. If it is missing, reinstall the package |
 
-"You have no desktop open at the computer that can be shared" means that the host is set to [`--local-desktop=only`](/slipstream/host/local-desktop/#choosing-something-else).
+"You have no desktop open at the computer that can be shared" means that the host uses [`--local-desktop=only`](/slipstream/host/local-desktop/#configuration) and you have no local session.
 
-## Logins are refused
+## Login errors
 
-- "This account cannot have a desktop": that is `root`. Use an ordinary account.
-- "This account is locked or its password has expired": see `journalctl` for PAM's reason. An account without a valid shell may also be refused.
-- With the right password, "Wrong user name or password" can come from a PAM module that asks for a second factor, which is not supported.
+- **"This account cannot have a desktop"**: `root` is not allowed. Use another account.
+- **"This account is locked or its password has expired"**: check `journalctl` for the PAM error. Accounts without a valid shell may also be rejected.
+- **"Wrong user name or password" with the correct password**: a PAM module may require a second factor, which is not supported.
 
-## A new desktop starts instead of the open one
+## A new session starts instead of the local one
 
-The service log says `the desktop that user … has open at the computer is of a kind that cannot be shared` if it found one it cannot use. [This table](/slipstream/host/local-desktop/#where-it-works) says which it can. It also has to be on the screen at that moment, not behind another user's.
+- The desktop may not be [supported](/slipstream/host/local-desktop/#supported-desktops). The service log then contains `the desktop that user … has open at the computer is of a kind that cannot be shared`.
+- The local session must be active on the screen, not behind another user's session.
+- If you already have a Slipstream session, the viewer connects to it first. Log out of it to use the local session.
 
-If a Slipstream desktop was already running for that user, the viewer goes to that one. Log out of it first.
+## Monitor, keyboard or mouse do not work at the host
 
-## The computer's own screen
+- **The monitor stays off after the viewer disconnects**: wait 20 seconds, then press a key.
+- **The monitor stays black on X11**: run this command from a text console (Ctrl+Alt+F3) or over SSH. Replace `:0` with your display number.
 
-**It stays dark after the viewer left.** Wait 20 seconds, then press a key; GNOME switches the monitor off when it is locked.
+  ```bash
+  DISPLAY=:0 slip-host --show-screen
+  ```
 
-**It stays black on X11** after something went wrong. In a text console (Ctrl+Alt+F3) or over SSH, with the number of the display at the end:
+- **The keyboard and mouse do not respond**: a viewer is connected. Press Ctrl+Alt+Del to take the session back.
+- **The monitor is off on Windows**: this is a [known limitation](/slipstream/host/windows/#virtual-display). Run `net stop Slipstream` to turn it back on.
 
-```bash
-DISPLAY=:0 slip-host --show-screen
-```
+## The Windows virtual display is missing
 
-**Keyboard and mouse do nothing.** Somebody is connected. Ctrl+Alt+Del takes the desktop back.
-
-**Windows: the monitor is off.** That is [how it works for now](/slipstream/host/windows/#the-virtual-display). `net stop Slipstream` brings it back.
-
-## Windows: the virtual display is missing
-
-The installer says so if the driver was refused. Company policies can forbid it. The host still works without it, slower in virtual machines. To try again as administrator:
+The installer shows a message if Windows rejects the driver, for example because of a company policy. The host works without it, but is slower in VMs. To retry, run this command as administrator:
 
 ```bat
 "C:\Program Files\Slipstream\host\slip-host.exe" --install-display "C:\Program Files\Slipstream\host\display"
 ```
 
-## Trying a host without a viewer's window
+## Test a host from the command line
 
-`slip-probe`, built [from source](/slipstream/technical/building/), connects, measures and can save a picture:
+`slip-probe` connects to a host, prints statistics and can save a screenshot. It must be [built from source](/slipstream/technical/building/).
 
 ```bash
 SLIP_PASSWORD=… slip-probe myserver --user ann --fingerprint HEX --seconds 5 --shot picture.ppm

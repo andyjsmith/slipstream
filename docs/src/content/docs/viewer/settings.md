@@ -1,59 +1,57 @@
 ---
-title: Settings and screens
-description: What each setting of the viewer does, and how to use several displays.
+title: Settings and monitors
+description: Viewer settings, bandwidth options and multi-monitor use.
 ---
 
-![A remote desktop with the viewer's bar and its settings open](../../../assets/settings.png)
+![A remote desktop with the viewer's toolbar and settings open](../../../assets/settings.png)
 
-The bar above the desktop shows the host's name and the current speed. In full screen it slides in when the mouse touches the top edge; the pin keeps it there. From right to left, its buttons disconnect, switch full screen, use several displays (if this computer has more than one), open the settings, and press Ctrl+Alt+Del on the host.
+The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
 
-Settings apply at once and are remembered for all hosts.
+Changes apply immediately. Settings are saved and used for all hosts.
 
-| Setting | What it does | Default |
+| Setting | Description | Default |
 | --- | --- | --- |
-| **Frame rate** | The most frames a second. "As fast as possible" takes what the host allows, usually 240 | 60 |
-| **Quality** | How sharp the picture is *while things move*, from 1 to 100. It does not matter for what holds still if exact pixels are on | 75 |
-| **Bandwidth** | See below | Automatic |
-| **Text size** | How large the remote desktop draws things. "Like this display" matches the computer you sit at, "Set on the desktop" leaves it alone. GNOME, KDE and Windows hosts follow it; X11 desktops do not | Like this display |
-| **Sharpen still areas to exact pixels** | Sends whatever stopped moving again without any loss | On |
-| **Play sound** | | On |
-| **Share the clipboard** | Text in both directions | On |
-| **Fit the desktop to this window** | The remote desktop changes its size along with the window. When off, the picture is scaled to fit | On |
-| **Lock the mouse in games** | See [Keys and mouse](/slipstream/viewer/keys-and-mouse/#games) | On |
-| **Use several displays in full screen** | See below | Off |
+| **Frame rate** | Maximum frame rate. "As fast as possible" uses the host's limit, which is 240 by default | 60 |
+| **Quality** | Video quality from 1 to 100. Applies to moving content | 75 |
+| **Bandwidth** | See [Bandwidth](#bandwidth) | Automatic |
+| **Text size** | Display scale of the remote desktop. "Like this display" matches your local display. "Set on the desktop" keeps the remote setting. Supported on GNOME, KDE and Windows hosts | Like this display |
+| **Sharpen still areas to exact pixels** | Sends lossless pixels for areas that stopped changing | On |
+| **Play sound** | Plays audio from the host | On |
+| **Share the clipboard** | Shares copied text in both directions | On |
+| **Fit the desktop to this window** | Resizes the remote desktop to match the window. If off, the picture is scaled | On |
+| **Lock the mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
+| **Use several displays in full screen** | See [Multiple monitors](#multiple-monitors) | Off |
 
 :::note
-**0 FPS is normal** when nothing moves. A still desktop sends nothing at all.
+The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.
 :::
 
 ## Bandwidth
 
-- **Automatic**: the host measures what the network can do and stays a little below that. On a slow line you get fewer, better frames instead of a picture that lags behind. This is right for nearly everyone.
-- **A number**: the most to use, whatever the network can do. Use it to leave room for others. Setting more than the line can carry makes the picture late.
-- **No limit**: as much as the host allows, 500 Mbps unless its administrator changed that. For fast local networks.
+- **Automatic**: the host measures the available bandwidth and uses up to 80 % of it. If bandwidth is low, it reduces the frame rate. Recommended for most networks.
+- **A fixed value**: the maximum bitrate for video. A value above the network's capacity increases latency.
+- **No limit**: uses the host's limit, which is 500 Mbps by default.
 
-Exact pixels make short peaks when a large area comes to rest. Turn them off if every bit counts.
+Lossless pixels cause short bandwidth peaks when a large area stops changing. Turn them off to reduce total bandwidth.
 
-## Several displays
+## Multiple monitors
 
-A desktop can have up to four screens.
+You can use up to four monitors.
 
-1. Turn on **Use several displays in full screen**. The settings show a map of your displays.
-2. Click a display to use it or leave it out. New displays are used unless you leave them out.
-3. Press **Ctrl+Alt+Enter**.
+1. Turn on **Use several displays in full screen**. The settings show a map of your monitors.
+2. Select a monitor on the map to include or exclude it.
+3. Press **Ctrl+Alt+Enter** to enter full screen.
 
-Each display becomes a screen of the remote desktop, with the same arrangement as here, so windows can be dragged across.
+The remote desktop gets one screen for each monitor, in the same arrangement.
 
-It is not possible everywhere. The settings then say why:
+Multiple monitors are not available for:
 
-- COSMIC, Sway, labwc and niri run as one screen on Slipstream hosts.
-- An X11 desktop that was [taken over](/slipstream/host/local-desktop/) has the one picture its monitor had.
-- The console of a virtual machine on Proxmox is one screen.
-- Windows hosts need the [virtual display](/slipstream/host/windows/#the-virtual-display).
+- COSMIC, Sway, labwc, niri and Budgie sessions on Linux
+- [Existing local X11 sessions](/slipstream/host/local-desktop/)
+- Proxmox VM consoles
+- Windows hosts without the [virtual display](/slipstream/host/windows/#virtual-display)
 
-## Where the viewer keeps its files
-
-`settings.txt` and `hosts.txt` are in:
+## Configuration files
 
 | System | Folder |
 | --- | --- |
@@ -61,4 +59,4 @@ It is not possible everywhere. The settings then say why:
 | Linux | `~/.config/slip-viewer` |
 | macOS | `~/Library/Application Support/slip-viewer` |
 
-Both are plain text. Deleting them resets the viewer. Passwords are never saved.
+`settings.txt` contains the settings and `hosts.txt` contains the known hosts. Delete the files to reset the viewer.

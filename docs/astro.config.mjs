@@ -17,23 +17,24 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: repo }],
       editLink: { baseUrl: `${repo}/edit/main/docs/` },
       lastUpdated: true,
-      customCss: ['./src/styles/custom.css'],
+      customCss: ['@fontsource/sora/latin-600.css', './src/styles/custom.css'],
+      components: { Hero: './src/components/Hero.astro' },
       plugins: [linksValidator()],
       sidebar: [
-        { label: 'Start here', items: ['start/overview', 'start/quick-start'] },
+        { label: 'Getting started', items: ['start/overview', 'start/quick-start'] },
         {
-          label: 'Using the viewer',
+          label: 'Viewer',
           items: ['viewer/connecting', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/command-line', 'viewer/troubleshooting'],
         },
         {
-          label: 'Running a host',
+          label: 'Host',
           items: [
             'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/proxmox',
             'host/performance', 'host/security', 'host/options', 'host/troubleshooting',
           ],
         },
         {
-          label: 'How it works',
+          label: 'Technical reference',
           items: [
             'technical/architecture', 'technical/protocol', 'technical/video', 'technical/linux', 'technical/software-rendering',
             'technical/windows', 'technical/library', 'technical/building',

@@ -3,7 +3,7 @@ title: Quick start
 description: Install a host and a viewer, and make the first connection.
 ---
 
-You need a host on the computer you want to use and a viewer on the one you sit at. Get both from [Releases](https://github.com/andyjsmith/slipstream/releases).
+Install the host on the remote computer and the viewer on your local computer. Download both from [Releases](https://github.com/andyjsmith/slipstream/releases).
 
 ## 1. Install the host
 
@@ -21,17 +21,17 @@ sudo apt install ./slip-host_*.deb
 
 ### Windows
 
-Run `slip-host-…-setup.exe` and keep all components selected. The installer is not signed, so Windows warns about it: choose *More info*, then *Run anyway*.
+Run `slip-host-…-setup.exe` and leave all components selected. The installer is not signed yet, so Windows shows a warning. Select **More info**, then **Run anyway**.
 
-The host starts right away, and again with every start of the computer. Each has a page with the details: [Linux](/slipstream/host/linux/), [Windows](/slipstream/host/windows/).
+The host runs as a service and starts automatically. For details, see [Linux hosts](/slipstream/host/linux/) and [Windows hosts](/slipstream/host/windows/).
 
 :::tip[Virtual machines]
-Set the virtual graphics card to **VirtIO-GPU**. KDE does not work without it, and other desktops are at their best with it. See [Performance](/slipstream/host/performance/).
+Set the virtual graphics card to **VirtIO-GPU**. KDE requires it. See [Performance](/slipstream/host/performance/).
 :::
 
 ## 2. Open the port
 
-The host listens on **UDP port 47800**. The Windows installer opens it. On Linux, open it if a firewall is active:
+The host uses **UDP port 47800**. The Windows installer adds a firewall rule for it. On Linux, open the port if a firewall is enabled:
 
 ```bash
 # Fedora
@@ -39,17 +39,17 @@ sudo firewall-cmd --permanent --add-port=47800/udp && sudo firewall-cmd --reload
 ```
 
 ```bash
-# Ubuntu, if ufw is on
+# Ubuntu with ufw
 sudo ufw allow 47800/udp
 ```
 
 ## 3. Install the viewer
 
-| System | File | |
+| System | File | Notes |
 | --- | --- | --- |
-| Windows | `slip-viewer-…-setup.exe` | Not signed, like the host |
-| Linux | `slip-viewer-…-x86_64.AppImage` | Make it executable, then start it |
-| macOS | `slip-viewer-….dmg` | `arm64` for Apple's processors, `x86_64` for Intel. Not signed: allow it under *System Settings > Privacy & Security* |
+| Windows | `slip-viewer-…-setup.exe` | Not signed yet |
+| Linux | `slip-viewer-…-x86_64.AppImage` | Make it executable before running it |
+| macOS | `slip-viewer-….dmg` | Use `arm64` for Apple silicon and `x86_64` for Intel. Not signed yet: allow it under *System Settings > Privacy & Security* |
 
 ```bash
 chmod +x slip-viewer-*.AppImage && ./slip-viewer-*.AppImage
@@ -57,12 +57,12 @@ chmod +x slip-viewer-*.AppImage && ./slip-viewer-*.AppImage
 
 ## 4. Connect
 
-![The viewer's first page, with fields for the computer, user name and password](../../../assets/connect.png)
+![The connect page, with fields for the computer, user name and password](../../../assets/connect.png)
 
-1. Enter the computer's name or address.
-2. Enter the user name and password of an account **on that computer**. There is no separate Slipstream account.
-3. The first time, the viewer shows the host's identity. [Compare it](/slipstream/viewer/connecting/#the-first-connection) if you do not trust the network in between, then choose **Connect**.
+1. Enter the host's name or IP address.
+2. Enter the user name and password of an account on the host. Slipstream does not have its own accounts.
+3. On the first connection, the viewer shows the host's fingerprint. [Verify it](/slipstream/viewer/connecting/#verify-the-host) if you do not trust the network, then select **Connect**.
 
-On Linux you get the desktop you have open at that computer, or a new one if there is none. On Windows you get what is on its screen, including the login screen.
+On a Linux host, you get your open desktop session, or a new one if you have none. On a Windows host, you get the console session, including the login screen.
 
-If something goes wrong, see [troubleshooting for the viewer](/slipstream/viewer/troubleshooting/) or [for the host](/slipstream/host/troubleshooting/).
+If the connection fails, see [viewer troubleshooting](/slipstream/viewer/troubleshooting/) or [host troubleshooting](/slipstream/host/troubleshooting/).

@@ -1,67 +1,75 @@
 ---
 title: Connecting
-description: Addresses, logging in, checking the host's identity, and what happens when a connection ends.
+description: Address formats, login, host verification and disconnects.
 ---
 
 ## Addresses
 
-| You type | You get |
+| Address | Connects to |
 | --- | --- |
-| `myserver` | The computer with that name, on the usual port 47800 |
-| `192.168.1.20` | The same by address |
-| `myserver:5000` | Another port |
-| `ann@myserver` | With the user name filled in (command line and links) |
+| `myserver` | A host by name, on the default port 47800 |
+| `192.168.1.20` | A host by IP address |
+| `myserver:5000` | A host on another port |
+| `ann@myserver` | A host with the user name filled in (command line and links only) |
 | `node/101` | Virtual machine 101 on a Proxmox node |
 
-All of them can have `slip://` in front. Such links open the viewer from other programs once it is installed on Windows. On Linux, the AppImage does not register itself for links.
+Each address can start with `slip://`. The Windows installer registers the viewer for `slip://` links. The Linux AppImage does not.
 
-## Logging in
+## Login
 
-Use an account of the computer you connect to.
+Log in with an account on the host.
 
-- **Linux**: the user name and password of the system. `root` cannot have a desktop.
-- **Windows**: a local user, `DOMAIN\user`, `user@domain`, or the mail address of a Microsoft account. The account needs a password; a PIN does not work.
-- **Proxmox**: `root@pam`, `ann@pve`, or an API token. See [Proxmox](/slipstream/host/proxmox/#who-may-connect).
+- **Linux**: a system user name and password. `root` is not allowed.
+- **Windows**: a local user, `DOMAIN\user`, `user@domain`, or the email address of a Microsoft account. Use the account's password. PINs do not work.
+- **Proxmox**: `root@pam`, `ann@pve`, or an API token. See [Proxmox](/slipstream/host/proxmox/#access).
 
-An account without a password cannot log in. After a wrong password the host waits a moment before it answers, which slows down guessing.
+Accounts without a password cannot log in.
 
-A **pairing key** works instead of an account on Windows hosts and on hosts started by hand. It goes on the [command line](/slipstream/viewer/command-line/) with `--key`. The Linux service only takes accounts, because it has to know whose desktop to open.
+Windows hosts and hosts started manually also accept a **pairing key** instead of an account. Pass it with `--key` on the [command line](/slipstream/viewer/command-line/). The Linux service does not accept pairing keys.
 
-The viewer remembers the computers you used and the user name, never the password. The **×** next to a computer forgets it.
+The viewer saves the addresses and user names you have used. It does not save passwords. To remove an entry, select the **×** next to it.
 
-## The first connection
+## Verify the host
 
-Every host has a certificate it made itself. The viewer recognizes it by its *fingerprint*, and shows that the first time you connect:
+Each host has a self-signed certificate. The viewer identifies the host by the certificate's SHA-256 fingerprint and shows it on the first connection:
 
-![The question about a computer that was not used before, with its fingerprint](../../../assets/trust.png)
+![The first connection dialog, showing the host's fingerprint](../../../assets/trust.png)
 
-If you trust the network, choose **Connect**. To be sure that nobody sits in between, compare the fingerprint with what the host says.
+To verify the fingerprint, compare it with the one shown on the host.
 
-**Linux host, installed from a package:**
+**Linux** (installed from a package):
 
 ```bash
 sudo slip-host --show-key
 ```
 
-**Windows host**, in a terminal run as administrator:
+**Windows**, in a terminal run as administrator:
 
 ```bat
 "C:\Program Files\Slipstream\host\slip-host.exe" --show-key
 ```
 
-Both print the identity just as the viewer shows it, and below it the pairing key. The key gives access to a Windows host, so do not send that part to anyone.
+The command prints the fingerprint first, followed by the pairing key. Keep the pairing key secret, because it grants access to Windows hosts.
 
 :::caution
-Without `sudo` or administrator rights, the command prints the identity of a host that you would start by hand. The service has a different one.
+Run the command with `sudo` or as administrator. Otherwise it prints the fingerprint for a manually started host, which is different from the service's.
 :::
 
-**Proxmox node:** the fingerprint is that of the web interface, under *Node > Certificates*.
+**Proxmox**: compare the fingerprint with the one under *Node > Certificates* in the web interface.
 
-If a host suddenly identifies itself differently, the viewer warns in red. That is normal after the computer was reinstalled. If it was not, do not type your password.
+The viewer shows a warning if a known host's fingerprint changes. This is expected after the host is reinstalled. Otherwise, do not enter your password.
 
-## When a connection ends
+## Disconnects
 
-- **The network was gone.** The viewer says "Connection lost" and connects again by itself, without asking for the password.
-- **Another viewer took over.** A desktop has one viewer at a time. The viewer asks before it takes the desktop back.
-- **Somebody stopped it on the host.** The viewer shows the reason and asks. Examples are GNOME's stop button, a virtual machine that was switched off, or Ctrl+Alt+Del at a computer whose desktop you had taken over.
-- **You closed the viewer.** A desktop that was started for you keeps running with everything open in it, and you find it again next time. A desktop taken over from the computer itself is [locked](/slipstream/host/local-desktop/). Windows leaves things as they are, so lock it with Win+L if you want it locked.
+| Cause | What happens |
+| --- | --- |
+| Network failure | The viewer reconnects automatically, without asking for the password |
+| Another viewer connected | The viewer asks before it reconnects |
+| Sharing was stopped on the host, or you logged out | The viewer shows the reason and asks before it reconnects |
+| You closed the viewer | Depends on the host, see below |
+
+After you close the viewer:
+
+- A desktop session started by Slipstream keeps running. You return to it the next time you connect.
+- An existing local session on Linux is [locked](/slipstream/host/local-desktop/).
+- A Windows session is left unchanged. Press Win+L before you disconnect to lock it.

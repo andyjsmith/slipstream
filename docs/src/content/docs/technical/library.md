@@ -1,39 +1,43 @@
 ---
-title: Slipstream in other programs
-description: Starting the viewer from other programs, or putting a remote desktop into your own window with libslipstream.
+title: libslipstream
+description: Embed a remote desktop in another application, or start the viewer from it.
 ---
 
-`libslipstream` puts a Slipstream desktop, or a virtual machine's own screen on Proxmox, into any program. It connects, logs in, decodes and plays sound. The program gets ready pictures to draw and passes on keys, mouse and clipboard texts.
+There are three ways to integrate Slipstream into another application:
 
-There are three ways to use Slipstream from elsewhere:
-
-| | What you write | Good for |
+| Method | You implement | Use for |
 | --- | --- | --- |
-| Start the viewer | One command | Management tools that open a window per machine |
-| The C library | Drawing and input | Consoles inside your own window |
-| The Rust crates | The same, with more choice | Rust programs, other decoders, headless tools |
+| Start the viewer | A command | Management tools that open one window per host |
+| C library (`libslipstream`) | Rendering and input | Remote desktops embedded in your own window |
+| Rust crates | Rendering and input | Rust applications, custom decoders, command-line tools |
 
-## Starting the viewer
+All three support Slipstream hosts and VM consoles on Proxmox.
+
+## Start the viewer
 
 ```
 slip-viewer slip://ann@myserver --password-file - --accept-new
 slip-viewer slip://root@pam@node/101 --password-file - --fingerprint HEX
 ```
 
-The first line of the standard input is the password. On Proxmox that may also be a login ticket or the secret of an API token, so a program that is already logged in there needs no password. Never put a password on the command line: every program on the computer can read it there.
+With `--password-file -`, the viewer reads the password from the first line of standard input. On Proxmox, this can also be a login ticket or an API token secret. Do not pass passwords on the command line, because other programs can read it.
 
-## The C library
+See [Command line](/slipstream/viewer/command-line/) for all options.
 
-A release has `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/include/slipstream.h) and an example. To build it here:
+## C library
+
+The library handles the connection, login, video decoding and audio playback. Your application draws the decoded picture and forwards input and clipboard text.
+
+Each release includes `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/include/slipstream.h) and an example. To build it from source:
 
 ```
 cargo build --release -p slip-capi     # target/release/libslipstream.so or .dylib
-scripts/windows.sh capi                # dist/slipstream.dll and what links to it
+scripts/windows.sh capi                # dist/slipstream.dll and import library
 ```
 
-It needs FFmpeg's libavcodec at build time on Linux and macOS (`docker/ffmpeg.sh` makes a small one that ends up inside the library), and nothing on Windows.
+Linux and macOS builds require FFmpeg's libavcodec. `docker/ffmpeg.sh` builds a minimal static version. Windows builds do not need FFmpeg.
 
-The whole of it:
+### Example
 
 ```c
 static void on_event(void *user, const slip_event *e);     /* status, questions, cursor, clipboard */
@@ -50,30 +54,33 @@ slip_key_scancode(c, 0x1e, true);
 slip_close(c);
 ```
 
-[shot.c](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/examples/shot.c) is a complete program that saves a picture and types.
+[shot.c](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/examples/shot.c) is a complete example that saves a screenshot and sends key presses.
 
-Things to know:
+### Usage notes
 
-- **Callbacks come from the library's threads.** Copy what you need and hand it to the thread that draws (`g_idle_add`, `PostMessage`, `QMetaObject::invokeMethod`). Do not call `slip_close` from a callback, and do not let one wait for the thread that closes.
-- **Slow programs are fine.** The host waits until `on_picture` has returned before it sends much more. While a program is busy, frames are left out instead of piling up.
-- **`changed` says what to copy.** Usually that is a small part of the picture. After a change of size it is everything.
-- **Questions.** `SLIP_TRUST` and `SLIP_LOGIN` wait for `slip_trust` and `slip_login`. A host nobody has seen before is a question unless `accept_new` is set. One whose identity has *changed* always is, so show that one to a person. With `fingerprint` nothing is asked and nothing else accepted.
-- **The connection comes back by itself** after `SLIP_LOST`. Only after `SLIP_ENDED` it does not.
-- **Resizing.** Call `slip_change_screens` when your window has its new size, best a moment after the last change. Desktops that cannot change keep their size, so always draw what `on_picture` brings, scaled to fit.
-- **Keys go by place, not by letter.** Pass the key's scan code. The keyboard layout is the remote system's business.
-- **Games** hide the pointer, which arrives as a `SLIP_CURSOR` without a picture, and want movements instead of places. Lock your pointer then and call `slip_mouse_motion`, if `slip_takes_motion` says that the host is new enough. The viewer does so on the first click, until the pointer shows again.
-- **Cursor.** `SLIP_CURSOR` brings its shape. Draw it as your window's own pointer, which feels faster than any picture of it.
+- **Threads.** Callbacks run on the library's threads. Copy the data you need and pass it to your UI thread, for example with `g_idle_add`, `PostMessage` or `QMetaObject::invokeMethod`. Do not call `slip_close` from a callback, and do not block a callback on the thread that calls `slip_close`.
+- **Flow control.** The host sends few new frames until `on_picture` returns. If your application is slow, frames are skipped instead of queued.
+- **Changed areas.** `changed` lists the areas to copy from the picture. After a resize, it covers the whole picture.
+- **Host verification.** Respond to `SLIP_TRUST` with `slip_trust`. This event occurs for unknown hosts, unless `accept_new` is set, and always when a known host's fingerprint changed. Always show changed fingerprints to the user. If you set `fingerprint`, only that host is accepted and the event does not occur.
+- **Login.** Respond to `SLIP_LOGIN` with `slip_login`.
+- **Reconnecting.** After `SLIP_LOST`, the library reconnects automatically. After `SLIP_ENDED`, it does not.
+- **Resizing.** Call `slip_change_screens` after your window was resized, with a short delay. Some desktops cannot be resized, so always scale the picture from `on_picture` to your window.
+- **Keyboard.** Send scan codes, not characters. The remote system applies its own keyboard layout.
+- **Cursor.** `SLIP_CURSOR` contains the cursor image. Set it as your window's cursor for the lowest latency.
+- **Relative mouse.** When a game hides the pointer, `SLIP_CURSOR` has no image. If `slip_takes_motion` returns true, lock the local pointer and send movement with `slip_mouse_motion`. The viewer does this on the first click and releases the pointer when the cursor is shown again.
 
-The library is under the MIT license, unlike the host, so programs under any license can use it. On Linux and macOS it contains FFmpeg's decoder, which is under the LGPL 2.1 or later: whoever passes the library on has to include that license, and say where the source is (`docker/ffmpeg.sh`). On Windows there is no FFmpeg in it.
+### License
 
-## The Rust crates
+The library is licensed under MIT and can be used in applications with any license. On Linux and macOS, it contains FFmpeg's H.264 decoder, which is licensed under LGPL 2.1 or later. If you distribute the library, include that license and state where to get the source (`docker/ffmpeg.sh`). The Windows library does not contain FFmpeg.
 
-| Crate | |
+## Rust crates
+
+| Crate | Contents |
 | --- | --- |
-| `slip-proto` | The messages, picture tiles and sound packets. No input or output |
-| `slip-net` | QUIC: dialing, recognizing hosts, logging in, receiving frames |
-| `slip-client` | What the viewer and the C library share: reconnecting, questions, decoding, sound |
+| `slip-proto` | Protocol messages, lossless tiles and audio packets. Does no I/O |
+| `slip-net` | QUIC transport: connecting, host verification, login and receiving frames |
+| `slip-client` | Code shared by the viewer and the C library: reconnecting, prompts, decoding and audio |
 
-`slip-client::link::start` runs a whole connection and reports events. `slip-client::canvas::Canvas` turns frames into BGRA pictures. The [probe](https://github.com/andyjsmith/slipstream/blob/main/crates/probe/src/main.rs) is a small program that uses `slip-net` alone.
+`slip-client::link::start` runs a complete connection and reports events. `slip-client::canvas::Canvas` converts frames to BGRA pictures. The [probe](https://github.com/andyjsmith/slipstream/blob/main/crates/probe/src/main.rs) is a small example that uses `slip-net` directly.
 
-The crates are not on crates.io, and their interfaces may still change. What goes over the network is in [the protocol](/slipstream/technical/protocol/).
+The crates are not published on crates.io, and their APIs may change. For the wire format, see [Protocol](/slipstream/technical/protocol/).

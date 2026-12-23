@@ -1,59 +1,59 @@
 ---
 title: Host options
-description: Every option of slip-host, with its default and where it applies.
+description: Reference for all slip-host command line options.
 ---
 
-On Linux, options for the service go into `SLIP_OPTIONS` in `/etc/default/slip-host`. On Windows, they follow `--install-service`. `slip-host --help` prints the list for the version you have.
+On Linux, set service options with `SLIP_OPTIONS` in `/etc/default/slip-host`. On Windows, pass them after `--install-service`. Run `slip-host --help` to see the options for your version.
 
 ## Limits and features
 
-| Option | Default | |
+| Option | Default | Description |
 | --- | --- | --- |
-| `--fps N` | 240 | Highest frame rate any viewer may ask for, from 1 to 240 |
-| `--bitrate-mbps N` | 500 | Highest bandwidth any viewer may ask for, from 1 to 2000 |
-| `--threads N` | CPUs − 1, at most 4 | Encoder threads for each screen, from 1 to 16. More than 4 cost quality and gain little |
-| `--max-in-flight N` | 4 | How many frames a viewer may be behind before new ones are held back |
-| `--fixed-size` | off | Keep the desktop's size, whatever the viewer asks for |
-| `--no-audio` | off | Do not offer a sound output |
-| `--no-clipboard` | off | Do not share the clipboard |
-| `--stats` | off | Log speed and bandwidth once a second |
+| `--fps N` | 240 | Maximum frame rate, 1 to 240 |
+| `--bitrate-mbps N` | 500 | Maximum bandwidth, 1 to 2000 |
+| `--threads N` | CPUs − 1, up to 4 | Encoder threads per screen, 1 to 16. Values above 4 reduce quality with little speed gain |
+| `--max-in-flight N` | 4 | Maximum number of unacknowledged frames |
+| `--fixed-size` | off | Do not resize the desktop to match the viewer |
+| `--no-audio` | off | Disable audio |
+| `--no-clipboard` | off | Disable clipboard sharing |
+| `--stats` | off | Log statistics every second |
 
-## Network and logins
+## Network and login
 
-| Option | Default | |
+| Option | Default | Description |
 | --- | --- | --- |
-| `--bind ADDRESS` | `0.0.0.0` | Address to listen on. The default is every IPv4 address |
+| `--bind ADDRESS` | `0.0.0.0` | Address to listen on. The default is all IPv4 addresses |
 | `--port N` | 47800 | UDP port |
-| `--config-dir FOLDER` | see below | Where the certificate and the pairing token are kept |
-| `--show-key` | | Print the identity and the pairing key, and exit. With administrator rights, those of the service |
-| `--no-login` | off | Let viewers in only with the pairing key. Not for the Linux service, which takes only accounts |
+| `--config-dir FOLDER` | See below | Folder for the certificate and keys |
+| `--show-key` | | Print the fingerprint and pairing key, then exit. As root or administrator, prints the service's |
+| `--no-login` | off | Accept only the pairing key. Not available for the Linux service |
 
-The identity is in:
+Default folders for the certificate and keys:
 
 | Host | Folder |
 | --- | --- |
-| Linux service from a package | `/var/lib/slip-host` |
+| Linux service (package) | `/var/lib/slip-host` |
 | Windows service | `C:\ProgramData\Slipstream` |
-| Started by hand on Linux | `~/.config/slip-host` |
-| Started by hand on Windows | `%APPDATA%\slip-host` |
+| Linux, started manually | `~/.config/slip-host` |
+| Windows, started manually | `%APPDATA%\slip-host` |
 
-Copy the folder to keep the same identity when you set up a computer anew. It has `host.crt`, `host.key` and `token`. The last two are secret.
+The folder contains `host.crt`, `host.key` and `token`. Keep `host.key` and `token` secret. To keep the same fingerprint after reinstalling a host, back up and restore this folder.
 
 ## Linux only
 
-| Option | |
+| Option | Description |
 | --- | --- |
-| `--service` | Run as the system's service |
-| `--local-desktop use\|ignore\|only` | What to do when the user has a desktop open [at the computer itself](/slipstream/host/local-desktop/). `use` by default. Only for the service |
-| `--qemu SOCKET` | Share a virtual machine instead of a desktop, through the control socket of a QEMU with a D-Bus display |
+| `--service` | Run as the system service |
+| `--local-desktop use\|ignore\|only` | How to handle [existing local sessions](/slipstream/host/local-desktop/). Default: `use`. Service only |
+| `--qemu SOCKET` | Share a VM through the control socket of a QEMU process with a D-Bus display |
 
 ## Windows only
 
-| Option | |
-| --- | --- |
-| `--install-service` | Install the service, or change its options. All further options are for the host it starts |
-| `--remove-service` | Stop and remove the service |
-| `--install-display FOLDER` | Install the virtual display from this folder |
-| `--remove-display` | Remove the virtual display |
+These options require administrator rights. The installer uses them automatically.
 
-All four need administrator rights. The installer uses them itself.
+| Option | Description |
+| --- | --- |
+| `--install-service` | Install the service or change its options. All other options are passed to the host |
+| `--remove-service` | Stop and remove the service |
+| `--install-display FOLDER` | Install the virtual display driver from a folder |
+| `--remove-display` | Remove the virtual display driver |

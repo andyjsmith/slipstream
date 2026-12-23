@@ -1,11 +1,39 @@
-/* The viewer's own blue. */
+/* The colors of the logo, with grays that lean toward its blue. */
 :root {
-  --sl-color-accent-low: #10264f;
-  --sl-color-accent: #2f7bf5;
-  --sl-color-accent-high: #b9d3ff;
+  --sl-color-accent-low: #14275c;
+  --sl-color-accent: #2f74f5;
+  --sl-color-accent-high: #b8d2ff;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e9edf7;
+  --sl-color-gray-2: #bcc4d8;
+  --sl-color-gray-3: #8891aa;
+  --sl-color-gray-4: #515a73;
+  --sl-color-gray-5: #2b3247;
+  --sl-color-gray-6: #171c2b;
+  --sl-color-black: #0e121e;
 }
 :root[data-theme='light'] {
-  --sl-color-accent-low: #d5e4ff;
-  --sl-color-accent: #1f66dd;
-  --sl-color-accent-high: #0f3579;
+  --sl-color-accent-low: #d7e4ff;
+  --sl-color-accent: #1d5fe0;
+  --sl-color-accent-high: #113478;
+  --sl-color-white: #10131c;
+  --sl-color-gray-1: #20263a;
+  --sl-color-gray-2: #343c54;
+  --sl-color-gray-3: #555e78;
+  --sl-color-gray-4: #8891aa;
+  --sl-color-gray-5: #c0c7d9;
+  --sl-color-gray-6: #e9edf6;
+  --sl-color-gray-7: #f5f7fc;
+  --sl-color-black: #ffffff;
+}
+
+h1,
+.sl-markdown-content :is(h2, h3) {
+  font-family: Sora, var(--__sl-font);
+  letter-spacing: -0.025em;
+}
+
+/* The tilted screen on the front page. */
+html[data-has-hero] body {
+  overflow-x: clip;
 }

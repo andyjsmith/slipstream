@@ -1,35 +1,36 @@
 ---
-title: Keys and mouse
-description: Shortcuts, which keys reach the remote desktop, and playing games.
+title: Keyboard and mouse
+description: Keyboard shortcuts, reserved keys, keyboard layouts and mouse locking for games.
 ---
 
-## The viewer's own shortcuts
+## Shortcuts
 
-| Keys | |
+| Keys | Action |
 | --- | --- |
-| Ctrl+Alt+Enter | Full screen on and off |
+| Ctrl+Alt+Enter | Toggle full screen |
 | Ctrl+Alt+M | Open the settings |
-| Ctrl+Alt+G | Lock the mouse, or free it |
+| Ctrl+Alt+G | Lock or release the mouse |
 
-Everything else goes to the remote desktop.
+The viewer sends all other keys to the remote desktop, except those your operating system reserves.
 
-## Keys that your own computer keeps
+## Reserved keys
 
-- **Ctrl+Alt+Del** always stays with the computer you sit at. Use the button on the bar to press it on the remote desktop.
-- **The Windows key** goes to the remote desktop while a *Windows* viewer has the focus. In full screen, Alt+Tab does too.
-- **On Linux and macOS** the window system decides which shortcuts it keeps for itself.
+- **Ctrl+Alt+Del** is always handled by your local computer. Use the **Ctrl+Alt+Del** button on the toolbar instead.
+- **Windows key**: the Windows viewer sends it to the remote desktop while the viewer has focus.
+- **Alt+Tab**: the Windows viewer sends it to the remote desktop in full screen only.
+- **Linux and macOS**: the desktop environment determines which shortcuts it reserves.
 
 ## Keyboard layouts
 
-Keys are sent by their place on the keyboard, not by the letter on them. Set the remote desktop to the layout of the keyboard in front of you. Different layouts on the two sides have not been tested much.
+The viewer sends key positions, not characters. Set the remote desktop to the same layout as your local keyboard. Using different layouts has had little testing.
 
 ## Games
 
-Most programs want to know *where* the mouse is. Games want to know *how far it moved*, and hide the pointer. The viewer handles both:
+Most applications use absolute mouse positions. Many games hide the pointer and need relative movement instead.
 
-1. When a program on the host hides the pointer, **click** in the picture. The mouse is locked, and the game gets its movements.
-2. When the pointer shows again, for example in the game's menu, the mouse is free again.
+1. When an application on the host hides the pointer, click in the viewer. The viewer locks the mouse and sends relative movement.
+2. When the application shows the pointer again, the viewer releases the mouse.
 
-**Ctrl+Alt+G** locks and frees it by hand at any time. Turn off **Lock the mouse in games** if a program hides the pointer and you do not want this.
+Press **Ctrl+Alt+G** to lock or release the mouse manually. To turn off automatic locking, turn off **Lock the mouse in games** in the settings.
 
-The host has to know about it as well, which every 0.1 release does. This was tested with test programs more than with real games, so reports are welcome.
+This feature was tested with test programs. It has had little testing with real games.

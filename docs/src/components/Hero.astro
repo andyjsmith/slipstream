@@ -1,0 +1,212 @@
+---
+// The front page. It takes the place of Starlight's hero, and is the only page that has one.
+import { Image } from 'astro:assets';
+import shot from '../assets/home.png';
+import logo from '../../../brand/logo.svg';
+import logoOnDark from '../../../brand/logo-on-dark.svg';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const releases = 'https://github.com/andyjsmith/slipstream/releases';
+
+const speeds = [
+  { what: 'Windows 10', fps: 236 },
+  { what: 'KDE Plasma', fps: 170 },
+  { what: 'GNOME', fps: 161 },
+  { what: 'XFCE', fps: 157 },
+];
+const hosts = [
+  {
+    name: 'Linux',
+    text: 'Fedora, Ubuntu and Debian packages. Supports GNOME, KDE, XFCE, Cinnamon, COSMIC, Sway and others, on Wayland and X11. Each user gets their own session.',
+    link: '/host/linux/',
+    more: 'Linux host setup',
+  },
+  {
+    name: 'Windows 10 and 11',
+    text: 'Shares the console session, including the login screen, lock screen and UAC prompts. Includes a virtual display driver for any resolution.',
+    link: '/host/windows/',
+    more: 'Windows host setup',
+  },
+  {
+    name: 'Proxmox',
+    text: 'Runs on the Proxmox VE node and shows VM consoles directly, starting at the boot menu. Nothing to install in the VM.',
+    link: '/host/proxmox/',
+    more: 'Proxmox setup',
+  },
+];
+const features = [
+  ['Lossless when idle', 'Moving content is sent as H.264. Areas that stop changing are sent again as lossless pixels, so text stays sharp.'],
+  ['Up to 4 monitors', 'Each local monitor can show a separate remote screen.'],
+  ['Automatic bandwidth', 'The host measures the network and adjusts bitrate and frame rate. You can also set a fixed limit.'],
+  ['Relative mouse for games', 'The viewer locks the mouse and sends relative movement when an application hides the pointer.'],
+  ['System accounts', 'Users log in with their existing Linux, Windows or Proxmox account.'],
+  ['Encrypted, one port', 'Video, audio, input and clipboard use one QUIC connection (TLS 1.3) on UDP port 47800.'],
+];
+---
+
+<div class="home not-content">
+  <section class="top">
+    <div class="say">
+      <h1 id="_top" data-page-title>
+        <img class="light:sl-hidden" src={logoOnDark.src} width={logoOnDark.width} height={logoOnDark.height} alt="Slipstream" />
+        <img class="dark:sl-hidden" src={logo.src} width={logo.width} height={logo.height} alt="Slipstream" />
+      </h1>
+      <p class="claim">Fast remote desktop. No GPU required.</p>
+      <p class="lead">
+        Slipstream is an open-source remote desktop for Linux and Windows. It is designed for virtual machines and
+        local networks, and targets at least 60 FPS at 1080p using only the CPU.
+      </p>
+      <p class="actions">
+        <a class="go" href={`${base}/start/quick-start/`}>Quick start</a>
+        <a class="also" href={releases}>Download</a>
+      </p>
+      <p class="alpha">Slipstream 0.1 is an alpha release. <a href={`${base}/project/roadmap/`}>Known gaps and roadmap</a></p>
+    </div>
+    <div class="stage">
+      <div class="mark">
+        <i class="wake far"></i>
+        <i class="wake near"></i>
+        <Image
+          class="screen" src={shot} widths={[640, 960, 1440]} sizes="(min-width: 72rem) 52rem, 92vw" loading="eager" fetchpriority="high"
+          alt="Slipstream's viewer with a KDE Plasma desktop: a file manager, and a terminal on top of it"
+        />
+      </div>
+    </div>
+  </section>
+
+  <section class="speed">
+    <div>
+      <h2>Frame rate on a VM with 4 CPUs and no GPU</h2>
+      <p>
+        Measured at 1080p while dragging a window, with the viewer's limit set to 165 FPS for Linux and 240 FPS for
+        Windows. The host encodes on the CPU and only sends the parts of the screen that changed.
+      </p>
+      <p><a href={`${base}/host/performance/`}>Performance details and recommended VM settings</a></p>
+    </div>
+    <table>
+      <thead class="sr-only"><tr><th>Desktop</th><th>FPS</th></tr></thead>
+      <tbody>
+        {speeds.map((s) => (
+          <tr>
+            <th scope="row">{s.what}</th>
+            <td><span class="bar" style={`--part:${s.fps / 240}`}></span><span class="fps">{s.fps} FPS</span></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Hosts</h2>
+    <div class="hosts">
+      {hosts.map((h) => (
+        <div>
+          <h3>{h.name}</h3>
+          <p>{h.text}</p>
+          <p><a href={base + h.link}>{h.more}</a></p>
+        </div>
+      ))}
+    </div>
+    <p class="from">The viewer runs on <strong>Windows</strong>, <strong>Linux</strong> and <strong>macOS</strong>.</p>
+  </section>
+
+  <section>
+    <h2>Features</h2>
+    <dl class="features">
+      {features.map(([name, text]) => (
+        <div><dt>{name}</dt><dd>{text}</dd></div>
+      ))}
+    </dl>
+  </section>
+
+  <section class="last">
+    <h2>Documentation</h2>
+    <ul>
+      <li><a href={`${base}/start/quick-start/`}>Quick start</a>: install a host and connect to it</li>
+      <li><a href={`${base}/viewer/connecting/`}>Viewer guide</a>: connecting, settings and shortcuts</li>
+      <li><a href={`${base}/host/linux-desktops/`}>Linux desktops</a>: requirements and known issues for each desktop environment</li>
+      <li><a href={`${base}/technical/architecture/`}>Architecture</a> and <a href={`${base}/technical/protocol/`}>protocol</a> reference</li>
+      <li><a href={`${base}/technical/library/`}>libslipstream</a>: embed a remote desktop in another application</li>
+    </ul>
+  </section>
+</div>
+
+<style>
+  .home {
+    --cyan: #22c3f3;
+    --blue: #2b7bff;
+    --indigo: #3b3fe0;
+    --tilt: -8deg;
+    color: var(--sl-color-gray-2);
+    font-size: 1.0625rem;
+    line-height: 1.65;
+  }
+  :global([data-theme='dark']) .home { --cyan: #3fe0ff; --blue: #4c97ff; --indigo: #7d84ff; }
+  p, h1, h2, h3, dl, dd, ul, table { margin: 0; }
+  h2, h3, .claim { font-family: Sora, var(--__sl-font); color: var(--sl-color-white); text-wrap: balance; }
+  h2 { font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem); line-height: 1.25; letter-spacing: -0.025em; }
+  h3 { font-size: 1.1875rem; letter-spacing: -0.015em; }
+  a { color: var(--sl-color-text-accent); text-underline-offset: 0.2em; }
+  a:hover { color: var(--sl-color-white); }
+  section { padding-block: clamp(2.5rem, 6vw, 4.5rem); }
+  section + section { border-top: 1px solid var(--sl-color-hairline); }
+
+  .top { display: grid; gap: 2.5rem; padding-top: clamp(1rem, 3vw, 2.5rem); }
+  h1 { line-height: 0; }
+  h1 img { width: min(100%, 25rem); height: auto; }
+  .claim { margin-top: 1.75rem; font-size: clamp(1.625rem, 1.2rem + 1.8vw, 2.375rem); font-weight: 600; line-height: 1.18; letter-spacing: -0.03em; }
+  .lead { margin-top: 1rem; max-width: 34rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.75rem; }
+  .actions a { padding: 0.7rem 1.35rem; border-radius: 0.6rem; font-weight: 600; text-decoration: none; }
+  .go { background: #2468ea; color: #fff; }
+  .go:hover { background: #1b57cc; color: #fff; }
+  .also { box-shadow: inset 0 0 0 1px var(--sl-color-gray-4); color: var(--sl-color-white); }
+  .also:hover { box-shadow: inset 0 0 0 1px var(--sl-color-white); }
+  .actions a:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+  .alpha { margin-top: 1.25rem; font-size: 0.9375rem; color: var(--sl-color-gray-3); }
+
+  /* The logo, with a real desktop on its screen. All proportions are the logo's own. */
+  .stage { container-type: inline-size; padding-block: 7cqw 2cqw; }
+  .mark { position: relative; margin-left: 24.5%; width: 75.5%; aspect-ratio: 1440 / 900; transform: skewY(var(--tilt)); }
+  .screen { display: block; width: 100%; height: 100%; border-radius: 3.2cqw; box-shadow: 0 2.5rem 5rem -1.5rem rgb(8 20 70 / 0.55), 0 0 0 1px rgb(140 170 255 / 0.25); }
+  .wake { position: absolute; top: 50%; translate: 0 -50%; background: linear-gradient(to top right, var(--cyan), var(--blue)); }
+  .near { right: 105.4%; width: 10.7%; height: 80%; border-radius: 2.2cqw 0.6cqw 0.6cqw 2.2cqw; }
+  .far { right: 121.4%; width: 6.8%; height: 58%; border-radius: 1.6cqw 0.4cqw 0.4cqw 1.6cqw; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .screen, .wake { animation: arrive 0.9s cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+    .near { animation-delay: 0.09s; }
+    .far { animation-delay: 0.18s; }
+    @keyframes arrive { from { transform: translateX(-22cqw); opacity: 0; } }
+  }
+
+  .speed { display: grid; gap: 2rem; }
+  .speed p { margin-top: 0.9rem; }
+  table { width: 100%; border-collapse: collapse; }
+  tr { border: 0; }
+  tbody th { width: 7.5rem; padding: 0.4rem 1rem 0.4rem 0; text-align: left; font-weight: 500; white-space: nowrap; color: var(--sl-color-white); }
+  td { display: flex; align-items: center; gap: 0.8rem; padding: 0.4rem 0; }
+  .bar { width: calc((100% - 5.5rem) * var(--part)); height: 1.5rem; border-radius: 0.5rem 0.15rem 0.15rem 0.5rem; background: linear-gradient(to right, var(--cyan), var(--blue)); }
+  .fps { font-family: Sora, var(--__sl-font); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--sl-color-white); }
+
+  .hosts, .features { display: grid; gap: 2rem 2.5rem; margin-top: 2rem; }
+  .hosts p { margin-top: 0.6rem; }
+  .from { margin-top: 2.25rem; }
+  .from strong { color: var(--sl-color-white); }
+  dt { font-weight: 650; color: var(--sl-color-white); }
+  dd { margin-top: 0.25rem; }
+  .last ul { margin-top: 1.25rem; padding: 0; list-style: none; }
+  .last li { padding-block: 0.45rem; }
+
+  @media (min-width: 42rem) {
+    .features { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (min-width: 60rem) {
+    .hosts, .features { grid-template-columns: repeat(3, 1fr); }
+    .speed { grid-template-columns: 5fr 6fr; gap: 4rem; align-items: center; }
+  }
+  @media (min-width: 72rem) {
+    .top { grid-template-columns: 27rem 1fr; gap: 1.5rem; align-items: center; }
+    .stage { width: calc(100% + clamp(0rem, (100vw - 72rem) / 2 - 1rem, 9rem)); padding-block: 4cqw; }
+  }
+</style>

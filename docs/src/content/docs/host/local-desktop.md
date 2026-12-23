@@ -1,61 +1,66 @@
 ---
-title: The desktop at the computer
-description: What happens on Linux when you connect to a computer where you are already logged in.
+title: Existing local sessions
+description: Connect to a Linux computer where you are already logged in.
 ---
 
-If you are logged in at a Linux computer and connect to it from elsewhere, you get the desktop that is open there, with all its windows. Windows' Remote Desktop does the same.
+If you are already logged in at a Linux computer, connecting to it opens that session with all its windows. This works like Remote Desktop on Windows.
 
-## What happens
+## Behavior
 
-1. The service checks your password and finds your open desktop.
-2. It is **unlocked**, if it was locked.
-3. The computer's own screens go **dark**, and its keyboards and mice **do nothing**. Nobody there can watch or interfere.
-4. The desktop changes to the size of your viewer.
-5. 15 seconds after you disconnect, the desktop is **locked**, and only then does it show on the computer's own screens again. The time is there so that a short break in the network changes nothing.
+When you connect:
 
-The desktop is also locked if the host crashes or is stopped.
+1. The host checks your password and finds your local session.
+2. It unlocks the session if it is locked.
+3. It turns off the computer's monitors and blocks its keyboards and mice.
+4. It resizes the desktop to match the viewer.
 
-**To take it back at the computer**, press **Ctrl+Alt+Del** there. The desktop is locked, the viewer is told, and you log in as usual.
+When you disconnect, the host waits 15 seconds in case you reconnect. It then locks the session and turns the monitors back on. The session is also locked if the host stops or crashes.
 
-## Where it works
+To take the session back at the computer, press **Ctrl+Alt+Del** on its keyboard. The remote connection ends, the session is locked, and you can log in as usual.
 
-| Desktop at the computer | |
+## Supported desktops
+
+| Desktop | Supported |
 | --- | --- |
-| GNOME on Wayland | Yes, with up to four screens of any size |
-| KDE Plasma on Wayland | Yes, the same. You may have to log out and in once after installing the host |
-| Desktops on X11 | Yes, with limits. XFCE is tested |
-| COSMIC, Sway, niri and other Wayland desktops | No. You get a new desktop next to it |
+| GNOME on Wayland | Yes, up to four screens of any size |
+| KDE Plasma on Wayland | Yes, up to four screens of any size. You may need to log out and back in after installing the host |
+| X11 desktops | Yes, with limitations. Tested with XFCE |
+| COSMIC, Sway, niri and other Wayland desktops | No. A new session starts instead |
 
-It has to be the session that is on the screen. One that waits behind another user's is not used.
+The session must be active on the screen. Sessions in the background, for example behind another user's session, are not used.
 
-**On X11:**
+### X11 limitations
 
-- The desktop needs a **screen lock that is running**, such as `xfce4-screensaver` or `light-locker`. Without one it cannot be locked, and it shows unlocked on the computer's screen after you leave. The log then says `the desktop could not be locked`.
-- The size is the closest one that the monitor offers, not any size you like. Several monitors come as one picture.
-- The screen is made black through the graphics card's color table. Virtual graphics cards ignore that, so the console of a *virtual machine* still shows the desktop.
+- A **screen locker must be running**, such as `xfce4-screensaver` or `light-locker`. Without one, the session stays unlocked on the computer's monitor after you disconnect, and the log contains `the desktop could not be locked`.
+- The resolution is the closest one that the monitor supports. Multiple monitors are shown as one picture.
+- Monitors are turned black with gamma settings. Virtual graphics cards ignore these, so the desktop stays visible in a VM's console.
 
 :::caution
-On GNOME and KDE, the unlocked desktop can be seen on the computer's own screen for about a second while the connection starts. If that matters, use `--local-desktop=ignore`.
+On GNOME and KDE, the unlocked desktop is visible on the computer's monitor for about one second when you connect. To avoid this, use `--local-desktop=ignore`.
 :::
 
-This was tested in virtual machines. Reports from computers with real monitors and graphics cards are welcome.
+This feature has only been tested in virtual machines, not with physical monitors and GPUs.
 
-## Choosing something else
+## Configuration
 
-The administrator decides in `/etc/default/slip-host`:
+Set the behavior in `/etc/default/slip-host`:
 
 ```ini
 SLIP_OPTIONS=--local-desktop=ignore
 ```
 
-| Value | |
+| Value | Behavior |
 | --- | --- |
-| `use` | Take over the open desktop, and start a new one if there is none. The default |
-| `ignore` | Always start a new one, next to the one that is open |
-| `only` | Take over the open one, and refuse the login if there is none |
+| `use` | Use the local session if there is one. Otherwise start a new session. Default |
+| `ignore` | Always start a new session |
+| `only` | Use the local session. Reject the login if there is none |
 
-Restart the service afterward with `sudo systemctl restart slip-host`.
+Then restart the service:
 
-With `ignore`, the second desktop is kept apart from the first. [Snaps and Flatpaks may not start in it](/slipstream/host/linux-desktops/#snaps-flatpaks-and-two-sessions-at-once).
+```bash
+sudo systemctl restart slip-host
+```
 
-If you first connected with no session at the computer, and then log in *at the computer* as well, you have two desktops. The viewer keeps showing the first one until you log out of it.
+With `ignore`, the new session is isolated from the local one. [Snaps and Flatpaks may not start in it](/slipstream/host/linux-desktops/#multiple-sessions-for-one-user).
+
+If you log in at the computer while a Slipstream session of yours is running, you have two sessions. The viewer connects to the Slipstream session until you log out of it.

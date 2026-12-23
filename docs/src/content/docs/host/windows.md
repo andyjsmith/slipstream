@@ -1,83 +1,91 @@
 ---
 title: Windows hosts
-description: Installing the host on Windows, who may log in, the virtual display, and automatic installation.
+description: Install and configure the Windows host, including access rules and the virtual display.
 ---
 
 ## Install
 
-Run `slip-host-…-setup.exe` on 64-bit Windows 10 or 11. It asks which components you want:
+Run `slip-host-…-setup.exe` on 64-bit Windows 10 or 11 and select the components:
 
-| Component | |
+| Component | Description |
 | --- | --- |
-| **Slipstream host** | The program, and a firewall rule for UDP port 47800 on private and domain networks |
-| **Reachable on public networks too** | Extends that rule. Windows treats new networks as public, also those of virtual machines, so leave this on unless the computer really is on a public network |
-| **Virtual display** | Any screen size, several screens, and much faster in virtual machines |
-| **Service** | Starts with Windows and shows the login screen too |
+| **Slipstream host** | The host, and a firewall rule for UDP port 47800 on private and domain networks |
+| **Reachable on public networks too** | Extends the firewall rule to public networks. Windows classifies new networks as public, including VM networks. Clear this option if the computer is connected to a real public network |
+| **Virtual display** | Display driver for any resolution and multiple screens. Much faster in VMs |
+| **Service** | Starts the host with Windows and shares the login screen |
 
-The installers are not signed yet. Windows warns about an unknown publisher: *More info*, then *Run anyway*.
+The installer is not signed yet. If Windows shows a warning, select **More info**, then **Run anyway**.
 
-### Automatic installation
+### Silent install
 
-The installer runs without questions with `/S`, and `/D` sets the folder. It needs administrator rights.
+Run the installer as administrator with `/S`. Use `/D` to set the install folder.
 
 ```bat
 slip-host-0.1.0-setup.exe /S
 ```
 
-## What a viewer sees
+## Session sharing
 
-A Windows host shares **what is on the computer's screen**: the desktop of whoever is logged in there, the login screen if nobody is, the lock screen, and the prompts for administrator rights. It does not start separate desktops for several people, which Windows itself reserves for its server editions.
+The Windows host shares the **console session**: the desktop of the user logged in at the computer, the login screen, the lock screen and UAC prompts. It does not create separate sessions for multiple users.
 
-Someone who connects to a computer where nobody is logged in types their password twice: once in the viewer, to be let in, and once on Windows' login screen.
+If no user is logged in, enter your password twice: once in the viewer, and once on the Windows login screen.
 
-## Who may log in
+## Access
 
-- **Administrators**, always.
-- **Everybody else** only while nobody else is logged in at the computer. They are cut off as soon as another user logs in.
+- **Administrators** can always connect.
+- **Other users** can connect only while no other user is logged in. They are disconnected when another user logs in.
 
-Accounts can be local (`ann`), from a domain (`CORP\ann` or `ann@corp.example`) or Microsoft accounts (the mail address). Windows does not allow accounts without a password to log in over the network, and a PIN is not a password.
+Supported accounts are local accounts (`ann`), domain accounts (`CORP\ann` or `ann@corp.example`) and Microsoft accounts (email address). Accounts without a password and Windows PINs do not work.
 
-A **pairing key** also works, for programs or people without an account. It gives full access to what is on the screen. In a terminal run as administrator:
+You can also connect with a **pairing key**, which gives full access to the console session. To show it, run this command as administrator:
 
 ```bat
 "C:\Program Files\Slipstream\host\slip-host.exe" --show-key
 ```
 
-## The virtual display
+## Virtual display
 
-The host comes with a display driver of its own. It adds up to four screens that exist only in software, take any size at once, and are drawn many times faster than those of the emulated graphics cards in virtual machines.
+The virtual display driver adds up to four software screens of any size. It is much faster than the emulated graphics cards in VMs.
 
-**Real monitors are off while the service runs**, and come back when it stops.
-
-:::caution[Computers with somebody in front of them]
-The monitors stay off even when no viewer is connected. For now, the Windows host suits virtual machines and computers that nobody sits at. To use the monitors, stop the service:
+:::caution[Physical monitors are turned off]
+Physical monitors stay off while the service is running, even when no viewer is connected. The Windows host is currently best suited to VMs and computers without a local user. To turn the monitors back on, stop the service:
 
 ```bat
 net stop Slipstream
 ```
 :::
 
-**The certificate.** Windows only loads drivers signed by somebody it trusts. A signature from Microsoft takes a company and a paid certificate, which this project does not have. The installer therefore adds a certificate to those the computer trusts. Each build of Slipstream makes a new one and throws its private key away right after signing the driver, so nothing else can ever be signed with it. Uninstalling removes it.
+### Driver certificate
 
-If you do not want that, leave out *Virtual display*. The host then shares the main screen in the sizes Windows offers. In a virtual machine, the emulated graphics card limits this to 15 to 37 FPS.
+Windows only loads drivers signed by a trusted publisher. Slipstream does not have a Microsoft signature, so the installer adds its own certificate to the computer's trusted publishers and root certificates.
 
-## Changing options
+Each build creates a new certificate and deletes its private key after signing the driver. The certificate cannot be used to sign anything else. Uninstalling the host removes it.
 
-The service gets its options when it is installed. To change them, run this as administrator with the ones you want. It replaces the earlier ones and restarts the service:
+### Without the virtual display
+
+If you do not install the virtual display, the host shares the main screen at the resolutions Windows offers. In a VM, the emulated graphics card limits the frame rate to 15 to 37 FPS.
+
+## Change options
+
+Run `--install-service` as administrator with the new options. This replaces all previous options and restarts the service.
 
 ```bat
 "C:\Program Files\Slipstream\host\slip-host.exe" --install-service --fps 120 --bitrate-mbps 200
 ```
 
-See [the reference](/slipstream/host/options/). With `--no-login`, only the pairing key works.
+See [Host options](/slipstream/host/options/) for the full list. To accept only the pairing key, use `--no-login`.
 
-## Good to know
+## Notes
 
-- **Sound** needs a sound device in Windows. Many virtual machines have none; add one, for example *Intel HD Audio* in Proxmox. Windows then plays into it and the host records that.
-- **Ctrl+Alt+Del** from the viewer's bar needs the service.
-- **The log** is `C:\ProgramData\Slipstream\host.log`. Only administrators can open the folder.
-- **Virtual machines** need no special graphics card with the virtual display. VirtIO-GPU, standard VGA and QXL all work.
+- **Audio** requires a sound device. Many VMs do not have one. In Proxmox, add *Intel HD Audio*.
+- **Ctrl+Alt+Del** from the viewer requires the service.
+- **Log file**: `C:\ProgramData\Slipstream\host.log`, readable by administrators only.
+- **VM graphics**: with the virtual display, any emulated graphics card works, including VirtIO-GPU, standard VGA and QXL.
 
-## Updating and removing
+## Update
 
-Install the newer version over the old one. To remove it, use *Settings > Apps > Slipstream host*. That takes away the service, the display driver, its certificate and the firewall rule. The identity and the log in `C:\ProgramData\Slipstream` stay; delete the folder if you do not need them.
+Run the newer installer. It replaces the installed version.
+
+## Uninstall
+
+Uninstall **Slipstream host** under *Settings > Apps*. This removes the service, display driver, certificate and firewall rule. The host's certificate, keys and log remain in `C:\ProgramData\Slipstream`. Delete the folder if you no longer need them.

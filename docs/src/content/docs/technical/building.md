@@ -1,9 +1,9 @@
 ---
 title: Building from source
-description: Building the host, the viewer, the library and the packages, trying them on one PC, and measuring speed.
+description: Build, package, test and benchmark Slipstream.
 ---
 
-Everything is in [one repository](https://github.com/andyjsmith/slipstream). Most of it is Rust, and most builds run in containers that have what they need.
+All source code is in [one repository](https://github.com/andyjsmith/slipstream). Most of it is written in Rust. Most builds run in containers with the required dependencies.
 
 ## Linux
 
@@ -13,17 +13,19 @@ With Docker:
 scripts/dev.sh cargo build --release
 ```
 
-The first run needs the image `slip-dev`, which `scripts/demo.sh start` makes. To build without a container, install the packages that `docker/dev.Dockerfile` lists.
+This uses the `slip-dev` image, which `scripts/demo.sh start` creates. To build without a container, install the packages listed in `docker/dev.Dockerfile`.
 
 ## Windows
 
-`scripts/windows.sh` cross-compiles from Linux or WSL with Docker, and puts the result into `dist/`:
+`scripts/windows.sh` cross-compiles from Linux or WSL with Docker and writes the output to `dist/`:
 
 ```bash
 scripts/windows.sh host
 ```
 
-`viewer` and `capi` (the library) work the same way. The display driver needs Windows with Visual Studio's C++ tools:
+Use `viewer` or `capi` (libslipstream) to build the other components.
+
+The display driver must be built on Windows with the Visual Studio C++ tools:
 
 ```powershell
 driver\build.ps1 -Out dist\display
@@ -31,15 +33,15 @@ driver\build.ps1 -Out dist\display
 
 ## Packages
 
-| Command | Makes |
+| Command | Output |
 | --- | --- |
-| `packaging/linux.sh deb`, `packaging/linux.sh rpm` | Host packages, and the one for Proxmox |
-| `packaging/appimage.sh` | The viewer for Linux |
-| `packaging/mac.sh` | The viewer for macOS |
-| `packaging/windows.sh` | Both Windows installers, with NSIS |
-| `packaging/library.sh` | The archives of the library |
+| `packaging/linux.sh deb`, `packaging/linux.sh rpm` | Host packages and the Proxmox package |
+| `packaging/appimage.sh` | Linux viewer |
+| `packaging/mac.sh` | macOS viewer |
+| `packaging/windows.sh` | Windows installers (requires NSIS) |
+| `packaging/library.sh` | libslipstream archives |
 
-They expect the tools and paths that `.github/workflows/ci.yml` sets up, so look there first. The workflow builds all of them for each change. A tag `v…` that matches the version in `Cargo.toml` makes a release.
+These scripts expect the tools and paths set up in `.github/workflows/ci.yml`. The workflow builds all packages for each change. To create a release, push a tag `v…` that matches the version in `Cargo.toml`.
 
 ## Tests
 
@@ -47,11 +49,11 @@ They expect the tools and paths that `.github/workflows/ci.yml` sets up, so look
 scripts/dev.sh cargo test --workspace
 ```
 
-Some need a desktop, and skip themselves if there is none.
+Tests that need a desktop are skipped if none is available.
 
-## Trying it on one PC
+## Demo environment
 
-On Windows with WSL and Docker, a Plasma desktop runs in a container and the viewer on Windows shows it:
+On Windows with WSL and Docker, you can run a Plasma desktop in a container and connect to it from Windows:
 
 ```bash
 scripts/demo.sh start
@@ -65,22 +67,25 @@ scripts/demo.sh view
 scripts/demo.sh stop
 ```
 
-- `view` needs Rust for Windows, to build the viewer once.
-- The desktop's user `u` has no password, and `sudo` works without one. Do not open the port to others.
-- `SLIP_CPUS=0-3 scripts/demo.sh start` limits the desktop to four CPUs, like a small virtual machine.
+- `view` builds the viewer on first use, which requires Rust for Windows.
+- To limit the desktop to four CPUs, run `SLIP_CPUS=0-3 scripts/demo.sh start`.
 
-## Measuring
+:::caution
+The demo user `u` has no password and can use `sudo` without one. Do not expose the port to other computers.
+:::
 
-- `slip-host --stats` prints a line for each second. [What it means](/slipstream/host/performance/#what-limits-the-speed).
-- `slip-probe` is a client without a window. It connects, asks for sizes and frame rates, types, and reports what arrives.
-- `scripts/bench.sh` runs one after the other against the demo.
+## Benchmarks
 
-## This site
+- `slip-host --stats` prints statistics every second. See [Find the bottleneck](/slipstream/host/performance/#find-the-bottleneck).
+- `slip-probe` is a command-line client. It can request resolutions and frame rates, send input, and report received frames.
+- `scripts/bench.sh` runs a set of benchmarks against the demo.
 
-It is in `docs/`, made with [Starlight](https://starlight.astro.build). With Node 24, or 22.23.4 and newer:
+## Documentation
+
+This site is in `docs/` and uses [Starlight](https://starlight.astro.build). It requires Node 24, or Node 22.23.4 or newer:
 
 ```bash
 cd docs && npm install && npm run dev
 ```
 
-`npm run build` also checks all links between pages.
+`npm run build` also checks internal links.
