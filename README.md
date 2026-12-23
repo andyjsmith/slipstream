@@ -95,7 +95,12 @@ makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windo
 | `crates/clipboard`, `crates/probe` | Windows and X11 clipboard; a test client that measures |
 | `driver` | Virtual display driver for the Windows host |
 
-[docs/roadmap.md](docs/roadmap.md) says what is missing, and [docs/research-notes.md](docs/research-notes.md) why things
-are as they are.
+[docs/roadmap.md](docs/roadmap.md) says what is missing.
 
-The licence is GPL-2.0-or-later, because the host links x264.
+## Licence
+
+- The host is under [GPL-2.0-or-later](LICENSE-GPL), because it contains x264: `crates/host`, `crates/gnome-gl`,
+  `crates/smithay-gl`, `driver` and `packaging/kwin-shaders`, which is adapted from KWin.
+- Everything else is under the [MIT licence](LICENSE-MIT): the protocol, the viewer, and the library for other programs.
+- On Linux and macOS, the viewer and the library contain FFmpeg's H.264 decoder, which is under the LGPL 2.1 or later.
+  `docker/ffmpeg.sh` gets its source and builds it, so that anyone can put in another one.

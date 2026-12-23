@@ -60,7 +60,7 @@ Things to know:
 - **Keys go by place, not by letter.** Pass the key's scan code. The keyboard layout is the remote system's business.
 - **Cursor.** `SLIP_CURSOR` brings its shape. Draw it as your window's own pointer, which feels faster than any picture of it.
 
-The licence is GPL-2.0-or-later, like the rest. A program that is distributed together with the library has to respect that.
+The library is under the MIT licence, unlike the host, so programs under any licence can use it. On Linux and macOS it contains FFmpeg's decoder, which is under the LGPL 2.1 or later: whoever passes the library on has to include that licence, and say where the source is (`docker/ffmpeg.sh`). On Windows there is no FFmpeg in it.
 
 ## The Rust crates
 

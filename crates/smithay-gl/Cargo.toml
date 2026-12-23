@@ -3,7 +3,7 @@ name = "slip-smithay-gl"
 description = "Makes COSMIC and niri draw faster on computers without a GPU"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "GPL-2.0-or-later"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

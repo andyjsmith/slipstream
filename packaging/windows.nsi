@@ -12,7 +12,12 @@ Name "${NAME}"
 OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-setup.exe"
 InstallDir "$PROGRAMFILES64\Slipstream\${PART}"
 RequestExecutionLevel admin
-!insertmacro MUI_PAGE_LICENSE "${ROOT}/LICENSE"
+!ifdef HOST
+  !define LICENSE "${ROOT}/LICENSE-GPL"
+!else
+  !define LICENSE "${ROOT}/LICENSE-MIT"
+!endif
+!insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !ifdef HOST
   !insertmacro MUI_PAGE_COMPONENTS
 !endif
@@ -44,7 +49,7 @@ Section "Slipstream ${PART}"
   ${EndIf}
 !endif
   File "${ROOT}/dist/slip-${PART}.exe"
-  File /oname=LICENSE.txt "${ROOT}/LICENSE"
+  File /oname=LICENSE.txt "${LICENSE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME}"
   WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
