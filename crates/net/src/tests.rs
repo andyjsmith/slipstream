@@ -236,3 +236,12 @@ async fn other_versions_are_told_apart() {
     assert_eq!(slip_proto::read_about(std::str::from_utf8(&c.reason).unwrap()).unwrap().0, slip_proto::PROTOCOL_VERSION);
     assert!(host.await.unwrap().contains("another version"));
 }
+
+#[test]
+fn fingerprints_are_read_as_programs_show_them() {
+    let colons = ["AB"; 32].join(":");
+    assert_eq!((unhex(&colons), unhex(&"ab".repeat(32))), (Some([0xab; 32]), Some([0xab; 32])));
+    for bad in [&colons[3..], &"+f".repeat(32), &"zz".repeat(32), ""] {
+        assert_eq!(unhex(bad), None);
+    }
+}

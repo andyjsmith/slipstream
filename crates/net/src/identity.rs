@@ -36,6 +36,19 @@ impl FromStr for PairingKey {
     }
 }
 
+/// Reads a fingerprint as programs show it: 64 hex digits, with or without colons, dashes or spaces.
+pub fn unhex(s: &str) -> Option<[u8; 32]> {
+    let s: Vec<u8> = s.bytes().filter(|b| !matches!(b, b':' | b'-' | b' ')).collect();
+    let mut out = [0; 32];
+    if s.len() != 64 || !s.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    for (o, two) in out.iter_mut().zip(s.chunks(2)) {
+        *o = u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
 pub(crate) fn fingerprint(cert: &[u8]) -> [u8; 32] {
     digest::digest(&digest::SHA256, cert).as_ref().try_into().expect("SHA-256 is 32 bytes")
 }

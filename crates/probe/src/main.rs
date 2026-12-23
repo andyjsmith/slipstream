@@ -11,9 +11,13 @@ struct Args {
     host: SocketAddr,
     #[arg(long, env = "SLIP_KEY", hide_env_values = true)]
     key: Option<PairingKey>,
-    /// Log in with this account instead of a key. The password comes from SLIP_PASSWORD, and any host is trusted
+    /// Log in with this account instead of a key. The password comes from SLIP_PASSWORD. Any host is
+    /// trusted unless --fingerprint says which
     #[arg(long, conflicts_with = "key")]
     user: Option<String>,
+    /// Accept only the host whose certificate has this SHA-256, with or without colons. Any other gets no password
+    #[arg(long, value_parser = fingerprint, value_name = "HEX", conflicts_with = "key")]
+    fingerprint: Option<[u8; 32]>,
     /// A virtual machine on the host
     #[arg(long, default_value = "")]
     machine: String,
@@ -79,6 +83,10 @@ struct Args {
     ack_delay_ms: u64,
 }
 
+fn fingerprint(s: &str) -> Result<[u8; 32], String> {
+    slip_net::unhex(s).ok_or_else(|| "an identity is 64 hex characters".into())
+}
+
 fn point(s: &str) -> Result<(f32, f32), String> {
     let (x, y) = s.split_once(',').ok_or("expected x,y")?;
     Ok((x.parse().map_err(|_| "bad x")?, y.parse().map_err(|_| "bad y")?))
@@ -127,7 +135,7 @@ async fn main() -> Result<()> {
     ON.store(a.on, std::sync::atomic::Ordering::Relaxed);
     let settings = Settings { fps: a.fps, quality: a.quality, exact: !a.no_exact, bitrate_mbps: a.bitrate_mbps, ..Default::default() };
     let first = a.size.map(|s| s.0).unwrap_or_default();
-    let dialed = Client::dial(a.host, a.key.as_ref().map(|k| k.fingerprint)).await?;
+    let dialed = Client::dial(a.host, a.key.as_ref().map(|k| k.fingerprint).or(a.fingerprint)).await?;
     let auth = match (a.user, &a.key) {
         (Some(user), _) => Auth::Password { user, password: std::env::var("SLIP_PASSWORD").context("SLIP_PASSWORD is not set")? },
         (None, Some(k)) => Auth::Token(k.token),

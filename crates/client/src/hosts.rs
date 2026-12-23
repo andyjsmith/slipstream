@@ -28,17 +28,7 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn unhex(s: &str) -> Option<[u8; 32]> {
-    let s: Vec<u8> = s.bytes().filter(|b| !matches!(b, b':' | b'-' | b' ')).collect();
-    let mut out = [0; 32];
-    if s.len() != 64 {
-        return None;
-    }
-    for (o, two) in out.iter_mut().zip(s.chunks(2)) {
-        *o = u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()?;
-    }
-    Some(out)
-}
+pub use slip_net::unhex;
 
 /// In groups that two people can compare over the phone.
 pub fn readable(fingerprint: &[u8; 32]) -> String {

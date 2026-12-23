@@ -8,7 +8,7 @@ mod speed;
 
 pub use client::{Client, Dialed, FrameReceiver, OtherVersion, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
-pub use identity::{Identity, PairingKey};
+pub use identity::{unhex, Identity, PairingKey};
 pub use quinn;
 pub use speed::{link, Link};
 pub use server::{greet, listen, listen_on, renew, send_frame, Accepted, Knock};
