@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Widest strip of exact pixels in blocks. Narrow enough that a batch can be cut to what a slow network takes.
+const STRIP: usize = 16;
+/// How far ahead of the network the video may be. Beyond that a new frame would only wait in line, and be old on arrival.
+const AHEAD: Duration = Duration::from_millis(30);
 /// How long a block must hold still before its exact pixels are worth sending.
 const REST: Duration = Duration::from_millis(120);
 const BLOCK: usize = tiles::BLOCK as usize;
@@ -44,14 +48,34 @@ struct Inner {
     before: (u64, u64),
 }
 
+/// What the network suggests, beyond the viewer's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// More frames than this would each have too little bandwidth to look like anything.
+    pub fps: u32,
+    /// Frames that are on the way at any time because the way is long.
+    pub on_the_way: u64,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self { fps: u32::MAX, on_the_way: 0 }
+    }
+}
+
 struct Viewer {
     id: u64,
     sent: u64,
     acked: u64,
     need_keyframe: bool,
     settings: Settings,
+    pace: Pace,
+    /// When the network will be done with what it was given.
+    clear: Instant,
     next_video: Instant,
     next_exact: Instant,
+    /// When the desktop drew what is in each video frame on the way.
+    drawn: std::collections::VecDeque<(u64, u64)>,
 }
 
 /// The encoder's own state between calls to [`Screen::next`].
@@ -69,14 +93,20 @@ impl Encoding {
         Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], batch: 128 }
     }
 
-    /// Adjusts how much is refined at once, so that a batch never holds video up for long.
-    pub fn packed(&mut self, bytes: usize) {
-        if bytes < 32 << 10 {
+    /// Adjusts how much is refined at once, so that a batch never holds video up for long. `most` is what the network
+    /// takes in the time that is all right.
+    pub fn packed(&mut self, bytes: usize, most: usize) {
+        if bytes < most / 3 {
             self.batch = (self.batch * 2).min(1024);
-        } else if bytes > 96 << 10 {
-            self.batch = (self.batch / 2).max(32);
+        } else if bytes > most {
+            self.batch = (self.batch / 2).max(4);
         }
     }
+}
+
+/// How many of the tiles to send if all of them take `bytes`, but not much more than `most` should go at once.
+pub fn that_fit(tiles: &[Tile], bytes: usize, most: usize) -> usize {
+    if bytes <= most * 2 { tiles.len() } else { (tiles.len() * most / bytes).max(1) }
 }
 
 pub enum Work {
@@ -160,7 +190,7 @@ impl Screen {
         let mut g = self.lock();
         g.leave();
         let sent = if g.before.0 == id { g.before.1 } else { 0 };
-        g.viewer = Some(Viewer { id, sent, acked: sent, need_keyframe: true, settings, next_video: now, next_exact: now });
+        g.viewer = Some(Viewer { id, sent, acked: sent, need_keyframe: true, settings, pace: Pace::default(), clear: now, next_video: now, next_exact: now, drawn: Default::default() });
         drop(g);
         self.wake.notify_all();
     }
@@ -183,12 +213,17 @@ impl Screen {
         self.wake.notify_all();
     }
 
-    pub fn ack(&self, id: u64, seq: u64) {
+    /// The viewer shows this frame now. Returns when the desktop drew it, if it was video.
+    pub fn ack(&self, id: u64, seq: u64) -> Option<u64> {
+        let mut drawn = None;
         self.with_viewer(id, |v| {
             if seq < v.sent {
                 v.acked = v.acked.max(seq + 1);
+                drawn = v.drawn.iter().find(|d| d.0 == seq).map(|d| d.1);
+                v.drawn.retain(|d| d.0 > seq);
             }
         });
+        drawn
     }
 
     pub fn request_keyframe(&self, id: u64) {
@@ -197,7 +232,7 @@ impl Screen {
 
     pub fn configure(&self, id: u64, settings: Settings) {
         self.with_viewer(id, |v| {
-            let video = |s: Settings| Settings { exact: false, audio: false, ..s };
+            let video = |s: Settings| Settings { exact: false, audio: false, bitrate_mbps: 0, ..s };
             // These need a new encoder, which starts with a keyframe.
             v.need_keyframe |= video(v.settings) != video(settings);
             v.settings = settings;
@@ -205,9 +240,35 @@ impl Screen {
         });
     }
 
-    /// Holds back exact pixels until the network has had time for the last batch.
-    pub fn exact_sent(&self, id: u64, took: Duration) {
-        self.with_viewer(id, |v| v.next_exact = Instant::now() + took);
+    pub fn pace(&self, id: u64, pace: Pace) {
+        if let Some(v) = self.lock().viewer.as_mut().filter(|v| v.id == id) {
+            v.pace = pace;
+        }
+    }
+
+    /// Holds back exact pixels until the network has had time for the last batch, and with `all` also video.
+    pub fn sent(&self, id: u64, exact: bool, takes: Duration, all: bool) {
+        self.with_viewer(id, |v| {
+            let now = Instant::now();
+            if exact {
+                v.next_exact = now + takes;
+            }
+            // A link that was thought slower than it is must not stop everything for long.
+            v.clear = if all { (v.clear.max(now) + takes).min(now + Duration::from_secs(1)) } else { now };
+        });
+    }
+
+    /// These tiles were taken but turned out to be too much for now.
+    pub fn put_back(&self, enc: &mut Encoding, sent: &[Tile], rest: &[Tile]) {
+        let mut g = self.lock();
+        let bw = g.width.div_ceil(BLOCK);
+        let blocks = |t: &Tile| (t.w as usize).div_ceil(BLOCK);
+        for t in rest {
+            let first = t.y as usize / BLOCK * bw + t.x as usize / BLOCK;
+            // The size may be another by now, and then everything is sent again anyway.
+            g.blocks.iter_mut().skip(first).take(blocks(t)).for_each(|b| b.exact = false);
+        }
+        enc.batch = sent.iter().map(blocks).sum::<usize>().max(4);
     }
 
     pub fn captured(&self) -> u64 {
@@ -222,26 +283,29 @@ impl Screen {
             let mut deadline: Option<Instant> = None;
             let s = &mut *g;
             if let Some(v) = s.viewer.as_mut().filter(|_| s.width > 0) {
-                let in_flight = v.sent - v.acked;
-                if (s.any_changed || v.need_keyframe) && in_flight < self.max_in_flight {
-                    let fps = if v.settings.fps == 0 { self.max_fps } else { v.settings.fps.min(self.max_fps) };
+                let (in_flight, most) = (v.sent - v.acked, self.max_in_flight + v.pace.on_the_way);
+                if (s.any_changed || v.need_keyframe) && in_flight < most {
+                    let fps = if v.settings.fps == 0 { self.max_fps } else { v.settings.fps.min(self.max_fps) }.min(v.pace.fps);
                     // A few percent of slack lets a desktop that draws slightly faster go through unheld, which
                     // saves up to a frame of delay.
                     let interval = Duration::from_secs(1).mul_f32(0.93) / fps.max(1);
                     // A little early is fine: the average still holds, and a frame that is a hair ahead of
                     // the clock is not pushed back by a whole desktop refresh.
                     let early = (interval / 4).min(Duration::from_millis(4));
-                    if now + early >= v.next_video {
+                    if now + AHEAD < v.clear {
+                        deadline = Some(v.clear - AHEAD);
+                    } else if now + early >= v.next_video {
                         v.next_video = if v.next_video + interval < now { now } else { v.next_video } + interval;
                         return s.take_video(enc);
+                    } else {
+                        deadline = Some(v.next_video - early);
                     }
-                    deadline = Some(v.next_video - early);
                 }
                 // Video always keeps a slot free.
-                if v.settings.exact && !v.need_keyframe && in_flight + 1 < self.max_in_flight {
+                if v.settings.exact && !v.need_keyframe && in_flight + 1 < most {
                     let oldest = s.blocks.iter().filter(|b| !b.exact && !b.changed).map(|b| b.at).min();
                     if let Some(at) = oldest {
-                        let due = (at + REST).max(v.next_exact);
+                        let due = (at + REST).max(v.next_exact).max(v.clear);
                         if now >= due {
                             return s.take_exact(enc, now);
                         }
@@ -301,6 +365,7 @@ impl Inner {
         self.any_changed = false;
         let seq = v.sent;
         v.sent += 1;
+        v.drawn.push_back((seq, self.pts_us));
         Work::Video { viewer: v.id, seq, keyframe, pts_us: self.pts_us, changed, settings: v.settings }
     }
 
@@ -313,7 +378,7 @@ impl Inner {
             let mut x = 0;
             while x < bw {
                 let start = x;
-                while x < bw && left > 0 && !blocks[x].exact && !blocks[x].changed && blocks[x].at + REST <= now {
+                while x < bw && x - start < STRIP && left > 0 && !blocks[x].exact && !blocks[x].changed && blocks[x].at + REST <= now {
                     blocks[x].exact = true;
                     left -= 1;
                     x += 1;

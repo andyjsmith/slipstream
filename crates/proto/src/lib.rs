@@ -38,6 +38,9 @@ pub enum Codec {
     H264,
 }
 
+/// As [`Settings::bitrate_mbps`]: as much as the host allows, whatever the network does.
+pub const NO_LIMIT: u32 = u32::MAX;
+
 /// What the viewer asks for. The host may cap any of it, and it can change at any time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -45,7 +48,8 @@ pub struct Settings {
     pub fps: u32,
     /// Sharpness of moving pictures, 1 to 100.
     pub quality: u8,
-    /// Highest bandwidth in megabits per second; 0 means the host's own limit.
+    /// Bandwidth in megabits per second. With 0 the host finds out what the network can do, and stays below that.
+    /// Anything else is taken as it is, up to the host's own limit; [`NO_LIMIT`] is that limit.
     pub bitrate_mbps: u32,
     /// Resend areas that stopped changing as exact pixels.
     pub exact: bool,

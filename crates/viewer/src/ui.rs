@@ -3,7 +3,7 @@
 use crate::{layout::{self, Area as Place}, prefs::Prefs};
 use slip_client::{hosts::{readable, Hosts}, link::Answer};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
-use slip_proto::StreamInfo;
+use slip_proto::{StreamInfo, NO_LIMIT};
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
 const BACK: Color32 = Color32::from_rgb(18, 20, 26);
@@ -485,10 +485,14 @@ impl Screen {
             ui.spacing_mut().slider_width = 125.0;
             ui.add(egui::Slider::new(&mut s.quality, 1..=100));
             ui.end_row();
-            let limit = |m: u32| if m == 0 { "No limit".into() } else { format!("{m} Mbps") };
+            let limit = |m: u32| match m {
+                0 => "Automatic".into(),
+                NO_LIMIT => "No limit".into(),
+                m => format!("{m} Mbps"),
+            };
             ui.label("Bandwidth");
             ComboBox::from_id_salt("limit").width(170.0).selected_text(limit(s.bitrate_mbps)).show_ui(ui, |ui| {
-                let mut limits = vec![0, 5, 10, 25, 50, 100, 200, 500, s.bitrate_mbps];
+                let mut limits = vec![0, 5, 10, 25, 50, 100, 200, 500, NO_LIMIT, s.bitrate_mbps];
                 limits.sort_unstable();
                 limits.dedup();
                 limits.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.bitrate_mbps, m, limit(m))));

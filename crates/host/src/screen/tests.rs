@@ -1,5 +1,5 @@
 use super::*;
-use crate::codec::{Encoder, EncoderSettings};
+use crate::codec::{Encoder, EncoderSettings, Limit};
 use std::sync::Arc;
 
 const W: usize = 64;
@@ -172,8 +172,8 @@ fn encodes_a_keyframe_then_a_small_update() {
     let mut px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 + i / 977) as u8).collect();
     let s = Screen::new(3, 240);
     let mut e = Encoding::new();
-    let cfg = EncoderSettings { fps: 60, threads: 2, max_kbps: 100_000, quality: 20.0 };
-    let mut x = Encoder::new(w, h, &cfg).unwrap();
+    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0 };
+    let mut x = Encoder::new(w, h, &cfg, Limit { kbps: 100_000, burst: 4.0 }).unwrap();
     s.attach(1, settings(0, false));
     s.update(&shot(&px, w, h, &[]));
     s.next(&mut e);
@@ -210,4 +210,60 @@ fn a_screen_that_comes_back_counts_on() {
     s.detach(1);
     s.attach(2, settings(0, false));
     assert_eq!(seq_of(&s.next(&mut e)), 0);
+}
+
+#[test]
+fn the_limit_changes_without_a_new_start() {
+    let (w, h) = (640, 480);
+    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0 };
+    let mut x = Encoder::new(w, h, &cfg, Limit { kbps: 200_000, burst: 4.0 }).unwrap();
+    let mut p = Picture::black(w, h);
+    let (mut noise, mut keys) = (1u32, 0);
+    // Something that never compresses well.
+    let mut second = |x: &mut Encoder| {
+        let mut bytes = 0;
+        for _ in 0..30 {
+            let px: Vec<u8> = (0..w * h * 4).map(|_| { noise = noise.wrapping_mul(1664525).wrapping_add(1013904223); (noise >> 26) as u8 + 90 }).collect();
+            (0..h / 16).for_each(|row| p.convert(&px, (0, w / 16), row));
+            let (data, key) = x.encode(&mut p, &mut vec![0; w * h / 256], false).unwrap();
+            (bytes, keys) = (bytes + data.len(), keys + u32::from(key));
+        }
+        bytes
+    };
+    let much = second(&mut x);
+    x.limit(Limit { kbps: 4000, burst: 1.0 }).unwrap();
+    second(&mut x);
+    let little = second(&mut x);
+    x.limit(Limit { kbps: 200_000, burst: 4.0 }).unwrap();
+    let again = second(&mut x);
+    // 4 Mbit/s for half a second are 250 kB.
+    assert!(little < 300_000 && little * 3 < much && again > much / 2, "{much} {little} {again}");
+    assert_eq!(keys, 1);
+}
+
+#[test]
+fn exact_pixels_that_are_too_much_come_later() {
+    let (w, h) = (640, 64);
+    let s = Screen::new(9, 1000);
+    s.attach(1, settings(0, true));
+    s.update(&shot(&vec![7; w * h * 4], w, h, &[]));
+    let mut enc = Encoding::new();
+    assert!(matches!(s.next(&mut enc), Work::Video { .. }));
+    let mut seen = vec![0; w / BLOCK * (h / BLOCK)];
+    let mut rounds = 0;
+    while seen.contains(&0) {
+        let Work::Exact { mut tiles, .. } = s.next(&mut enc) else { panic!("nothing moved") };
+        assert!(tiles.iter().all(|t| t.w as usize <= STRIP * BLOCK));
+        // Only the first one fits.
+        let fit = that_fit(&tiles, 1000 * tiles.len(), 400);
+        assert_eq!(fit, 1);
+        let rest = tiles.split_off(fit);
+        s.put_back(&mut enc, &tiles, &rest);
+        for t in tiles {
+            (0..t.w as usize / BLOCK).for_each(|x| seen[t.y as usize / BLOCK * (w / BLOCK) + t.x as usize / BLOCK + x] += 1);
+        }
+        s.ack(1, rounds + 1);
+        rounds += 1;
+    }
+    assert!(seen.iter().all(|n| *n == 1), "{seen:?}");
 }

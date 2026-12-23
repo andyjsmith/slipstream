@@ -47,7 +47,7 @@ void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *yp, uint8_t *uv
 		rows_any(bgra, stride, yp, uvp, pitch, x, y, w, h);
 }
 
-struct slip_encoder { x264_t *x; int64_t frame; };
+struct slip_encoder { x264_t *x; int64_t frame; int max_kbps, buffer_kbit; };
 
 struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
 {
@@ -70,9 +70,9 @@ struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
 	p.analyse.b_mb_info = 1;
 	p.rc.i_rc_method = X264_RC_CRF;
 	p.rc.f_rf_constant = c->quality;
+	/* Whatever slip_encoder_limit says later. There has to be a limit now for it to be changeable. */
 	p.rc.i_vbv_max_bitrate = c->max_kbps;
-	/* Let one frame use up to four frame-times of bandwidth, so big changes stay sharp. */
-	p.rc.i_vbv_buffer_size = c->max_kbps * 4 / c->fps;
+	p.rc.i_vbv_buffer_size = c->buffer_kbit;
 	p.vui.b_fullrange = 0;
 	p.vui.i_colorprim = 1;
 	p.vui.i_transfer = 1;
@@ -85,7 +85,22 @@ struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
 		free(e);
 		e = NULL;
 	}
+	if (e) {
+		e->max_kbps = c->max_kbps;
+		e->buffer_kbit = c->buffer_kbit;
+	}
 	return e;
+}
+
+int slip_encoder_limit(struct slip_encoder *e, int max_kbps, int buffer_kbit)
+{
+	x264_param_t p;
+	if (e->max_kbps == max_kbps && e->buffer_kbit == buffer_kbit)
+		return 0;
+	x264_encoder_parameters(e->x, &p);
+	p.rc.i_vbv_max_bitrate = e->max_kbps = max_kbps;
+	p.rc.i_vbv_buffer_size = e->buffer_kbit = buffer_kbit;
+	return x264_encoder_reconfig(e->x, &p);
 }
 
 int slip_encoder_encode(struct slip_encoder *e, uint8_t *y, uint8_t *uv, int pitch, uint8_t *unchanged,

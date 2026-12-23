@@ -4,11 +4,13 @@ mod client;
 mod framing;
 mod identity;
 mod server;
+mod speed;
 
 pub use client::{Client, Dialed, FrameReceiver, OtherVersion, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
 pub use identity::{Identity, PairingKey};
 pub use quinn;
+pub use speed::{link, Link};
 pub use server::{greet, listen, listen_on, renew, send_frame, Accepted, Knock};
 
 use std::{sync::Arc, time::Duration};
@@ -57,7 +59,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.initial_rtt(Duration::from_millis(5));
     let mut cc = quinn::congestion::CubicConfig::default();
     cc.initial_window(1 << 20);
-    t.congestion_controller_factory(Arc::new(cc));
+    t.congestion_controller_factory(Arc::new(speed::MeasuredConfig(Arc::new(cc))));
     Arc::new(t)
 }
 

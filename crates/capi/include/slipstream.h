@@ -18,6 +18,7 @@ extern "C" {
 
 /* Changes whenever programs have to be compiled again. */
 #define SLIP_ABI 1
+#define SLIP_NO_LIMIT UINT32_MAX
 #define SLIP_MAX_SCREENS 4
 
 typedef struct slip_client slip_client;
@@ -26,7 +27,7 @@ typedef struct slip_client slip_client;
 typedef struct {
     uint32_t fps;          /* highest frame rate; 0 takes the host's limit */
     uint32_t quality;      /* sharpness of moving pictures, 1 to 100 */
-    uint32_t bitrate_mbps; /* highest bandwidth in megabits per second; 0 takes the host's limit */
+    uint32_t bitrate_mbps; /* bandwidth in megabits per second; 0 follows the network, SLIP_NO_LIMIT goes up to the host's limit */
     bool exact;            /* send areas that stopped changing again as exact pixels */
     bool sound;            /* play the host's sound */
 } slip_settings;

@@ -30,7 +30,8 @@ if they do not, the viewer says which of the two to update.
 
 ## The viewer
 
-- Its toolbar sets frame rate, quality, bandwidth limit, sound and automatic resizing. They apply at once and are remembered.
+- The bandwidth follows what the network can do. A fixed limit, or none at all, can be set instead.
+- Its toolbar sets frame rate, quality, bandwidth, sound and automatic resizing. They apply at once and are remembered.
 - Ctrl+Alt+Enter switches full screen, on one display or several; the settings show a map to choose them from. A bar slides in at the top there.
 - On Windows, the Windows key goes to the remote desktop while the viewer has the focus, and in full screen Alt+Tab does too.
 - Games get the mouse: when a program hides the pointer, a click locks the mouse until the pointer shows again.

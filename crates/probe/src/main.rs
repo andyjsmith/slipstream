@@ -59,6 +59,9 @@ struct Args {
     fps: u32,
     #[arg(long, default_value_t = 75)]
     quality: u8,
+    /// Most bandwidth to use, in megabits per second; 0 lets the host find out
+    #[arg(long, default_value_t = 0)]
+    bitrate_mbps: u32,
     /// Do not ask for exact pixels
     #[arg(long)]
     no_exact: bool,
@@ -122,7 +125,7 @@ fn key_for(c: char) -> Option<(u16, bool)> {
 async fn main() -> Result<()> {
     let a = Args::parse();
     ON.store(a.on, std::sync::atomic::Ordering::Relaxed);
-    let settings = Settings { fps: a.fps, quality: a.quality, exact: !a.no_exact, ..Default::default() };
+    let settings = Settings { fps: a.fps, quality: a.quality, exact: !a.no_exact, bitrate_mbps: a.bitrate_mbps, ..Default::default() };
     let first = a.size.map(|s| s.0).unwrap_or_default();
     let dialed = Client::dial(a.host, a.key.as_ref().map(|k| k.fingerprint)).await?;
     let auth = match (a.user, &a.key) {

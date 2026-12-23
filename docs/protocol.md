@@ -64,6 +64,7 @@ A still desktop sends nothing at all.
 - `Wheel` has 120 units for a notch. Positive is down and right.
 - `Key` is a [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h), which stands for a place on the keyboard and not for a letter. The keyboard layout is the desktop's business.
 - `ReleaseAll` lets go of everything held. Send it when the window loses the focus.
+- `bitrate_mbps` in `Settings` is 0 for a bandwidth that follows the network, which the host measures by itself. Other numbers are a fixed limit, and 4294967295 is none. Hosts from before December 23, 2026 take 0 for no limit.
 - `Settings` and `Screens` can change at any time. The pictures say what came of it.
 
 ## The rest

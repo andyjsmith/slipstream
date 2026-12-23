@@ -19,6 +19,7 @@ struct EncoderConfig {
     fps: c_int,
     threads: c_int,
     max_kbps: c_int,
+    buffer_kbit: c_int,
     quality: f32,
 }
 
@@ -33,6 +34,7 @@ extern "C" {
         e: *mut RawEncoder, y: *mut u8, uv: *mut u8, pitch: c_int, unchanged: *mut u8,
         force: c_int, out: *mut *const u8, key: *mut c_int,
     ) -> c_int;
+    fn slip_encoder_limit(e: *mut RawEncoder, max_kbps: c_int, buffer_kbit: c_int) -> c_int;
     fn slip_encoder_free(e: *mut RawEncoder);
 }
 
@@ -102,31 +104,54 @@ impl Picture {
 pub struct EncoderSettings {
     pub fps: u32,
     pub threads: u32,
-    pub max_kbps: u32,
     pub quality: f32,
+}
+
+/// How much an encoder may put out. Unlike its other settings this can change at any time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limit {
+    pub kbps: u32,
+    /// How many frames' share of that a single frame may use, so that big changes stay sharp.
+    pub burst: f32,
+}
+
+impl Limit {
+    fn raw(self, fps: u32) -> (c_int, c_int) {
+        (self.kbps as c_int, (self.kbps as f32 * self.burst.max(1.0) / fps as f32).ceil() as c_int)
+    }
 }
 
 pub struct Encoder {
     raw: NonNull<RawEncoder>,
     size: (usize, usize),
+    fps: u32,
 }
 
 // SAFETY: x264 allows an encoder to be used from any one thread at a time.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    pub fn new(width: usize, height: usize, s: &EncoderSettings) -> Result<Self> {
+    pub fn new(width: usize, height: usize, s: &EncoderSettings, limit: Limit) -> Result<Self> {
+        let (max_kbps, buffer_kbit) = limit.raw(s.fps);
         let cfg = EncoderConfig {
             width: width as c_int,
             height: height as c_int,
             fps: s.fps as c_int,
             threads: s.threads as c_int,
-            max_kbps: s.max_kbps as c_int,
+            max_kbps,
+            buffer_kbit,
             quality: s.quality,
         };
         // SAFETY: plain configuration, copied by the callee.
         let raw = NonNull::new(unsafe { slip_encoder_new(&cfg) }).context("x264 rejected the settings")?;
-        Ok(Self { raw, size: (width, height) })
+        Ok(Self { raw, size: (width, height), fps: s.fps })
+    }
+
+    pub fn limit(&mut self, limit: Limit) -> Result<()> {
+        let (kbps, buffer) = limit.raw(self.fps);
+        // SAFETY: the encoder is ours, and nothing else uses it now.
+        ensure!(unsafe { slip_encoder_limit(self.raw.as_ptr(), kbps, buffer) } == 0, "x264 rejected {kbps} kbps");
+        Ok(())
     }
 
     /// `unchanged` has one byte per block, 1 where the picture equals the previous one.

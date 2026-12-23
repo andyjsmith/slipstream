@@ -47,8 +47,10 @@ void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *y_plane, uint8_
 		     int pitch, int x, int y, int w, int h);
 
 struct slip_encoder;
-struct slip_encoder_config { int width, height, fps, threads, max_kbps; float quality; };
+struct slip_encoder_config { int width, height, fps, threads, max_kbps, buffer_kbit; float quality; };
 struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *);
+/* Changes the bandwidth from the next picture on. Returns 0 if that worked. */
+int slip_encoder_limit(struct slip_encoder *, int max_kbps, int buffer_kbit);
 /* unchanged: one byte per macroblock, 1 if identical to the previous picture; may be NULL.
  * Returns the size in bytes or a negative number. *out stays valid until the next call. */
 int slip_encoder_encode(struct slip_encoder *, uint8_t *y, uint8_t *uv, int pitch, uint8_t *unchanged,

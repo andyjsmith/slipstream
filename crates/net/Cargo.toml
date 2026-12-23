@@ -10,6 +10,7 @@ slip-proto.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 rustls.workspace = true
 rcgen.workspace = true
 ring = "0.17"

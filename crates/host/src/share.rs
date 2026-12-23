@@ -1,14 +1,14 @@
 use crate::{
     desktop::{self, Desktop, ScreenMode},
-    codec::{CaptureSink, Captured, Encoder, EncoderSettings},
+    codec::{CaptureSink, Captured, Encoder, EncoderSettings, Limit},
     native::{self, monotonic_us},
-    screen::{Encoding, Screen, Work},
+    screen::{that_fit, Encoding, Pace, Screen, Work},
     Args,
 };
 use anyhow::{Context, Result};
 use slip_net::{quinn::Connection, Identity};
 use slip_proto::{
-    audio, tiles::Packer, Auth, ClientMsg, Codec, CursorImage, FrameHeader, RejectKind, ServerMsg, Settings, StreamInfo, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, RejectKind, ServerMsg, Settings, StreamInfo, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -69,6 +69,9 @@ struct Stats {
     bytes: usize,
     exact_bytes: usize,
     encode_ms: Vec<f32>,
+    shown_ms: Vec<f32>,
+    /// What the network can do, while the bandwidth is automatic.
+    link_mbps: f32,
 }
 
 struct Viewer {
@@ -99,6 +102,8 @@ pub struct Host {
     /// The newest text copied on the desktop.
     copied: Arc<watch::Sender<Arc<str>>>,
     cursor: watch::Receiver<Shape>,
+    /// When each screen last had something to send.
+    busy: [AtomicU64; MAX_SCREENS],
     args: Args,
 }
 
@@ -149,16 +154,44 @@ impl Host {
         let _ = self.input.lock().unwrap_or_else(|e| e.into_inner()).send(m);
     }
 
+    /// How much a screen may send at the moment, and how fast. The screens that show something share what there is.
+    fn allowance(&self, viewer: u64, screen: usize, s: &Settings, pixels: u32) -> (Limit, Pace) {
+        let now = monotonic_us();
+        self.busy[screen].store(now, Relaxed);
+        let busy = self.busy.iter().filter(|b| now.saturating_sub(b.load(Relaxed)) < 500_000 && b.load(Relaxed) > 0).count();
+        let link = self.conn(viewer).and_then(|c| slip_net::link(&c));
+        let fps = self.fps(s);
+        let on_the_way = link.map_or(0, |l| (l.round_trip.as_secs_f32() * fps as f32) as u64);
+        let (Settings { bitrate_mbps: 0, .. }, Some(link)) = (s, link) else {
+            // Set by hand, so that is what it is, whatever the network says.
+            let kbps = s.bitrate_mbps.min(self.args.bitrate_mbps).max(1) * 1000 / busy.max(1) as u32;
+            return (Limit { kbps, burst: 4.0 }, Pace { on_the_way, ..Pace::default() });
+        };
+        self.stats.lock().unwrap().link_mbps = link.bits_per_second as f32 / 1e6;
+        auto_allowance(link.bits_per_second, busy as u32, self.args.bitrate_mbps * 1000, fps, pixels, on_the_way)
+    }
+
     fn encoder_settings(&self, s: &Settings, threads: u32) -> EncoderSettings {
-        let mbps = if s.bitrate_mbps == 0 { self.args.bitrate_mbps } else { s.bitrate_mbps.min(self.args.bitrate_mbps) };
         EncoderSettings {
             fps: self.fps(s),
             threads,
-            max_kbps: mbps * 1000,
             // Quality 1 to 100 becomes x264's CRF 40 to 10. Lower is sharper.
             quality: 40.0 - f32::from(s.quality.clamp(1, 100)) * 0.3,
         }
     }
+}
+
+/// The bandwidth for one of `busy` screens on a link of this speed, and the frame rate that leaves each frame enough of it.
+fn auto_allowance(bits_per_second: f64, busy: u32, most_kbps: u32, fps: u32, pixels: u32, on_the_way: u64) -> (Limit, Pace) {
+    // Not all of it: what waits in line on the way makes everything late.
+    let kbps = ((bits_per_second * 0.8 / 1000.0) as u32).clamp(1000, most_kbps.max(1000)) / busy.max(1);
+    // Below this many bits for a pixel, fewer but better frames are nicer to look at.
+    let enough = (kbps as f32 * 1000.0 / (pixels.max(1) as f32 * 0.03)) as u32;
+    let slower = enough.clamp(10, fps.max(10)).min(fps);
+    // The encoder counts on the full rate and shares the bandwidth out accordingly. A frame may use more than its share,
+    // but not so much that it takes long to arrive.
+    let burst = (0.07 * slower as f32).clamp(1.0, 4.0);
+    (Limit { kbps: (u64::from(kbps) * u64::from(fps) / u64::from(slower.max(1))) as u32, burst }, Pace { fps: slower, on_the_way })
 }
 
 /// Hands an open desktop to threads of its own. The receiver gets the reason once it stops being shared.
@@ -300,6 +333,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         paste: Mutex::new(mpsc::unbounded_channel().0),
         copied: Arc::new(watch::channel("".into()).0),
         cursor,
+        busy: Default::default(),
         args,
     });
     let mut keep = std::mem::replace(&mut desktop.keep, Box::new(()));
@@ -391,12 +425,16 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 let drawn = captured - std::mem::replace(&mut last_captured, captured);
                 let mut s = std::mem::take(&mut *host.stats.lock().unwrap());
                 if host.args.stats && (s.frames > 0 || s.exact_bytes > 0) {
-                    s.encode_ms.sort_by(f32::total_cmp);
-                    let n = s.encode_ms.len();
+                    let p95 = |v: &mut Vec<f32>| {
+                        v.sort_by(f32::total_cmp);
+                        v.get((v.len() * 95 / 100).min(v.len().max(1) - 1)).copied().unwrap_or(0.0)
+                    };
+                    let (encode, shown) = (p95(&mut s.encode_ms), p95(&mut s.shown_ms));
+                    let link = if s.link_mbps > 0.0 { format!(" of {:.0}", s.link_mbps) } else { String::new() };
+                    let avg = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
                     eprintln!(
-                        "drawn {drawn} sent {} fps | encode ms avg {:.1} p95 {:.1} | video {:.1} exact {:.1} Mbps",
-                        s.frames, s.encode_ms.iter().sum::<f32>() / n.max(1) as f32,
-                        s.encode_ms.get((n * 95 / 100).min(n.max(1) - 1)).copied().unwrap_or(0.0),
+                        "drawn {drawn} sent {} fps | encode ms avg {:.1} p95 {encode:.1} | drawn to shown ms avg {:.1} p95 {shown:.1} | video {:.1} exact {:.1} Mbps{link}",
+                        s.frames, avg(&s.encode_ms), avg(&s.shown_ms),
                         s.bytes as f32 * 8e-6, s.exact_bytes as f32 * 8e-6,
                     );
                 }
@@ -440,7 +478,11 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
     let mut encoder: Option<(Encoder, (usize, usize), EncoderSettings)> = None;
     let mut packer = Packer::new()?;
     let source = &host.screens[screen];
-    let screen = screen as u8;
+    let (index, screen) = (screen, screen as u8);
+    let mut limit = Limit { kbps: host.args.bitrate_mbps * 1000, burst: 4.0 };
+    // What the network takes in one second.
+    let mut bytes_per_second = 0u64;
+    let mut automatic = false;
     let send = |viewer: u64, header: FrameHeader, body: Vec<u8>| {
         if let Some(conn) = host.conn(viewer) {
             rt.spawn(async move {
@@ -456,16 +498,25 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
             Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, settings } => {
                 let t = Instant::now();
                 let (size, wanted) = ((enc.picture.width, enc.picture.height), host.encoder_settings(&settings, threads));
+                let (new, pace) = host.allowance(viewer, index, &settings, width * height);
+                source.pace(viewer, pace);
+                bytes_per_second = u64::from(new.kbps) * 125 * u64::from(pace.fps.min(wanted.fps)) / u64::from(wanted.fps);
+                // Small changes are not worth the encoder's trouble.
+                let changed_much = !(0.9..1.1).contains(&(new.kbps as f32 / limit.kbps as f32)) || new.burst != limit.burst;
+                if changed_much {
+                    limit = new;
+                }
                 if encoder.as_ref().is_none_or(|(_, s, w)| (*s, *w) != (size, wanted)) {
                     // Dropped first, so there are never two sets of encoder threads.
                     drop(encoder.take());
-                    encoder = Some((Encoder::new(size.0, size.1, &wanted)?, size, wanted));
+                    encoder = Some((Encoder::new(size.0, size.1, &wanted, limit)?, size, wanted));
                     if !keyframe {
                         keyframe = true;
                         changed = slip_proto::tiles::pack_blocks(enc.unchanged.iter().map(|_| true));
                     }
                 }
                 let (x, ..) = encoder.as_mut().expect("just made");
+                x.limit(limit)?;
                 let (data, keyframe) = x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?;
                 {
                     let mut s = host.stats.lock().unwrap();
@@ -473,26 +524,41 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
                     s.bytes += data.len();
                     s.encode_ms.push(t.elapsed().as_secs_f32() * 1e3);
                 }
+                automatic = settings.bitrate_mbps == 0;
+                source.sent(viewer, false, Duration::from_micros(data.len() as u64 * 1_000_000 / bytes_per_second.max(1)), automatic);
                 let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
                 let video_len = data.len() as u32;
                 send(viewer, FrameHeader { screen, seq, keyframe, host_us, width, height, video_len, changed, tiles: vec![] }, data);
             }
-            Work::Exact { viewer, seq, tiles } => {
-                let mut rest = &enc.pixels[..];
-                let rows = tiles.iter().flat_map(|t| {
-                    let (tile, after) = rest.split_at((t.w * t.h * 4) as usize);
-                    rest = after;
-                    tile.chunks_exact(t.w as usize * 4)
-                });
-                let data = packer.pack(rows)?;
-                enc.packed(data.len());
+            Work::Exact { viewer, seq, mut tiles } => {
+                let per_second = if bytes_per_second == 0 { 12_500_000 } else { bytes_per_second };
+                // A fortieth of a second, so that video never waits long.
+                let most = (per_second as usize / 40).clamp(6 << 10, 96 << 10);
+                let data = loop {
+                    let data = pack(&mut packer, &enc.pixels, &tiles)?;
+                    let fit = that_fit(&tiles, data.len(), most);
+                    if fit == tiles.len() {
+                        break data;
+                    }
+                    let rest = tiles.split_off(fit);
+                    source.put_back(&mut enc, &tiles, &rest);
+                };
+                enc.packed(data.len(), most);
                 host.stats.lock().unwrap().exact_bytes += data.len();
-                let kbps = encoder.as_ref().map_or(100_000, |(.., s)| s.max_kbps);
-                source.exact_sent(viewer, Duration::from_micros(data.len() as u64 * 8000 / u64::from(kbps.max(1))));
+                source.sent(viewer, true, Duration::from_micros(data.len() as u64 * 1_000_000 / per_second), automatic);
                 send(viewer, FrameHeader { screen, seq, width, height, tiles, ..Default::default() }, data);
             }
         }
     }
+}
+
+/// The exact pixels of the first tiles, whose pixels follow each other.
+fn pack(packer: &mut Packer, mut pixels: &[u8], tiles: &[Tile]) -> Result<Vec<u8>> {
+    packer.pack(tiles.iter().flat_map(|t| {
+        let (tile, after) = pixels.split_at((t.w * t.h * 4) as usize);
+        pixels = after;
+        tile.chunks_exact(t.w as usize * 4)
+    }))
 }
 
 fn audio_loop(host: &Host) -> Result<()> {
@@ -604,7 +670,10 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     match msg {
                         ClientMsg::Ack { screen, seq } => {
                             if let Some(s) = host.screens.get(usize::from(screen)) {
-                                s.ack(viewer, seq);
+                                if let Some(drawn_us) = s.ack(viewer, seq) {
+                                    let ms = monotonic_us().saturating_sub(drawn_us) as f32 / 1e3;
+                                    host.stats.lock().unwrap().shown_ms.push(ms);
+                                }
                             }
                         }
                         ClientMsg::RequestKeyframe { screen } => {
@@ -655,4 +724,25 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     // A cursor write fails when the viewer just leaves, which is no error worth reporting.
     let _ = ended;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bandwidth_follows_the_link() {
+        let hd = 1920 * 1080;
+        let (l, p) = auto_allowance(1e9, 1, 500_000, 60, hd, 0);
+        assert_eq!((l.kbps, l.burst, p.fps), (500_000, 4.0, 60));
+        let (l, p) = auto_allowance(10e6, 1, 500_000, 60, hd, 0);
+        assert_eq!((l.kbps, p.fps), (8000, 60));
+        // On a really slow one there are fewer frames, and each gets more than a sixtieth of a second's worth.
+        let (l, p) = auto_allowance(2e6, 1, 500_000, 60, hd, 3);
+        assert_eq!((p.fps, p.on_the_way), (25, 3));
+        assert!((1500..1700).contains(&(l.kbps * p.fps / 60)), "{l:?}");
+        // Two screens share it, and nothing goes below what is any use.
+        assert_eq!(auto_allowance(20e6, 2, 500_000, 60, hd, 0).0.kbps, 8000);
+        assert_eq!(auto_allowance(1.0, 1, 500_000, 60, hd, 0).1.fps, 16);
+    }
 }

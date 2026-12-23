@@ -52,7 +52,7 @@ pub struct Args {
     /// Picture quality while things move, from 1 to 100
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: Option<u8>,
-    /// Most bandwidth to use, in megabits per second; 0 takes the host's limit
+    /// Most bandwidth to use, in megabits per second; 0 follows what the network can do, and 4294967295 is no limit
     #[arg(long)]
     bitrate_mbps: Option<u32>,
     /// Play the host's sound

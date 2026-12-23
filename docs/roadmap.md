@@ -7,8 +7,7 @@
 - **Windows: real monitors** come back only when the service stops, not when the viewer leaves. The PC has to be locked at
   that moment, or whoever stands in front of it sees the open desktop. Until then the host suits virtual machines and PCs
   that nobody sits at.
-- **Slow or lossy networks.** Loss is handled and the pace follows the client, but the bandwidth limit is set by hand and
-  does not adapt.
+- **Lossy networks.** The bandwidth follows the speed of the link and loss is repaired, but every repair takes a round trip.
 - **Scaling for high-DPI viewers** on X11 desktops. GNOME, KDE and Windows scale.
 - File transfer, microphone, printers, USB, touch and pen.
 - Encoding on a GPU, newer codecs, and full color detail while things move. In a first comparison at 1080p on 4 cores, AV1 (libaom)
