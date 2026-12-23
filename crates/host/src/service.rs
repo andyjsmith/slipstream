@@ -383,16 +383,20 @@ async fn reach(
         return Ok(found);
     }
     let running = |c: &mut Option<Child>| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-    if !running(session) {
-        knock.wait(busy).await?;
-        *session = Some(begin()?);
-    }
-    let begun = Instant::now();
+    // A session that is just closing still runs, but no longer answers. A new one starts when it is gone.
+    let mut begin = Some(begin);
+    let mut begun = Instant::now();
     loop {
         if let Ok(found) = ask() {
             return Ok(found);
         }
         if !running(session) {
+            if let Some(begin) = begin.take() {
+                knock.wait(busy).await?;
+                *session = Some(begin()?);
+                begun = Instant::now();
+                continue;
+            }
             let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
             bail!("{}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the session ended at once"));
         }

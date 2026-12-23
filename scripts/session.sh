@@ -132,7 +132,13 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     break # KWin uses the first one too.
   done
   user_dir=/run/user/$(id -u)
-  shopt -s nullglob; open=("$user_dir"/wayland-*); shopt -u nullglob
+  # A desktop that runs holds a lock beside its socket. COSMIC, or one that crashed, leaves the socket behind.
+  open=()
+  for f in "$user_dir"/wayland-*; do
+    [ -S "$f" ] || continue
+    if [ -O "$f" ] && [ -f "$f.lock" ] && have flock && flock -n "$f.lock" rm -f "$f"; then continue; fi
+    open+=("$f")
+  done
   export SLIP_USER_SESSION=
   if [ -z "${SLIP_ISOLATED:-}" ] && [ ${#swap[@]} = 0 ] && [ -S "$user_dir/bus" ] && [ ${#open[@]} = 0 ] &&
     XDG_RUNTIME_DIR=$user_dir systemctl --user show-environment >/dev/null 2>&1 &&
@@ -361,6 +367,11 @@ case $DESKTOP in
       read -ra command <<<"$(from_xsession Exec)"
       # Its own script hands over to a service that would not know about the X11 screen.
       if [ "$DESKTOP" = niri ]; then command=(niri); fi
+      # COSMIC's script stops without the user's own service manager. This is what it would have set.
+      if [ "$DESKTOP" = cosmic ] && [ -z "$SLIP_USER_SESSION" ] && have cosmic-session; then
+        command=(env GDK_BACKEND=wayland,x11 MOZ_ENABLE_WAYLAND=1 "QT_QPA_PLATFORM=wayland;xcb" QT_QPA_PLATFORMTHEME=cosmic
+          _JAVA_AWT_WM_NONREPARENTING=1 DCONF_PROFILE=/usr/share/dconf/profile/cosmic cosmic-session)
+      fi
       faster cosmic-comp "$smithay_gl"; faster niri "$smithay_gl"
       # For COSMIC, and for everything built on wlroots. The latter draws faster by itself than through OpenGL here.
       start desktop env COSMIC_BACKEND=winit COSMIC_DATA_CONTROL_ENABLED=1 \
