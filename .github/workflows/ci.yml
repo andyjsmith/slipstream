@@ -7,12 +7,14 @@ permissions: { contents: read }
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: docker build -q -t slip-dev -f docker/dev.Dockerfile docker
       - run: scripts/dev.sh cargo test --locked --workspace
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       matrix:
         include:
@@ -25,6 +27,7 @@ jobs:
         with: { name: "host-${{ matrix.kind }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
   viewer-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 packaging/appimage.sh
@@ -37,6 +40,7 @@ jobs:
           if-no-files-found: error
   viewer-mac:
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: packaging/mac.sh arm64
@@ -50,6 +54,7 @@ jobs:
           if-no-files-found: error
   display:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: driver/build.ps1 -Out dist/display
@@ -59,6 +64,7 @@ jobs:
   windows:
     needs: display
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       # The build runs as root in a container, so this folder is made first.

@@ -27,8 +27,12 @@ case ${1:?deb or rpm} in
     cargo deb -q -p slip-host --no-build -o dist/
     cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
   rpm)
-    dnf -y -q --setopt=install_weak_deps=False install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel \
-      libxkbcommon-devel rpm-build git-core nasm make diffutils
+    # Some mirrors nearly stand still. Slow ones are left, and what hangs all the same is started again.
+    for n in 1 2 3; do
+      timeout 420 dnf -y -q --setopt=minrate=300k --setopt=timeout=10 --setopt=max_parallel_downloads=10 --setopt=install_weak_deps=False \
+        install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel libxkbcommon-devel rpm-build git-core nasm make diffutils && break
+      [ $n -lt 3 ]
+    done
     x264
     cargo install -q --locked cargo-generate-rpm
     cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl
