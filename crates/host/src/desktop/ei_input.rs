@@ -8,8 +8,8 @@ use reis::{ei, event::{Device, DeviceCapability, EiEvent}};
 use std::{collections::BTreeSet, os::{fd::OwnedFd, unix::net::UnixStream}};
 use tokio::sync::mpsc;
 
-const CAPS: [DeviceCapability; 4] =
-    [DeviceCapability::PointerAbsolute, DeviceCapability::Button, DeviceCapability::Scroll, DeviceCapability::Keyboard];
+const CAPS: [DeviceCapability; 5] =
+    [DeviceCapability::Pointer, DeviceCapability::PointerAbsolute, DeviceCapability::Button, DeviceCapability::Scroll, DeviceCapability::Keyboard];
 
 struct Input {
     conn: reis::event::Connection,
@@ -91,6 +91,7 @@ impl Input {
                     d.device().frame(self.conn.serial(), monotonic_us());
                 }
             }
+            ClientMsg::MouseMotion { dx, dy } => self.with::<ei::Pointer>(|_, p| p.motion_relative(dx as f32, dy as f32)),
             ClientMsg::MouseButton { button, pressed } => self.button(
                 match button {
                     MouseButton::Left => 0x110,

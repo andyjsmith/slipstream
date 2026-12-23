@@ -403,6 +403,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
                 let (dx, dy) = (at(x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN), at(y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
                 send(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dx, dy, 0));
             }
+            ClientMsg::MouseMotion { dx, dy } => send(mouse(MOUSEEVENTF_MOVE, dx, dy, 0)),
             ClientMsg::MouseButton { button, pressed } => {
                 let n = match button {
                     MouseButton::Left => 0,

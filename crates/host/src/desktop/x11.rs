@@ -338,6 +338,11 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
                     fake(xproto::MOTION_NOTIFY_EVENT, 0, x as i16, y as i16)?;
                 }
             }
+            ClientMsg::MouseMotion { dx, dy } => {
+                let part = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+                // The 1 stands for "by this much".
+                conn.xtest_fake_input(xproto::MOTION_NOTIFY_EVENT, 1, 0, x11rb::NONE, part(dx), part(dy), 0)?;
+            }
             ClientMsg::MouseButton { button, pressed } => {
                 let n = match button {
                     MouseButton::Left => 1,

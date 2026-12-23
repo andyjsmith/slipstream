@@ -58,6 +58,7 @@ Things to know:
 - **The connection comes back by itself** after `SLIP_LOST`. Only after `SLIP_ENDED` it does not.
 - **Resizing.** Call `slip_change_screens` when your window has its new size, best a moment after the last change. Desktops that cannot change keep their size, so always draw what `on_picture` brings, scaled to fit.
 - **Keys go by place, not by letter.** Pass the key's scan code. The keyboard layout is the remote system's business.
+- **Games** hide the pointer, which arrives as a `SLIP_CURSOR` without a picture, and want movements instead of places. Lock your pointer then and call `slip_mouse_motion`. The viewer does so on the first click, until the pointer shows again.
 - **Cursor.** `SLIP_CURSOR` brings its shape. Draw it as your window's own pointer, which feels faster than any picture of it.
 
 The library is under the MIT licence, unlike the host, so programs under any licence can use it. On Linux and macOS it contains FFmpeg's decoder, which is under the LGPL 2.1 or later: whoever passes the library on has to include that licence, and say where the source is (`docker/ffmpeg.sh`). On Windows there is no FFmpeg in it.

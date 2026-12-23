@@ -349,6 +349,13 @@ pub unsafe extern "C" fn slip_mouse_move(client: *mut SlipClient, screen: u32, x
 /// # Safety
 /// `client` is open or NULL.
 #[no_mangle]
+pub unsafe extern "C" fn slip_mouse_motion(client: *mut SlipClient, dx: i32, dy: i32) {
+    with(client, |c| c.send(ClientMsg::MouseMotion { dx, dy }));
+}
+
+/// # Safety
+/// `client` is open or NULL.
+#[no_mangle]
 pub unsafe extern "C" fn slip_mouse_button(client: *mut SlipClient, button: c_int, pressed: bool) {
     let button = match button {
         0 => MouseButton::Left,

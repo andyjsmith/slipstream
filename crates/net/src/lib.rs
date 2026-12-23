@@ -63,8 +63,13 @@ fn transport() -> Arc<quinn::TransportConfig> {
 
 /// Whether the two sides have no version in common, and only met to say so.
 fn only_versions(conn: &quinn::Connection) -> bool {
+    settled_on(conn, slip_proto::ALPN_VERSION)
+}
+
+/// Whether the two sides chose this protocol.
+fn settled_on(conn: &quinn::Connection, protocol: &[u8]) -> bool {
     let data = conn.handshake_data().and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok());
-    data.and_then(|d| d.protocol).is_some_and(|p| p == slip_proto::ALPN_VERSION)
+    data.and_then(|d| d.protocol).is_some_and(|p| p == protocol)
 }
 
 #[cfg(test)]

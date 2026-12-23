@@ -1,5 +1,5 @@
 use super::*;
-use slip_proto::{Auth, ClientMsg, Codec, FrameHeader, RejectKind, StreamInfo};
+use slip_proto::{Auth, ClientHello, ClientMsg, Codec, FrameHeader, RejectKind, Settings, StreamInfo};
 use tokio::sync::mpsc;
 
 fn info() -> StreamInfo {
@@ -174,6 +174,37 @@ async fn a_certificate_of_the_computer_can_take_the_place_of_ours() {
     assert!(server::config(&mixed).is_err());
     assert!(id.with_certificate(b"junk", b"junk").is_err());
     host.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hosts_and_viewers_without_mouse_motion_still_fit() {
+    let id = Identity::generate().unwrap();
+    let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let old: &[&[u8]] = &[slip_proto::ALPN, slip_proto::ALPN_VERSION];
+    for (host, motion) in [(None, true), (Some(old), false)] {
+        if let Some(protocols) = host {
+            ep.set_server_config(Some(server::config_for(&id, protocols).unwrap()));
+        }
+        let e = ep.clone();
+        let host = tokio::spawn(async move {
+            let knock = greet(e.accept().await.unwrap(), Codec::H264).await.unwrap();
+            knock.welcome(info()).await.unwrap()
+        });
+        let c = Client::connect(addr, &id.pairing_key(), Settings::default(), &[]).await.unwrap();
+        assert_eq!(c.motion, motion);
+        host.await.unwrap();
+    }
+    // An old viewer and our host.
+    renew(&ep, &id).unwrap();
+    let e = ep.clone();
+    let host = tokio::spawn(async move { greet(e.accept().await.unwrap(), Codec::H264).await.map(|k| k.hello.version) });
+    let conn = quinn::Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
+    let conn = conn.connect_with(client::config_for(None, old).unwrap(), addr, "slip-host").unwrap().await.unwrap();
+    assert!(!only_versions(&conn));
+    let (mut tx, _rx) = conn.open_bi().await.unwrap();
+    write_msg(&mut tx, &ClientHello::new(Auth::Token([0; 32]))).await.unwrap();
+    assert_eq!(host.await.unwrap().unwrap(), slip_proto::PROTOCOL_VERSION);
 }
 
 #[tokio::test(flavor = "multi_thread")]

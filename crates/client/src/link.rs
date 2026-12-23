@@ -83,6 +83,8 @@ pub struct Shared {
     pub rtt_us: AtomicU64,
     /// Texts copied on one side go to the other.
     pub clipboard: AtomicBool,
+    /// The host can move its mouse by an amount, as games need. It ignores [`ClientMsg::MouseMotion`] otherwise.
+    pub motion: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,6 +193,7 @@ impl Run {
         loop {
             let client = self.connect(first).await?;
             first = false;
+            self.shared.motion.store(client.motion, Relaxed);
             self.shared.to_all(|| Update::Restart);
             (self.emit)(Event::Connected(client.info.clone()));
             let why = self.session(client).await;
@@ -307,6 +310,7 @@ impl Run {
     async fn session(&mut self, mut client: Client) -> ConnectionError {
         let conn = client.conn.clone();
         self.conn = Some(conn.clone());
+        let motion = client.motion;
         let mut frames = client.frames();
         let Self { shared, input, feedback, sound, emit, .. } = self;
         let pictures = async {
@@ -338,7 +342,7 @@ impl Run {
             }
         };
         let all = async {
-            tokio::join!(pictures, messages, sound.feed(&conn), timing, send_all(&conn, input), send_all(&conn, feedback))
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, send_all(&conn, input, motion), send_all(&conn, feedback, motion))
         };
         tokio::select! {
             why = conn.closed() => why,
@@ -379,8 +383,19 @@ async fn reach(address: &str, known: Option<[u8; 32]>) -> Result<Dialed> {
     Err(failed.with_context(|| format!("no address for {name}"))?)
 }
 
-/// Writes messages in order on a stream of their own. Mouse positions that are already outdated are skipped.
-async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>) -> Result<()> {
+/// The later of two mouse messages if it can stand for both.
+fn joined(a: &ClientMsg, b: &ClientMsg) -> Option<ClientMsg> {
+    match (a, b) {
+        (ClientMsg::MouseMove { .. }, ClientMsg::MouseMove { .. }) => Some(b.clone()),
+        (ClientMsg::MouseMotion { dx, dy }, ClientMsg::MouseMotion { dx: x, dy: y }) => {
+            Some(ClientMsg::MouseMotion { dx: dx.saturating_add(*x), dy: dy.saturating_add(*y) })
+        }
+        _ => None,
+    }
+}
+
+/// Writes messages in order on a stream of their own. Mouse messages that have to wait become one.
+async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>, motion: bool) -> Result<()> {
     let mut s = conn.open_uni().await?;
     let mut next = None;
     loop {
@@ -390,16 +405,34 @@ async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>) -> R
         }) else {
             return Ok(());
         };
-        while matches!(msg, ClientMsg::MouseMove { .. }) {
-            match rx.try_recv() {
-                Ok(m @ ClientMsg::MouseMove { .. }) => msg = m,
-                Ok(m) => {
+        while matches!(msg, ClientMsg::MouseMove { .. } | ClientMsg::MouseMotion { .. }) {
+            let Ok(m) = rx.try_recv() else { break };
+            match joined(&msg, &m) {
+                Some(both) => msg = both,
+                None => {
                     next = Some(m);
                     break;
                 }
-                Err(_) => break,
             }
         }
-        write_msg(&mut s, &msg).await?;
+        // An older host would take this for a damaged message and hang up.
+        if motion || !matches!(msg, ClientMsg::MouseMotion { .. }) {
+            write_msg(&mut s, &msg).await?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_mouse_messages_become_one() {
+        let (a, b) = (ClientMsg::MouseMotion { dx: 3, dy: -4 }, ClientMsg::MouseMotion { dx: 5, dy: 1 });
+        let place = ClientMsg::MouseMove { screen: 0, x: 1, y: 2 };
+        assert_eq!(joined(&a, &b), Some(ClientMsg::MouseMotion { dx: 8, dy: -3 }));
+        assert_eq!(joined(&a, &place), None);
+        assert_eq!(joined(&place, &ClientMsg::MouseMove { screen: 1, x: 5, y: 5 }), Some(ClientMsg::MouseMove { screen: 1, x: 5, y: 5 }));
+        assert_eq!(joined(&a, &ClientMsg::ReleaseAll), None);
     }
 }

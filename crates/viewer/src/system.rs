@@ -12,17 +12,20 @@ mod others {
     pub fn has_windows_key() -> bool {
         false
     }
+    /// winit tells of movements here.
+    pub fn watch_mouse(_: impl Fn(i32, i32) + Send + 'static) {}
+    pub fn lock_mouse(_: bool) {}
 }
 #[cfg(not(windows))]
 pub use others::*;
 
 #[cfg(windows)]
 mod windows_only {
-    use std::{cell::RefCell, sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed}};
+    use std::{cell::RefCell, sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed}};
     use windows::Win32::{
         Foundation::*,
         System::{Console::*, LibraryLoader::GetModuleHandleW, Threading::*},
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Input::{KeyboardAndMouse::*, *}, WindowsAndMessaging::*},
     };
     use super::{Grab, Taken};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -87,6 +90,89 @@ mod windows_only {
                 while GetMessageW(&mut m, None, 0, 0).0 > 0 {
                     DispatchMessageW(&m);
                 }
+            }
+        });
+    }
+
+    type OnMotion = Box<dyn Fn(i32, i32) + Send>;
+    // Whom to tell, and where a mouse was that only knows places: those of virtual machines and remote sessions.
+    thread_local!(static MOTION: RefCell<Option<(OnMotion, Option<(i32, i32)>)>> = const { RefCell::new(None) });
+    /// The window that hears of movements.
+    static LISTENER: AtomicIsize = AtomicIsize::new(0);
+    const LISTEN: u32 = WM_APP;
+
+    /// Calls `f` with the mouse's movements while it is locked, as the mouse counts them. winit would ask for raw input from
+    /// keyboards along with it, and then the hook above is no longer called.
+    pub fn watch_mouse(f: impl Fn(i32, i32) + Send + 'static) {
+        std::thread::spawn(move || {
+            MOTION.set(Some((Box::new(f), None)));
+            // SAFETY: the window belongs to this thread, which handles its messages until the program ends.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                let Ok(w) = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("Message"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) else {
+                    return eprintln!("games will not get the mouse: {}", windows::core::Error::from_thread());
+                };
+                LISTENER.store(w.0 as isize, Relaxed);
+                let mut m = MSG::default();
+                while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                    match m.message {
+                        LISTEN => listen(w, m.wParam.0 != 0),
+                        WM_INPUT => moved(HRAWINPUT(m.lParam.0 as *mut _)),
+                        _ => {}
+                    }
+                    // Also lets Windows clean up after raw input.
+                    DispatchMessageW(&m);
+                }
+            }
+        });
+    }
+
+    pub fn lock_mouse(on: bool) {
+        let w = HWND(LISTENER.load(Relaxed) as *mut _);
+        if !w.is_invalid() {
+            // SAFETY: the window lives as long as the program.
+            let _ = unsafe { PostMessageW(Some(w), LISTEN, WPARAM(on.into()), LPARAM(0)) };
+        }
+    }
+
+    fn listen(w: HWND, on: bool) {
+        MOTION.with_borrow_mut(|m| if let Some(m) = m { m.1 = None });
+        // The general desktop page's mouse. RIDEV_INPUTSINK, because the window in front is another one of ours.
+        let mice = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE }, hwndTarget: if on { w } else { HWND::default() } };
+        // SAFETY: one valid entry of the stated size.
+        if let Err(e) = unsafe { RegisterRawInputDevices(&[mice], size_of::<RAWINPUTDEVICE>() as u32) } {
+            eprintln!("cannot listen to the mouse: {e}");
+        }
+    }
+
+    fn moved(input: HRAWINPUT) {
+        let (mut raw, mut size) = (RAWINPUT::default(), size_of::<RAWINPUT>() as u32);
+        // SAFETY: a mouse's message fits, and Windows is told how much room there is. The union is a mouse's if it says so.
+        let m = unsafe {
+            let n = GetRawInputData(input, RID_INPUT, Some((&raw mut raw).cast()), &mut size, size_of::<RAWINPUTHEADER>() as u32);
+            if n == u32::MAX || n == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
+                return;
+            }
+            raw.data.mouse
+        };
+        MOTION.with_borrow_mut(|to| {
+            let Some((f, last)) = to else { return };
+            let (x, y) = (m.lLastX, m.lLastY);
+            let has = |flag: MOUSE_STATE| m.usFlags.0 & flag.0 != 0;
+            if !has(MOUSE_MOVE_ABSOLUTE) {
+                if (x, y) != (0, 0) {
+                    f(x, y);
+                }
+                return;
+            }
+            // Counted from 0 to 65535 across the screens.
+            let all = has(MOUSE_VIRTUAL_DESKTOP);
+            let (w, h) = if all { (SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN) } else { (SM_CXSCREEN, SM_CYSCREEN) };
+            // SAFETY: no preconditions.
+            let at = |v: i32, len| (i64::from(v) * i64::from(unsafe { GetSystemMetrics(len) }) / 65536) as i32;
+            let now = (at(x, w), at(y, h));
+            if let Some(was) = last.replace(now).filter(|was| *was != now) {
+                f(now.0 - was.0, now.1 - was.1);
             }
         });
     }
@@ -210,7 +296,7 @@ mod at_screen {
 
     #[test]
     #[ignore]
-    fn the_windows_key_comes_here_only() {
+    fn the_windows_key_and_the_locked_mouse_come_here() {
         let mut el = EventLoop::builder().with_any_thread(true).build().unwrap();
         // As in the viewer. Without this the hook is never called.
         el.listen_device_events(DeviceEvents::Never);
@@ -225,17 +311,43 @@ mod at_screen {
         grab_keys(move |k, down| {
             let _ = tx.send((k, down));
         });
+        let (tx, steps) = mpsc::channel();
+        watch_mouse(move |x, y| {
+            let _ = tx.send((x, y));
+        });
         wait(&mut seen, 500);
+        let step = |dx, dy| {
+            let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } } };
+            // SAFETY: one valid event of the stated size.
+            unsafe { SendInput(&[i], size_of::<INPUT>() as i32) };
+        };
         seen.0.as_ref().unwrap().focus_window();
         wait(&mut seen, 500);
         seen.1.clear();
         grabbing(Grab::Start);
+        // Free, locked at one spot, and free again. The keyboard hook has to work while it is locked.
+        step(5, 5);
+        wait(&mut seen, 100);
+        seen.0.as_ref().unwrap().set_cursor_grab(CursorGrabMode::Locked).unwrap();
+        lock_mouse(true);
+        wait(&mut seen, 200);
+        let early: Vec<_> = steps.try_iter().collect();
+        (0..200).for_each(|_| step(-7, 3));
         press(false);
         wait(&mut seen, 100);
         press(true);
         wait(&mut seen, 700);
         let got: Vec<_> = keys.try_iter().collect();
+        let moved = steps.try_iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        lock_mouse(false);
+        seen.0.as_ref().unwrap().set_cursor_grab(CursorGrabMode::None).unwrap();
+        wait(&mut seen, 200);
+        step(9, 9);
+        wait(&mut seen, 200);
+        let late: Vec<_> = steps.try_iter().collect();
+        println!("mouse: {early:?}, {moved:?}, {late:?}");
         println!("in front: {}, hook: {got:?}, window: {:?}", in_front(), seen.1);
         assert!(in_front() && got == [(125, true), (125, false)] && seen.1.is_empty());
+        assert!(early.is_empty() && moved == (-1400, 600) && late.is_empty());
     }
 }

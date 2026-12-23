@@ -19,7 +19,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io::{BufRead, BufReader, Write},
     os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -82,6 +82,7 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     let keyboard = proxy(&bus, &format!("Console_{id}"), "Keyboard").await?;
     let mouse = proxy(&bus, &format!("Console_{id}"), "Mouse").await?;
     let fps = Arc::new(AtomicU32::new(60));
+    let socket = control.to_owned();
     let (rate, for_input, rt) = (fps.clone(), canvas.clone(), tokio::runtime::Handle::current());
     let (input_rt, clip_rt, clip_bus) = (rt.clone(), rt.clone(), bus.clone());
     let mut fixed = false;
@@ -90,7 +91,7 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
         screens: one_screen(size.0.max(1), size.1.max(1)),
         max_screens: 1,
         capture: Box::new(move |sinks| capture(&sinks, &canvas, &rate)),
-        input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input))),
+        input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input, &socket))),
         clipboard: Box::new(move |incoming, changed| clip_rt.block_on(clipboard(&clip_bus, incoming, changed))),
         set_mode: Box::new(move |screens, hz| {
             fps.store(hz, Relaxed);
@@ -157,7 +158,8 @@ impl Qmp {
         Ok(q)
     }
 
-    fn command(&mut self, line: &str, pass: Option<&UnixStream>) -> Result<()> {
+    /// Returns the answer as it came.
+    fn command(&mut self, line: &str, pass: Option<&UnixStream>) -> Result<String> {
         let s = self.0.get_mut();
         match pass {
             Some(fd) => send_with(s, line.as_bytes(), fd.as_raw_fd())?,
@@ -168,11 +170,79 @@ impl Qmp {
             let mut answer = String::new();
             ensure!(self.0.read_line(&mut answer)? > 0, "QEMU closed the control socket");
             if answer.starts_with(r#"{"return""#) {
-                return Ok(());
+                return Ok(answer);
             }
             ensure!(!answer.starts_with(r#"{"error""#), "QEMU refused: {}", answer.trim());
         }
     }
+}
+
+/// A machine with a tablet hears of places only, but games want movements. So it gets a USB mouse while one runs. Its PS/2
+/// mouse is the second choice, as Linux ignores that one while it knows VMware's kind of mouse, which QEMU also has.
+struct GameMouse {
+    control: PathBuf,
+    /// The tablet, which gets its place back afterwards.
+    tablet: Option<u64>,
+    plugged: bool,
+}
+
+impl GameMouse {
+    fn mice(qmp: &mut Qmp) -> Result<serde_json::Value> {
+        Ok(serde_json::from_str::<serde_json::Value>(&qmp.command(r#"{"execute":"query-mice"}"#, None)?)?["return"].take())
+    }
+
+    fn choose(qmp: &mut Qmp, n: u64) -> Result<()> {
+        let line = format!(r#"{{"execute":"human-monitor-command","arguments":{{"command-line":"mouse_set {n}"}}}}"#);
+        qmp.command(&line, None).map(drop)
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let mut qmp = Qmp::open(&self.control)?;
+        let mut mice = Self::mice(&mut qmp)?;
+        self.tablet = mouse(&mice, |m| m["current"] == true);
+        if !self.plugged {
+            let r = qmp.command(r#"{"execute":"device_add","arguments":{"driver":"usb-mouse","id":"slipstream-mouse"}}"#, None);
+            // One that was left behind counts as well.
+            self.plugged = r.is_ok() || mouse(&mice, |m| m["name"] == USB_MOUSE).is_some();
+            mice = Self::mice(&mut qmp)?;
+        }
+        let usb = mouse(&mice, |m| m["name"] == USB_MOUSE);
+        Self::choose(&mut qmp, usb.or_else(|| mouse(&mice, |m| m["absolute"] == false)).context("there is no mouse for games")?)
+    }
+
+    /// The pointer goes by places again. The mouse stays, since a game may want it again in a moment.
+    fn pause(&mut self) -> Result<()> {
+        let Some(n) = self.tablet.take() else { return Ok(()) };
+        Self::choose(&mut Qmp::open(&self.control)?, n)
+    }
+
+    /// Leaves the machine as it was: with another device in it, it could not move to another computer.
+    fn end(&mut self) -> Result<()> {
+        let paused = self.pause();
+        if std::mem::take(&mut self.plugged) {
+            Qmp::open(&self.control)?.command(r#"{"execute":"device_del","arguments":{"id":"slipstream-mouse"}}"#, None)?;
+        }
+        paused
+    }
+}
+
+impl Drop for GameMouse {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
+const USB_MOUSE: &str = "QEMU HID Mouse";
+
+fn mouse(mice: &serde_json::Value, wanted: impl Fn(&serde_json::Value) -> bool) -> Option<u64> {
+    mice.as_array()?.iter().find(|m| wanted(m))?["index"].as_u64()
+}
+
+/// Changes the mouse, on a thread that may wait. True if that worked.
+async fn change(game: &Arc<Mutex<GameMouse>>, f: fn(&mut GameMouse) -> Result<()>) -> bool {
+    let game = game.clone();
+    let r = tokio::task::spawn_blocking(move || f(&mut game.lock().unwrap_or_else(|e| e.into_inner()))).await;
+    r.map_err(Into::into).and_then(|r| r).inspect_err(|e| eprintln!("the virtual machine's mouse: {e:#}")).is_ok()
 }
 
 /// Sends data together with an open file.
@@ -512,14 +582,34 @@ fn key_number(code: u16) -> Option<u32> {
     })
 }
 
-async fn input(mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas) -> Result<()> {
+async fn input(
+    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, control: &Path,
+) -> Result<()> {
     let (mut keys, mut buttons) = (BTreeSet::new(), BTreeSet::new());
     let mut wheel = (0, 0);
     let mut last: Option<(i32, i32)> = None;
     let (mut absolute, mut asked) = (true, None::<Instant>);
+    let usb = Arc::new(Mutex::new(GameMouse { control: control.to_owned(), tablet: None, plugged: false }));
+    let (mut game, mut tried) = (false, None::<Instant>);
     while let Some(msg) = rx.recv().await {
         match msg {
+            ClientMsg::MouseMotion { dx, dy } => {
+                if !game && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                    (absolute, tried) = (mouse.get_property("IsAbsolute").await.unwrap_or(absolute), Some(Instant::now()));
+                    if absolute && change(&usb, GameMouse::start).await {
+                        (absolute, game) = (false, true);
+                    }
+                }
+                if !absolute {
+                    mouse.call_noreply("RelMotion", &(dx, dy)).await?;
+                }
+                last = None;
+            }
             ClientMsg::MouseMove { x, y, .. } => {
+                if std::mem::take(&mut game) {
+                    change(&usb, GameMouse::pause).await;
+                    (asked, tried) = (None, None);
+                }
                 // The machine's system decides which kind of mouse it listens to, and may change its mind.
                 if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                     (absolute, asked) = (mouse.get_property("IsAbsolute").await.unwrap_or(absolute), Some(Instant::now()));
@@ -569,6 +659,11 @@ async fn input(mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, 
                 }
                 for n in std::mem::take(&mut buttons) {
                     mouse.call_noreply("Release", &(n,)).await?;
+                }
+                // The viewer left, or went to another window.
+                if std::mem::take(&mut game) {
+                    (asked, tried) = (None, None);
+                    change(&usb, GameMouse::end).await;
                 }
             }
             _ => {}
@@ -768,6 +863,16 @@ mod tests {
         // Escape, A, the right Ctrl, and Delete between the letters and the numbers.
         assert_eq!([1, 30, 97, 111].map(key_number), [Some(1), Some(30), Some(0x9d), Some(0xd3)]);
         assert_eq!(key_number(500), None);
+    }
+
+    #[test]
+    fn finds_the_other_mouse() {
+        let all = serde_json::json!([
+            {"name": "QEMU HID Tablet", "index": 3, "current": true, "absolute": true},
+            {"name": "QEMU PS/2 Mouse", "index": 2, "current": false, "absolute": false},
+        ]);
+        assert_eq!([mouse(&all, |m| m["absolute"] == false), mouse(&all, |m| m["current"] == true)], [Some(2), Some(3)]);
+        assert_eq!(mouse(&serde_json::json!([]), |_| true), None);
     }
 
     #[test]

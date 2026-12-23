@@ -124,6 +124,9 @@ void slip_again(slip_client *client);
 
 /* Input. Positions are in pixels of the screen's picture. */
 void slip_mouse_move(slip_client *client, uint32_t screen, double x, double y);
+/* Moves the mouse by an amount instead, for games that hide the pointer and turn the view. Meant for a program that has
+ * locked its own pointer. Older hosts ignore it. */
+void slip_mouse_motion(slip_client *client, int32_t dx, int32_t dy);
 typedef enum { SLIP_LEFT, SLIP_RIGHT, SLIP_MIDDLE, SLIP_BACK, SLIP_FORWARD } slip_button;
 void slip_mouse_button(slip_client *client, slip_button button, bool pressed);
 /* 120 is one notch of a wheel. Positive is down and to the right. */

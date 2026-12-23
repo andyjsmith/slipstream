@@ -18,6 +18,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u32 = 5;
 /// Changes with the version, so that the two sides never misread each other.
 pub const ALPN: &[u8] = b"slip/5";
+/// Preferred over [`ALPN`] by sides that also know [`ClientMsg::MouseMotion`]. The rest is the same, so older ones still fit.
+pub const ALPN_MOTION: &[u8] = b"slip/5+motion";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -247,6 +249,9 @@ pub enum ClientMsg {
     Screens(Vec<ScreenMode>),
     /// New text on the viewer's clipboard.
     Clipboard(String),
+    /// The mouse moved by this much, wherever the pointer is: for games, which want movement and not a place. Only for
+    /// hosts that settled on [`ALPN_MOTION`].
+    MouseMotion { dx: i32, dy: i32 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

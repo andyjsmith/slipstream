@@ -25,7 +25,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     monitor::MonitorHandle,
-    window::{Cursor, CustomCursor, Fullscreen, Icon, Window, WindowId},
+    window::{Cursor, CursorGrabMode, CustomCursor, Fullscreen, Icon, Window, WindowId},
 };
 
 #[derive(Debug)]
@@ -34,6 +34,8 @@ pub enum AppEvent {
     Link(u64, link::Event),
     Screen(WindowId, Report),
     Key(u16, bool),
+    /// The mouse moved by this much, on systems where winit does not tell.
+    Motion(i32, i32),
     /// Another part of egui wants to be drawn.
     Repaint,
 }
@@ -109,6 +111,16 @@ impl Pane {
     }
 }
 
+/// Whether the mouse is locked: it then moves nothing here, and only its movement goes to the remote desktop.
+#[derive(Clone, Copy, PartialEq)]
+enum Lock {
+    Free,
+    /// Until the pointer shows again there.
+    Game,
+    /// Until the same keys are pressed again.
+    Keys,
+}
+
 struct App {
     args: Args,
     options: Options,
@@ -134,6 +146,13 @@ struct App {
     on_controls: bool,
     pointer: (usize, PhysicalPosition<f64>),
     remote_cursor: Option<Cursor>,
+    /// A program there hid the pointer, as games do.
+    hidden_there: bool,
+    lock: Lock,
+    /// Parts of a step that were not sent yet.
+    rest: (f64, f64),
+    /// Where the pointer is while it is locked, if it can only be kept inside the window: on X11.
+    kept: Option<PhysicalPosition<f64>>,
     controls_cursor: egui::CursorIcon,
     /// Text last seen on or put on this computer's clipboard.
     copied: Option<String>,
@@ -159,7 +178,8 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     prefs.full_screen |= args.fullscreen;
 
     let events = EventLoop::<AppEvent>::with_user_event().build().context("no display to open a window on")?;
-    // Windows does not call the keyboard hook of a program in front that also asks for raw input.
+    // Windows does not call the keyboard hook of a program in front that also asks for raw input from keyboards.
+    #[cfg(windows)]
     events.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let proxy = events.create_proxy();
     let shared = Arc::new(Shared::default());
@@ -175,7 +195,7 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
         options: Options { no_gpu: args.no_gpu, stats: args.stats, snapshot: args.snapshot.clone() },
         args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui, panes: vec![], link: None,
         link_number: 0, target, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
-        buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None,
+        buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None, hidden_there: false, lock: Lock::Free, rest: (0.0, 0.0), kept: None,
         controls_cursor: egui::CursorIcon::Default, copied: None, repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
     };
     events.run_app(&mut app)?;
@@ -242,6 +262,67 @@ impl App {
         if let (Some(l), true) = (&self.link, self.ui.desktop()) {
             let _ = l.input.send(m);
         }
+    }
+
+    fn lock(&mut self, to: Lock) {
+        let was = std::mem::replace(&mut self.lock, to);
+        if (was == Lock::Free) == (to == Lock::Free) {
+            return;
+        }
+        let w = self.panes[self.pointer.0.min(self.panes.len() - 1)].window.clone();
+        if to == Lock::Free {
+            self.panes.iter().for_each(|p| drop(p.window.set_cursor_grab(CursorGrabMode::None)));
+        } else {
+            self.kept = None;
+            if w.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+                if let Err(e) = w.set_cursor_grab(CursorGrabMode::Confined) {
+                    eprintln!("the mouse cannot be locked here: {e}");
+                    self.lock = Lock::Free;
+                    return;
+                }
+                self.kept = Some(self.pointer.1);
+            }
+        }
+        system::lock_mouse(to != Lock::Free);
+        self.rest = (0.0, 0.0);
+        self.name_window();
+        self.show_cursor();
+    }
+
+    /// The pointer moved, and goes back to the middle before it reaches an edge.
+    fn keep(&mut self, pane: usize, at: PhysicalPosition<f64>) {
+        let Some(was) = self.kept.filter(|_| pane == self.pointer.0) else { return };
+        let w = &self.panes[pane].window;
+        let size = w.inner_size();
+        let middle = PhysicalPosition::new(f64::from(size.width / 2), f64::from(size.height / 2));
+        (self.kept, self.pointer.1) = (Some(at), at);
+        if at == middle {
+            // This is where it was put.
+            return;
+        }
+        let far = |v: f64, middle: f64| (v - middle).abs() > middle / 2.0;
+        if far(at.x, middle.x) || far(at.y, middle.y) {
+            let _ = w.set_cursor_position(middle);
+        }
+        self.motion(at.x - was.x, at.y - was.y);
+    }
+
+    /// The mouse moved by this much while it is locked.
+    fn motion(&mut self, x: f64, y: f64) {
+        if self.lock == Lock::Free {
+            return;
+        }
+        let (x, y) = (self.rest.0 + x, self.rest.1 + y);
+        let (dx, dy) = (x.trunc(), y.trunc());
+        self.rest = (x - dx, y - dy);
+        if (dx, dy) != (0.0, 0.0) {
+            self.send(ClientMsg::MouseMotion { dx: dx as i32, dy: dy as i32 });
+        }
+    }
+
+    fn name_window(&self) {
+        let hint = if self.lock == Lock::Free { "" } else { " - Ctrl+Alt+G frees the mouse" };
+        self.main().set_title(&self.ui.info.as_ref().map_or("Slipstream".into(), |i| format!("{} - Slipstream{hint}", i.host)));
     }
 
     fn release_all(&mut self) {
@@ -358,7 +439,9 @@ impl App {
         self.remote_cursor = None;
         self.set_full(false);
         self.close_others();
-        self.main().set_title("Slipstream");
+        self.hidden_there = false;
+        self.lock(Lock::Free);
+        self.name_window();
         self.repaint_at = Some(Instant::now());
     }
 
@@ -376,7 +459,12 @@ impl App {
         w.set_fullscreen(on.then(|| Fullscreen::Borderless(self.chosen().into_iter().next().or(w.current_monitor()))));
     }
 
+    fn can_lock(&self) -> bool {
+        self.shared.motion.load(Relaxed) && self.focused && self.ui.desktop() && !self.ui.settings && !self.on_controls
+    }
+
     fn full_screen(&mut self, el: &ActiveEventLoop, on: bool) {
+        self.lock(Lock::Free);
         self.release_all();
         self.set_full(on);
         self.arrange(el);
@@ -477,8 +565,8 @@ impl App {
             }
             link::Event::Connected(info) => {
                 println!("connected to {} ({}), up to {} FPS and {} screens", info.host, info.desktop, info.max_fps, info.max_screens);
-                self.main().set_title(&format!("{} - Slipstream", info.host));
                 let first = self.ui.info.replace(info).is_none();
+                self.name_window();
                 self.ui.go(Page::Desktop);
                 self.on_controls = false;
                 if first && self.ui.prefs.full_screen {
@@ -487,6 +575,10 @@ impl App {
                 self.arrange(el);
             }
             link::Event::Cursor(c) => {
+                self.hidden_there = c.is_none();
+                if self.lock == Lock::Game && !self.hidden_there {
+                    self.lock(Lock::Free);
+                }
                 self.remote_cursor = c.and_then(|c| cursor(el, &c));
                 return self.show_cursor();
             }
@@ -515,7 +607,9 @@ impl App {
 
     fn show_cursor(&self) {
         let w = &self.panes[self.pointer.0.min(self.panes.len() - 1)].window;
-        if self.on_controls {
+        if self.lock != Lock::Free {
+            w.set_cursor_visible(false);
+        } else if self.on_controls {
             use egui::CursorIcon as I;
             use winit::window::CursorIcon as W;
             w.set_cursor_visible(true);
@@ -614,6 +708,9 @@ impl App {
             _ => pane == 0,
         };
         if let WindowEvent::CursorMoved { position, .. } = e {
+            if self.lock != Lock::Free {
+                return self.keep(pane, position);
+            }
             let was = self.on_controls;
             self.mouse_at(pane, position);
             // Over the desktop, the controls hear once that the mouse has left them.
@@ -659,14 +756,18 @@ impl App {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let pressed = event.state == ElementState::Pressed;
                 let ours = self.modifiers.control_key() && self.modifiers.alt_key() && self.ui.info.is_some();
-                if ours && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyM) {
+                if ours && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyM | KeyCode::KeyG) {
                     if pressed && !event.repeat {
                         self.release_all();
                         if code == KeyCode::KeyM {
                             self.ui.settings ^= true;
                             self.repaint_at = Some(Instant::now());
-                        } else {
+                        } else if code != KeyCode::KeyG {
                             self.full_screen(el, !self.full);
+                        } else if self.lock != Lock::Free {
+                            self.lock(Lock::Free);
+                        } else if self.can_lock() {
+                            self.lock(Lock::Keys);
                         }
                     }
                 } else if !theirs && !(system::has_windows_key() && matches!(code, KeyCode::SuperLeft | KeyCode::SuperRight)) {
@@ -694,6 +795,9 @@ impl App {
                 if !self.on_controls {
                     if pressed && std::mem::take(&mut self.ui.settings) {
                         self.repaint_at = Some(Instant::now());
+                    }
+                    if pressed && self.lock == Lock::Free && self.hidden_there && self.ui.prefs.games && self.can_lock() {
+                        self.lock(Lock::Game);
                     }
                     self.send(ClientMsg::MouseButton { button, pressed });
                 } else if self.buttons == 0 {
@@ -751,7 +855,9 @@ impl ApplicationHandler<AppEvent> for App {
         let proxy = self.proxy.clone();
         self.ctx.set_request_repaint_callback(move |_| drop(proxy.send_event(AppEvent::Repaint)));
         let proxy = self.proxy.clone();
+        let mouse = proxy.clone();
         system::grab_keys(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed))));
+        system::watch_mouse(move |x, y| drop(mouse.send_event(AppEvent::Motion(x, y))));
         if let Some(t) = self.target.take() {
             (self.ui.address, self.ui.user) = (t.address.clone(), t.user.clone());
             self.connect(t);
@@ -770,6 +876,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Link(n, e) if n == self.link_number && self.link.is_some() => self.link_event(el, e),
             AppEvent::Link(..) => {}
             AppEvent::Key(code, pressed) => self.key(code, pressed),
+            AppEvent::Motion(x, y) => self.motion(x.into(), y.into()),
             AppEvent::Repaint => {
                 self.repaint_at.get_or_insert(Instant::now() + Duration::from_millis(8));
             }
@@ -802,6 +909,13 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, e: winit::event::DeviceEvent) {
+        // X11 tells of each movement twice while the pointer is kept in a window.
+        if let (winit::event::DeviceEvent::MouseMotion { delta: (x, y) }, None) = (e, self.kept) {
+            self.motion(x, y);
+        }
+    }
+
     fn new_events(&mut self, _: &ActiveEventLoop, _: StartCause) {}
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -818,6 +932,9 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if due(&mut self.resize_at) {
             self.ask_for_screens();
+        }
+        if self.lock != Lock::Free && !self.can_lock() {
+            self.lock(Lock::Free);
         }
         // In a window, Alt+Tab still leads away from it.
         system::grabbing(match self.focused && !self.typing_here() {

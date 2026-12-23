@@ -18,11 +18,13 @@ pub struct Prefs {
     pub skip_displays: Vec<String>,
     /// Go to full screen once connected.
     pub full_screen: bool,
+    /// Lock the mouse by itself when a game wants it.
+    pub games: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false }
+        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true }
     }
 }
 
@@ -48,6 +50,7 @@ impl Prefs {
                 "all_displays" => set(&mut p.all_displays, value),
                 "skip_displays" => p.skip_displays = value.split_whitespace().map(str::to_string).collect(),
                 "full_screen" => set(&mut p.full_screen, value),
+                "games" => set(&mut p.games, value),
                 "clipboard" => set(&mut p.clipboard, value),
                 _ => {}
             }
@@ -59,8 +62,8 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\n",
-            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen
+            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\n",
+            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games
         )
     }
 
@@ -81,7 +84,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { auto_resize: false, clipboard: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
+        let mut p = Prefs { auto_resize: false, clipboard: false, games: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolour = red"), Prefs::default());

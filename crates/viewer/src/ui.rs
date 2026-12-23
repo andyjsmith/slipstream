@@ -514,6 +514,8 @@ impl Screen {
         ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
         ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard");
         ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
+        ui.checkbox(&mut self.prefs.games, "Lock the mouse in games")
+            .on_hover_text("When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time");
         let why_not = if self.info.as_ref().is_some_and(|i| i.max_screens < 2) {
             Some("This desktop can only have one screen")
         } else if view.displays.len() < 2 {

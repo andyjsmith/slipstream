@@ -31,6 +31,12 @@ struct Args {
     /// Click these points one after another, as "x,y" in 0..1
     #[arg(long, value_parser = point)]
     click: Vec<(f32, f32)>,
+    /// Then move the mouse by this much every 5 ms, as in games: "x,y" in its own steps
+    #[arg(long, value_parser = point, allow_hyphen_values = true)]
+    push: Option<(f32, f32)>,
+    /// How many times
+    #[arg(long, default_value_t = 100)]
+    pushes: u32,
     /// Which screen to click and drag on
     #[arg(long, default_value_t = 0)]
     on: u8,
@@ -136,6 +142,7 @@ async fn main() -> Result<()> {
 
     let (drag_seconds, drag_to) = (a.drag_seconds, a.drag_to);
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
+    let (push, pushes, motion) = (a.push, a.pushes, client.motion);
     let middle = a.type_file.is_some();
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
     tokio::spawn(async move {
@@ -151,6 +158,13 @@ async fn main() -> Result<()> {
         for (code, pressed) in chord.iter().map(|c| (*c, true)).chain(chord.iter().rev().map(|c| (*c, false))) {
             write_msg(&mut input, &ClientMsg::Key { code, pressed }).await?;
             tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        if let Some((dx, dy)) = push {
+            anyhow::ensure!(motion, "this host cannot move the mouse like that");
+            for _ in 0..pushes {
+                write_msg(&mut input, &ClientMsg::MouseMotion { dx: dx as i32, dy: dy as i32 }).await?;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
         if let Some(text) = text {
             if middle {
