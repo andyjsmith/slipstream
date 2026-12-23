@@ -20,6 +20,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream},
     path::{Path, PathBuf},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{atomic::{AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -82,7 +83,8 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     let keyboard = proxy(&bus, &format!("Console_{id}"), "Keyboard").await?;
     let mouse = proxy(&bus, &format!("Console_{id}"), "Mouse").await?;
     let fps = Arc::new(AtomicU32::new(60));
-    let socket = control.to_owned();
+    // Now, while this may still have root's rights.
+    let helper = MouseHelper::start(control).inspect_err(|e| eprintln!("no mouse for games: {e:#}")).ok();
     let (rate, for_input, rt) = (fps.clone(), canvas.clone(), tokio::runtime::Handle::current());
     let (input_rt, clip_rt, clip_bus) = (rt.clone(), rt.clone(), bus.clone());
     let mut fixed = false;
@@ -91,7 +93,7 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
         screens: one_screen(size.0.max(1), size.1.max(1)),
         max_screens: 1,
         capture: Box::new(move |sinks| capture(&sinks, &canvas, &rate)),
-        input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input, &socket))),
+        input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input, helper))),
         clipboard: Box::new(move |incoming, changed| clip_rt.block_on(clipboard(&clip_bus, incoming, changed))),
         set_mode: Box::new(move |screens, hz| {
             fps.store(hz, Relaxed);
@@ -238,11 +240,59 @@ fn mouse(mice: &serde_json::Value, wanted: impl Fn(&serde_json::Value) -> bool) 
     mice.as_array()?.iter().find(|m| wanted(m))?["index"].as_u64()
 }
 
+/// The part that changes the mouse, as a process of its own. On Proxmox that takes root, while the one that listens to
+/// viewers has given up root's rights by then. It does what the three words it knows say, and tidies up at the end.
+pub fn game_mouse(control: &Path) -> Result<()> {
+    // It ends with its input, after which there is something left to do.
+    // SAFETY: plain system calls.
+    unsafe { let _ = [libc::SIGTERM, libc::SIGINT].map(|n| libc::signal(n, libc::SIG_IGN)); };
+    let mut mouse = GameMouse { control: control.to_owned(), tablet: None, plugged: false };
+    for word in std::io::stdin().lines() {
+        let done = match word?.as_str() {
+            "start" => mouse.start(),
+            "pause" => mouse.pause(),
+            "end" => mouse.end(),
+            _ => anyhow::bail!("not a word this knows"),
+        };
+        println!("{}", if done.is_ok() { "yes" } else { "no" });
+        if let Err(e) = done {
+            eprintln!("the virtual machine's mouse: {e:#}");
+        }
+    }
+    Ok(())
+}
+
+/// The process above, seen from the other side.
+struct MouseHelper(Child, BufReader<ChildStdout>);
+
+impl MouseHelper {
+    fn start(control: &Path) -> Result<Self> {
+        let mut c = Command::new(std::env::current_exe()?);
+        let mut c = c.arg("--game-mouse").arg(control).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let answers = BufReader::new(c.stdout.take().context("no way to hear it")?);
+        Ok(Self(c, answers))
+    }
+
+    fn ask(&mut self, word: &str) -> Result<bool> {
+        writeln!(self.0.stdin.as_mut().context("no way to tell it")?, "{word}")?;
+        let mut answer = String::new();
+        self.1.read_line(&mut answer)?;
+        Ok(answer == "yes\n")
+    }
+}
+
+impl Drop for MouseHelper {
+    fn drop(&mut self) {
+        // This closes its input as well.
+        let _ = self.0.wait();
+    }
+}
+
 /// Changes the mouse, on a thread that may wait. True if that worked.
-async fn change(game: &Arc<Mutex<GameMouse>>, f: fn(&mut GameMouse) -> Result<()>) -> bool {
-    let game = game.clone();
-    let r = tokio::task::spawn_blocking(move || f(&mut game.lock().unwrap_or_else(|e| e.into_inner()))).await;
-    r.map_err(Into::into).and_then(|r| r).inspect_err(|e| eprintln!("the virtual machine's mouse: {e:#}")).is_ok()
+async fn change(helper: &Arc<Mutex<Option<MouseHelper>>>, word: &'static str) -> bool {
+    let helper = helper.clone();
+    let ask = move || helper.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|h| h.ask(word).unwrap_or(false));
+    tokio::task::spawn_blocking(ask).await.unwrap_or(false)
 }
 
 /// Sends data together with an open file.
@@ -583,20 +633,20 @@ fn key_number(code: u16) -> Option<u32> {
 }
 
 async fn input(
-    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, control: &Path,
+    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, helper: Option<MouseHelper>,
 ) -> Result<()> {
     let (mut keys, mut buttons) = (BTreeSet::new(), BTreeSet::new());
     let mut wheel = (0, 0);
     let mut last: Option<(i32, i32)> = None;
     let (mut absolute, mut asked) = (true, None::<Instant>);
-    let usb = Arc::new(Mutex::new(GameMouse { control: control.to_owned(), tablet: None, plugged: false }));
+    let helper = Arc::new(Mutex::new(helper));
     let (mut game, mut tried) = (false, None::<Instant>);
     while let Some(msg) = rx.recv().await {
         match msg {
             ClientMsg::MouseMotion { dx, dy } => {
                 if !game && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                     (absolute, tried) = (mouse.get_property("IsAbsolute").await.unwrap_or(absolute), Some(Instant::now()));
-                    if absolute && change(&usb, GameMouse::start).await {
+                    if absolute && change(&helper, "start").await {
                         (absolute, game) = (false, true);
                     }
                 }
@@ -607,7 +657,7 @@ async fn input(
             }
             ClientMsg::MouseMove { x, y, .. } => {
                 if std::mem::take(&mut game) {
-                    change(&usb, GameMouse::pause).await;
+                    change(&helper, "pause").await;
                     (asked, tried) = (None, None);
                 }
                 // The machine's system decides which kind of mouse it listens to, and may change its mind.
@@ -663,7 +713,7 @@ async fn input(
                 // The viewer left, or went to another window.
                 if std::mem::take(&mut game) {
                     (asked, tried) = (None, None);
-                    change(&usb, GameMouse::end).await;
+                    change(&helper, "end").await;
                 }
             }
             _ => {}

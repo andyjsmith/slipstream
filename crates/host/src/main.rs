@@ -87,6 +87,10 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, value_name = "SOCKET", conflicts_with = "service")]
     qemu: Option<PathBuf>,
+    /// Change the mouse of this virtual machine when the input says so
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, value_name = "SOCKET")]
+    game_mouse: Option<PathBuf>,
     /// Do not share the clipboard
     #[arg(long)]
     no_clipboard: bool,
@@ -145,6 +149,10 @@ fn main() -> anyhow::Result<()> {
         if args.service {
             return service::run();
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(control) = &args.game_mouse {
+        return desktop::qemu::game_mouse(control);
     }
     #[cfg(target_os = "linux")]
     if let Some(path) = args.inner.clone() {
