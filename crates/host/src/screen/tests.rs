@@ -196,3 +196,18 @@ fn colours_match_bt709() {
         }
     }
 }
+
+#[test]
+fn a_screen_that_comes_back_counts_on() {
+    let (s, px, mut e) = (Screen::new(8, 240), vec![200u8; W * H * 4], Encoding::new());
+    s.update(&shot(&px, W, H, &[]));
+    s.attach(1, settings(0, false));
+    assert_eq!(seq_of(&s.next(&mut e)), 0);
+    s.detach(1);
+    s.attach(1, settings(0, false));
+    let Work::Video { seq: 1, keyframe: true, .. } = s.next(&mut e) else { panic!() };
+    // Someone else starts anew.
+    s.detach(1);
+    s.attach(2, settings(0, false));
+    assert_eq!(seq_of(&s.next(&mut e)), 0);
+}

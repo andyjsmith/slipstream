@@ -112,13 +112,13 @@ async fn wrong_token_and_wrong_certificate_are_refused() {
 
 #[tokio::test]
 async fn screens_do_not_hold_each_other_up() {
-    let (tx, rx) = mpsc::channel(8);
+    let (tx, rx) = mpsc::channel(16);
     let on = |screen, mut f: Frame| {
         f.header.screen = screen;
         f
     };
-    // Screen 1 lacks its frame 1; screen 0 goes on. Then screen 1 starts over.
-    for f in [on(1, frame(0, true)), on(1, frame(2, false)), on(0, frame(0, true)), on(0, frame(1, false)), on(1, frame(0, true)), on(9, frame(0, true))] {
+    // Screen 1 lacks its frame 1; screen 0 goes on. Then screen 1 starts over, and its frame 0 is overtaken.
+    for f in [on(1, frame(0, true)), on(1, frame(1, false)), on(1, frame(2, false)), on(1, frame(4, false)), on(0, frame(0, true)), on(0, frame(1, false)), on(1, frame(1, false)), on(1, frame(0, true)), on(9, frame(0, true))] {
         tx.send(f).await.unwrap();
     }
     drop(tx);
@@ -127,7 +127,7 @@ async fn screens_do_not_hold_each_other_up() {
     while let Some(f) = r.recv().await {
         got.push((f.header.screen, f.header.seq));
     }
-    assert_eq!(got, [(1, 0), (0, 0), (0, 1), (1, 0)]);
+    assert_eq!(got, [(1, 0), (1, 1), (1, 2), (0, 0), (0, 1), (1, 0), (1, 1)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -31,8 +31,8 @@ if they do not, the viewer says which of the two to update.
 ## The viewer
 
 - Its toolbar sets frame rate, quality, bandwidth limit, sound and automatic resizing. They apply at once and are remembered.
-- Ctrl+Alt+Enter switches full screen, on one display or several; the settings show a map to choose them from. A bar slides in at the top there. The Windows key and Alt+Tab
-  then go to the remote desktop.
+- Ctrl+Alt+Enter switches full screen, on one display or several; the settings show a map to choose them from. A bar slides in at the top there.
+- On Windows, the Windows key goes to the remote desktop while the viewer has the focus, and in full screen Alt+Tab does too.
 - A still desktop sends nothing, so 0 FPS is normal then.
 - `slip-viewer --help` lists options for starting it from other programs, and `slip://` links open it.
 

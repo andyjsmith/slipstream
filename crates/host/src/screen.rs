@@ -40,6 +40,8 @@ struct Inner {
     pts_us: u64,
     captured: u64,
     viewer: Option<Viewer>,
+    /// How many frames which viewer got before it was detached.
+    before: (u64, u64),
 }
 
 struct Viewer {
@@ -94,6 +96,7 @@ impl Screen {
                 pts_us: 0,
                 captured: 0,
                 viewer: None,
+                before: (0, 0),
             }),
             wake: Condvar::new(),
             max_in_flight: max_in_flight.max(2),
@@ -150,11 +153,15 @@ impl Screen {
         }
     }
 
-    /// Starts over with this viewer, replacing any other.
+    /// Starts over with this viewer, replacing any other. For a viewer that was here before, the count of frames goes on:
+    /// frames can overtake each other, and with the same numbers again it could not tell new ones from old ones.
     pub fn attach(&self, id: u64, settings: Settings) {
         let now = Instant::now();
-        self.lock().viewer =
-            Some(Viewer { id, sent: 0, acked: 0, need_keyframe: true, settings, next_video: now, next_exact: now });
+        let mut g = self.lock();
+        g.leave();
+        let sent = if g.before.0 == id { g.before.1 } else { 0 };
+        g.viewer = Some(Viewer { id, sent, acked: sent, need_keyframe: true, settings, next_video: now, next_exact: now });
+        drop(g);
         self.wake.notify_all();
     }
 
@@ -165,7 +172,7 @@ impl Screen {
     pub fn detach(&self, id: u64) {
         let mut g = self.lock();
         if g.viewer.as_ref().is_some_and(|v| v.id == id) {
-            g.viewer = None;
+            g.leave();
         }
     }
 
@@ -231,7 +238,7 @@ impl Screen {
                     deadline = Some(v.next_video - early);
                 }
                 // Video always keeps a slot free.
-                if v.settings.exact && v.sent > 0 && !v.need_keyframe && in_flight + 1 < self.max_in_flight {
+                if v.settings.exact && !v.need_keyframe && in_flight + 1 < self.max_in_flight {
                     let oldest = s.blocks.iter().filter(|b| !b.exact && !b.changed).map(|b| b.at).min();
                     if let Some(at) = oldest {
                         let due = (at + REST).max(v.next_exact);
@@ -254,6 +261,12 @@ impl Screen {
 }
 
 impl Inner {
+    fn leave(&mut self) {
+        if let Some(v) = self.viewer.take() {
+            self.before = (v.id, v.sent);
+        }
+    }
+
     fn take_video(&mut self, enc: &mut Encoding) -> Work {
         let v = self.viewer.as_mut().expect("checked by the caller");
         if (enc.picture.width, enc.picture.height) != (self.width, self.height) {

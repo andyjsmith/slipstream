@@ -5,7 +5,7 @@ use crate::{
     layout::{desktop_size, fit_below, nearer_step, chosen, to_pixels, to_remote, window_under, Area},
     prefs::Prefs,
     screen::{self, Job, Options, Overlay, Report},
-    system,
+    system::{self, Grab},
     ui::{self, Act, Page, Screen, View},
     video::Surface,
     Args,
@@ -159,6 +159,8 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     prefs.full_screen |= args.fullscreen;
 
     let events = EventLoop::<AppEvent>::with_user_event().build().context("no display to open a window on")?;
+    // Windows does not call the keyboard hook of a program in front that also asks for raw input.
+    events.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let proxy = events.create_proxy();
     let shared = Arc::new(Shared::default());
     shared.clipboard.store(prefs.clipboard, Relaxed);
@@ -648,7 +650,8 @@ impl App {
                 self.repaint_at = Some(Instant::now());
             }
             WindowEvent::Focused(on) => {
-                self.focused = on;
+                // With several windows, one may gain it before the other says that it lost it.
+                self.focused = on || self.panes.iter().any(|p| p.window.has_focus());
                 if on { self.offer_clipboard() } else { self.release_all() }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
@@ -666,7 +669,7 @@ impl App {
                             self.full_screen(el, !self.full);
                         }
                     }
-                } else if !theirs {
+                } else if !theirs && !(system::has_windows_key() && matches!(code, KeyCode::SuperLeft | KeyCode::SuperRight)) {
                     if let Some(code) = keys::evdev(code) {
                         // Windows tells of Print Screen only when it is let go.
                         if cfg!(windows) && code == 99 && !pressed && !self.held.contains(&code) {
@@ -748,7 +751,7 @@ impl ApplicationHandler<AppEvent> for App {
         let proxy = self.proxy.clone();
         self.ctx.set_request_repaint_callback(move |_| drop(proxy.send_event(AppEvent::Repaint)));
         let proxy = self.proxy.clone();
-        system::grab_keys(Arc::new(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed)))));
+        system::grab_keys(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed))));
         if let Some(t) = self.target.take() {
             (self.ui.address, self.ui.user) = (t.address.clone(), t.user.clone());
             self.connect(t);
@@ -816,7 +819,12 @@ impl ApplicationHandler<AppEvent> for App {
         if due(&mut self.resize_at) {
             self.ask_for_screens();
         }
-        system::grabbing(self.focused && self.full && self.ui.desktop() && !self.typing_here());
+        // In a window, Alt+Tab still leads away from it.
+        system::grabbing(match self.focused && !self.typing_here() {
+            true if self.full => Grab::All,
+            true => Grab::Start,
+            false => Grab::Nothing,
+        });
         let next = [self.hide_bar_at, self.repaint_at, self.resize_at].into_iter().flatten().min();
         el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

@@ -274,9 +274,12 @@ impl FrameReceiver {
             }
             let f = self.rx.recv().await?;
             if let Some(o) = self.screens.get_mut(usize::from(f.header.screen)) {
-                // A screen that was gone for a while counts from the start again.
-                if f.header.seq == 0 && o.next.is_some() {
-                    *o = Order::default();
+                // Older hosts count from the start again when a screen comes back. Its next frames may be here already,
+                // as they are smaller than the first; higher numbers are left over from before.
+                if f.header.seq == 0 {
+                    if let Some(next) = o.next.take() {
+                        o.waiting.retain(|seq, _| *seq < next);
+                    }
                 }
                 o.waiting.insert(f.header.seq, f);
             }
