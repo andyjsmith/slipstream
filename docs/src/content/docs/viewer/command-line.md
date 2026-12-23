@@ -7,7 +7,7 @@ description: Viewer options for scripts and other programs.
 slip-viewer [OPTIONS] [HOST]
 ```
 
-`HOST` is an [address](/slipstream/viewer/connecting/#addresses), such as `slip://ann@myserver` or `slip://root@pam@node/101`. Without it, the viewer opens the connect page.
+`HOST` is an [address](/slipstream/viewer/connecting/#addresses), such as `slip://ann@myserver` or `slip://root@pam@node/101`. It can also be a [connection file](/slipstream/viewer/connecting/#connection-files), such as `myserver.slipstream`. Without it, the viewer opens the connect page.
 
 ## Connect without prompts
 
@@ -52,8 +52,10 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--scale N` | Display scale in percent. 0 matches the local display, 1 keeps the remote setting |
 | `--fullscreen` | Start in full screen |
 | `--all-displays` | Use up to four monitors in full screen |
+| `--register` | Linux only: open connection files and `slip://` links with this program, and add it to the application menu |
+| `--unregister` | Linux only: undo `--register` |
 | `--stats` | Print statistics every second |
 
-Options override the saved settings.
+Options override the saved settings and those in a connection file.
 
 To embed a remote desktop in your own program, use [libslipstream](/slipstream/technical/library/).

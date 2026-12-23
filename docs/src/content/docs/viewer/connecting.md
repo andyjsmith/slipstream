@@ -13,7 +13,7 @@ description: Address formats, login, host verification and disconnects.
 | `ann@myserver` | A host with the user name filled in (command line and links only) |
 | `node/101` | Virtual machine 101 on a Proxmox node |
 
-Each address can start with `slip://`. The Windows installer registers the viewer for `slip://` links. The Linux AppImage does not.
+Each address can start with `slip://`. To open `slip://` links with the viewer, see [Open files and links](#open-files-and-links).
 
 ## Login
 
@@ -27,7 +27,59 @@ Accounts without a password cannot log in.
 
 Windows hosts and hosts started manually also accept a **pairing key** instead of an account. Pass it with `--key` on the [command line](/slipstream/viewer/command-line/). The Linux service does not accept pairing keys.
 
-The viewer saves the addresses and user names you have used. It does not save passwords. To remove an entry, select the **×** next to it.
+The viewer saves the addresses and user names you have used. To remove an entry and its saved password, select the **×** next to it.
+
+### Saved passwords
+
+Select **Save password** to log in without typing the password next time. The viewer saves it after a successful login, in the password store of your system:
+
+| System | Password store |
+| --- | --- |
+| Windows | Credential Manager |
+| macOS | Keychain |
+| KDE | KWallet |
+| Other Linux desktops | Any program with the Secret Service interface, such as GNOME Keyring or KeePassXC |
+
+If the store is locked, your system asks for its password. If Linux has no password store, which is common with window managers such as Sway, the viewer shows a message and does not save the password.
+
+To delete a saved password, clear **Save password** and connect. Passwords from the command line are not saved.
+
+## Connection files
+
+A connection file contains an address, a user name and [settings](/slipstream/viewer/settings/), such as quality and monitors. It never contains a password.
+
+- **Save**: select **Save as file...** on the connect page, or in the settings while connected.
+- **Connect**: double-click the file, or pass it on the [command line](/slipstream/viewer/command-line/). If the password is saved on this computer, the viewer connects without asking.
+- **Edit**: select **Open file...** on the connect page, or open the file in a text editor.
+
+While you use a connection file, changes to settings do not affect your general settings. They are lost when you close the viewer, unless you select **Save** in the settings.
+
+Connection files are text files with the extension `.slipstream`. Only `address` is required. Your general settings apply to everything that is not in the file:
+
+```ini
+address = myserver
+user = ann
+quality = 90
+fps = 120
+full_screen = true
+all_displays = true
+```
+
+The other names are the same as in `settings.txt`, see [Configuration files](/slipstream/viewer/settings/#configuration-files).
+
+:::caution
+Only open connection files from people you trust. A file can turn on the microphone, clipboard and printing. The viewer lists these before the first connection to an unknown host.
+:::
+
+### Open files and links
+
+The Windows installer and the macOS app register the viewer for connection files and `slip://` links. On Linux, run the AppImage once with `--register`:
+
+```bash
+./slip-viewer-*.AppImage --register
+```
+
+This also adds the viewer to the application menu. Run it again if you move the AppImage. To undo it, use `--unregister`.
 
 ## Verify the host
 

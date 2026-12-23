@@ -54,6 +54,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: packaging/mac.sh arm64
       - run: packaging/mac.sh x86_64
+      # In the machine's real keychain.
+      - run: cargo test --locked -p slip-secrets -- --ignored
       - uses: actions/upload-artifact@v7
         with:
           name: viewer-mac
@@ -70,6 +72,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: display, path: dist/display, if-no-files-found: error }
       - run: cargo test --locked -p slip-viewer -p slip-client -p slip-capi
+      - run: cargo test --locked -p slip-secrets -- --ignored
   # Only the viewer: the host would also need its display driver for this processor.
   windows-arm:
     runs-on: windows-11-arm
@@ -105,3 +108,21 @@ jobs:
             dist/slip-viewer.exe
             dist/*.tar.gz
           if-no-files-found: error
+  windows-setup:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: windows, path: dist }
+      - name: Connection files open with the viewer, until it is removed
+        run: |
+          $setup = Get-ChildItem dist -Recurse -Filter 'slip-viewer-*-setup.exe' | Where-Object Name -NotLike '*arm64*'
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $command = cmd /c 'assoc .slipstream && ftype Slipstream.Connection'
+          $command
+          if ("$command" -notlike '*\slip-viewer.exe" "%1"*') { throw 'not registered' }
+          & "$env:ProgramFiles\Slipstream\viewer\slip-viewer.exe" --version
+          Start-Process "$env:ProgramFiles\Slipstream\viewer\uninstall.exe" -ArgumentList '/S', "_?=$env:ProgramFiles\Slipstream\viewer" -Wait
+          if ((Test-Path HKLM:\Software\Classes\.slipstream) -or (Test-Path HKLM:\Software\Classes\Slipstream.Connection)) { throw 'still registered' }
+          exit 0

@@ -15,7 +15,7 @@ Slipstream has not had an independent security review. Use it on trusted network
 
 ## Authentication
 
-- Passwords are checked by the operating system: PAM on Linux, Windows logon on Windows, and the Proxmox API on Proxmox. Slipstream does not store passwords.
+- Passwords are checked by the operating system: PAM on Linux, Windows logon on Windows, and the Proxmox API on Proxmox. The host does not store passwords. The viewer can [save them](/slipstream/viewer/connecting/#saved-passwords) in the password store of the user's system.
 - Login attempts are processed one at a time. Each failed attempt takes at least 1.5 seconds. Slipstream has no lockout of its own. On Linux, you can add `pam_faillock` to `/etc/pam.d/slipstream`.
 - Accounts without a password are rejected. On Linux, `root` is also rejected.
 - A pairing key gives access without an account. Treat it like a password. The Linux service does not accept pairing keys.

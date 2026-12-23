@@ -1,9 +1,10 @@
 //! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
 
-use crate::{layout::{self, Area as Place}, prefs::Prefs};
+use crate::{layout::{self, Area as Place}, prefs::Prefs, saved::Saved};
 use slip_client::{hosts::{readable, Hosts}, link::Answer, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
 use slip_proto::{Accepts, StreamInfo, NO_LIMIT};
+use std::path::PathBuf;
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
 const BACK: Color32 = Color32::from_rgb(18, 20, 26);
@@ -27,6 +28,13 @@ pub enum Act {
     Minimize,
     CtrlAltDel,
     Forget(String),
+    /// Choose a connection file.
+    Open,
+    /// Save to the open file, or to one that is still to be chosen.
+    Save,
+    SaveAs,
+    /// Back to the person's own settings.
+    CloseFile,
     /// Look for USB devices.
     ListUsb,
     /// Attach these USB devices, and no others.
@@ -62,6 +70,13 @@ pub struct Screen {
     pub address: String,
     pub user: String,
     pub password: String,
+    /// Accounts whose password the system keeps, and whether the current one is to be among them.
+    pub saved: Saved,
+    pub save: bool,
+    /// The connection file in use, and the settings it has.
+    pub file: Option<(PathBuf, Prefs)>,
+    /// What that file shares and the person's own settings do not.
+    pub file_shares: Vec<&'static str>,
     /// Shown on the connect page.
     pub error: Option<String>,
     pub info: Option<StreamInfo>,
@@ -188,6 +203,15 @@ fn display_map(ui: &mut Ui, view: &View, most: usize, skip: &mut Vec<String>) {
     }
 }
 
+const STORE: &str = if cfg!(windows) {
+    "In the Windows Credential Manager, once the login has worked"
+} else if cfg!(target_os = "macos") {
+    "In your keychain, once the login has worked"
+} else {
+    "In your keyring or wallet, once the login has worked"
+};
+const FILE: &str = "The address, user name and settings, without the password";
+
 /// Buttons at the right end of a card. The first one is the one Enter means.
 fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(8.0);
@@ -198,13 +222,31 @@ fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 impl Screen {
     pub fn new(prefs: Prefs, hosts: Hosts) -> Self {
         let last = hosts.0.first().cloned();
-        Self {
+        let mut s = Self {
             page: Page::Connect, prefs,
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
-            hosts, password: String::new(), error: None, info: None, speed: String::new(), how: String::new(),
+            hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), how: String::new(),
             settings: false, accepts: Accepts::default(), recording: false, usb: None, attached: vec![], notice: None, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
-        }
+        };
+        s.save = s.is_saved();
+        s
+    }
+
+    /// Whether the system keeps the password of the account in the fields.
+    pub fn is_saved(&self) -> bool {
+        self.saved.has(&self.address, &self.user)
+    }
+
+    /// Fills in another account.
+    pub fn account(&mut self, address: String, user: String) {
+        (self.address, self.user) = (address, user);
+        self.password.clear();
+        self.save = self.is_saved();
+    }
+
+    fn file_name(&self) -> Option<String> {
+        self.file.as_ref().map(|(p, _)| p.file_stem().unwrap_or(p.as_os_str()).to_string_lossy().into_owned())
     }
 
     pub fn go(&mut self, page: Page) {
@@ -281,6 +323,9 @@ impl Screen {
                     title(ui, "First time here");
                     ui.label(format!("{} has not been used from this computer before. On it, \"slip-host --show-key\", run as administrator or with sudo, shows the same identity:", self.address));
                 }
+                if !self.file_shares.is_empty() {
+                    ui.label(RichText::new(format!("The connection file lets it use this computer's devices: {}.", self.file_shares.join(", "))).color(BAD));
+                }
                 ui.add_space(4.0);
                 Frame::new().fill(FIELD).corner_radius(6).inner_margin(Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -307,6 +352,7 @@ impl Screen {
                     ui.add_space(4.0);
                     let u = field(ui, "User name", &mut self.user, "", false);
                     let p = field(ui, "Password", &mut self.password, "", true);
+                    ui.checkbox(&mut self.save, "Save password").on_hover_text(STORE);
                     if first {
                         if self.user.is_empty() { u.request_focus() } else { p.request_focus() }
                     }
@@ -340,6 +386,15 @@ impl Screen {
                 });
                 ui.add_space(4.0);
             }
+            if let Some(name) = self.file_name() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(format!("With the settings of {name}")).color(DIM)).truncate());
+                    if ui.add(egui::Button::new(RichText::new("🗙").color(DIM)).frame(false)).on_hover_text("Use your own settings").clicked() {
+                        acts.push(Act::CloseFile);
+                    }
+                });
+            }
+            let before = self.is_saved();
             let a = field(ui, "Computer", &mut self.address, "name or address", false);
             if a.changed() {
                 if let Some(k) = self.hosts.find(&self.address) {
@@ -347,7 +402,12 @@ impl Screen {
                 }
             }
             let u = field(ui, "User name", &mut self.user, "account on that computer", false);
-            let p = field(ui, "Password", &mut self.password, "", true);
+            let saved = self.is_saved();
+            if saved != before {
+                self.save = saved;
+            }
+            let p = field(ui, "Password", &mut self.password, if saved && self.save { "saved" } else { "" }, true);
+            ui.checkbox(&mut self.save, "Save password").on_hover_text(STORE);
             if first {
                 if self.address.is_empty() { a.request_focus() } else if self.user.is_empty() { u.request_focus() } else { p.request_focus() }
             }
@@ -359,6 +419,16 @@ impl Screen {
                 let c = ui.checkbox(&mut self.prefs.full_screen, "Full screen");
                 if c.changed() {
                     acts.push(Act::Changed);
+                }
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Open file...").on_hover_text("Fill this in from a connection file").clicked() {
+                    acts.push(Act::Open);
+                }
+                if ui.add_enabled(!self.address.trim().is_empty(), egui::Button::new("Save as file...")).on_hover_text(FILE).clicked() {
+                    acts.push(Act::SaveAs);
                 }
             });
             if !self.hosts.0.is_empty() {
@@ -382,8 +452,8 @@ impl Screen {
                     }
                 });
                 if let Some(k) = taken {
-                    (self.address, self.user) = (k.address, k.user);
-                    self.password.clear();
+                    self.account(k.address, k.user);
+                    acts.push(Act::CloseFile);
                     self.focus = true;
                 }
             }
@@ -553,6 +623,20 @@ impl Screen {
             display_map(ui, view, most, &mut self.prefs.skip_displays);
         }
         self.devices(ui, acts);
+        ui.separator();
+        if let Some(name) = self.file_name() {
+            ui.add(egui::Label::new(RichText::new(format!("Settings of {name}")).size(12.0).color(DIM)).truncate());
+        }
+        ui.horizontal(|ui| {
+            if let Some((_, kept)) = &self.file {
+                if ui.add_enabled(*kept != self.prefs, egui::Button::new("Save")).on_hover_text("Save these settings to the file").clicked() {
+                    acts.push(Act::Save);
+                }
+            }
+            if ui.button("Save as file...").on_hover_text(FILE).clicked() {
+                acts.push(Act::SaveAs);
+            }
+        });
         ui.separator();
         let i = self.info.as_ref();
         ui.label(RichText::new(format!("{}, decoded on the {}", i.map_or("", |i| &i.desktop), self.how)).size(12.0).color(DIM));

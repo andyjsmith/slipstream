@@ -31,6 +31,22 @@ cat > "$A/Info.plist" <<P
   <key>CFBundleShortVersionString</key><string>$V</string>
   <key>CFBundleVersion</key><string>$V</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Slipstream</string>
+    <key>CFBundleURLSchemes</key><array><string>slip</string></array>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Slipstream connection</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>io.github.andyjsmith.slipstream.connection</string></array>
+  </dict></array>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>io.github.andyjsmith.slipstream.connection</string>
+    <key>UTTypeDescription</key><string>Slipstream connection</string>
+    <key>UTTypeConformsTo</key><array><string>public.utf8-plain-text</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>slipstream</string></array></dict>
+  </dict></array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Slipstream connects to computers on your network.</string>
   <key>NSMicrophoneUsageDescription</key><string>Slipstream sends the microphone to a remote desktop if you share it.</string>

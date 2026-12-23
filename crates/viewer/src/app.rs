@@ -1,20 +1,21 @@
 //! The program around the windows: where input goes, what is shown, and which screens the desktop should have.
 
 use crate::{
-    keys,
+    file, keys,
     layout::{desktop_size, fit_below, nearer_step, chosen, to_pixels, to_remote, window_under, Area},
     prefs::Prefs,
     screen::{self, Job, Options, Overlay, Report},
     system::{self, Grab},
     ui::{self, Act, Page, Screen, View},
     video::Surface,
-    Args,
+    Args, Opened,
 };
 use anyhow::{Context, Result};
-use slip_client::{hosts::Hosts, link::{self, Link, Shared, Target}, sound, usb};
+use slip_client::{hosts::{plain, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, usb};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
+    path::PathBuf,
     sync::{atomic::Ordering::Relaxed, mpsc, Arc},
     time::{Duration, Instant},
 };
@@ -38,6 +39,15 @@ pub enum AppEvent {
     Motion(i32, i32),
     /// The USB devices here, or why there are none.
     Usb(Result<Vec<usb::Local>, String>),
+    /// The password the system keeps for the connection with this number.
+    Stored(u64, Result<Option<String>, String>),
+    /// The system keeps the password of this account now, or no longer, or why that did not work.
+    Kept { address: String, user: String, there: bool, problem: Option<String> },
+    /// The connection file somebody chose, to open it or to save to it.
+    Chosen { save: bool, path: Option<PathBuf> },
+    /// The system wants this file or link opened.
+    #[cfg(target_os = "macos")]
+    Open(String),
     /// Another part of egui wants to be drawn.
     Repaint,
 }
@@ -138,6 +148,12 @@ struct App {
     link_number: u64,
     /// Asked for on the command line and not used up yet.
     target: Option<Target>,
+    /// An account whose password is to be saved once it has worked.
+    to_save: Option<(String, String, String)>,
+    /// The system's store was asked for this connection's password.
+    store_asked: bool,
+    /// A window to choose a file is open.
+    choosing: bool,
     asked: Vec<ScreenMode>,
     full: bool,
     focused: bool,
@@ -164,11 +180,8 @@ struct App {
     failed: Option<anyhow::Error>,
 }
 
-pub fn run(args: Args, target: Option<Target>) -> Result<()> {
-    system::start();
-    let rt = tokio::runtime::Runtime::new()?;
-    let _in_runtime = rt.enter();
-    let mut prefs = Prefs::load();
+/// Settings of the command line take the place of others.
+fn from_command_line(args: &Args, prefs: &mut Prefs) {
     let s = &mut prefs.settings;
     s.fps = args.fps.unwrap_or(s.fps);
     s.quality = args.quality.unwrap_or(s.quality);
@@ -180,15 +193,26 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     prefs.full_screen |= args.fullscreen;
     prefs.microphone = args.microphone.unwrap_or(prefs.microphone);
     prefs.printing = args.printing.unwrap_or(prefs.printing);
+}
+
+pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -> Result<()> {
+    system::start();
+    let rt = tokio::runtime::Runtime::new()?;
+    let _in_runtime = rt.enter();
+    let mut prefs = Prefs::load();
+    from_command_line(&args, &mut prefs);
 
     let events = EventLoop::<AppEvent>::with_user_event().build().context("no display to open a window on")?;
     // Windows does not call the keyboard hook of a program in front that also asks for raw input from keyboards.
     #[cfg(windows)]
     events.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let proxy = events.create_proxy();
+    #[cfg(target_os = "macos")]
+    let _delegate = {
+        let proxy = proxy.clone();
+        system::on_open(move |what| drop(proxy.send_event(AppEvent::Open(what))))
+    };
     let shared = Arc::new(Shared::default());
-    shared.clipboard.store(prefs.clipboard, Relaxed);
-    shared.offers.set(prefs.microphone, prefs.printing);
     shared.offers.set_usb(args.usb.clone());
     let ctx = egui::Context::default();
     ui::style(&ctx);
@@ -201,10 +225,16 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     let mut app = App {
         options: Options { no_gpu: args.no_gpu, stats: args.stats, snapshot: args.snapshot.clone() },
         args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui, panes: vec![], link: None,
-        link_number: 0, target, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
+        link_number: 0, target, to_save: None, store_asked: false, choosing: false, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
         buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None, hidden_there: false, lock: Lock::Free, rest: (0.0, 0.0), kept: None,
         controls_cursor: egui::CursorIcon::Default, copied: None, repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
     };
+    match opened {
+        Some(Ok((path, c))) => app.use_file(path, &c),
+        Some(Err(e)) => app.ui.error = Some(format!("{e:#}")),
+        None => {}
+    }
+    app.offer();
     events.run_app(&mut app)?;
     if let Some(link) = app.link.take() {
         let Link { task, .. } = link;
@@ -374,6 +404,7 @@ impl App {
                 self.ui.address = address;
                 self.ui.user = user.unwrap_or(std::mem::take(&mut self.ui.user));
                 let password = std::mem::take(&mut self.ui.password);
+                self.note_password(&password);
                 self.connect(Target { address: self.ui.address.clone(), user: self.ui.user.clone(), password, remember: true, ..Default::default() });
             }
             Act::Cancel => {
@@ -385,6 +416,9 @@ impl App {
                 self.leave(None);
             }
             Act::Answer(answer) => {
+                if let Answer::Login { password, .. } = &answer {
+                    self.note_password(password);
+                }
                 if let Some(l) = &self.link {
                     l.answer(answer);
                 }
@@ -393,9 +427,8 @@ impl App {
                 }
             }
             Act::Changed => {
-                self.ui.prefs.save();
-                self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
-                self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing);
+                self.save_prefs();
+                self.offer();
                 self.send(ClientMsg::Settings(self.ui.prefs.settings));
                 if self.full {
                     self.arrange(el);
@@ -405,7 +438,7 @@ impl App {
             Act::FullScreen => self.full_screen(el, !self.full),
             Act::AllDisplays => {
                 self.ui.prefs.all_displays ^= true;
-                self.ui.prefs.save();
+                self.save_prefs();
                 if !self.full && self.ui.prefs.all_displays {
                     self.full_screen(el, true);
                 }
@@ -426,13 +459,181 @@ impl App {
                 });
             }
             Act::Usb => self.shared.offers.set_usb(self.ui.attached.clone()),
-            Act::Forget(address) => self.ui.hosts.forget(&address),
+            Act::Forget(address) => {
+                self.ui.hosts.forget(&address);
+                for user in self.ui.saved.users(&address) {
+                    self.store(address.clone(), user, None);
+                }
+            }
+            Act::Open => self.choose(false),
+            Act::SaveAs => self.choose(true),
+            Act::Save => {
+                if let Some((path, _)) = &self.ui.file {
+                    self.write_file(path.clone());
+                }
+            }
+            Act::CloseFile => {
+                if self.ui.file.take().is_some() {
+                    self.ui.file_shares.clear();
+                    self.ui.prefs = Prefs::load();
+                    self.offer();
+                }
+            }
         }
         self.repaint_at = Some(Instant::now());
     }
 
+    /// What the host may use of this computer.
+    fn offer(&self) {
+        self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
+        self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing);
+    }
+
+    /// Settings that came from a file only go back there, and only when somebody asks for it.
+    fn save_prefs(&self) {
+        if self.ui.file.is_none() {
+            self.ui.prefs.save();
+        }
+    }
+
+    /// Takes the account and settings of a connection file.
+    fn use_file(&mut self, path: PathBuf, c: &file::Connection) {
+        let own = Prefs::load();
+        let prefs = c.settings(&own);
+        self.ui.file_shares = c.shares(&own);
+        self.ui.file = Some((path, prefs.clone()));
+        self.ui.prefs = prefs;
+        from_command_line(&self.args, &mut self.ui.prefs);
+        self.offer();
+        let user = Some(c.user.clone()).filter(|u| !u.is_empty()).or_else(|| self.ui.hosts.find(&c.address).map(|k| k.user.clone()));
+        self.ui.account(c.address.clone(), user.unwrap_or_default());
+        self.ui.error = None;
+        self.ui.go(Page::Connect);
+    }
+
+    fn open_file(&mut self, path: PathBuf) -> bool {
+        let opened = file::Connection::read(&path);
+        match &opened {
+            Ok(c) => self.use_file(path, c),
+            Err(e) => self.ui.error = Some(format!("{e:#}")),
+        }
+        opened.is_ok()
+    }
+
+    /// A click on a file or link while the viewer runs, which only macOS tells it. Another desktop gets a viewer of its own.
+    #[cfg(target_os = "macos")]
+    fn open(&mut self, what: String) {
+        if self.link.is_some() {
+            let started = std::env::current_exe().and_then(|me| std::process::Command::new(me).arg(&what).spawn());
+            if let Err(e) = started {
+                self.ui.notice = Some((format!("cannot open {what}: {e}"), Instant::now()));
+            }
+            return;
+        }
+        let ready = match file::named(&what) {
+            Some(path) => self.open_file(path),
+            None => {
+                let (user, address) = crate::split_user(&what);
+                let user = user.or_else(|| self.ui.hosts.find(&address).map(|k| k.user.clone()));
+                self.ui.account(address, user.unwrap_or_default());
+                true
+            }
+        };
+        if ready {
+            let (address, user) = (self.ui.address.clone(), self.ui.user.clone());
+            self.connect(Target { address, user, remember: true, ..Default::default() });
+        }
+    }
+
+    fn write_file(&mut self, path: PathBuf) {
+        // Nobody has pressed "Connect" yet, which would have taken them apart.
+        let (user, address) = crate::split_user(self.ui.address.trim());
+        let user = user.unwrap_or(self.ui.user.clone());
+        let text = match file::write(&path, &address, &user, &self.ui.prefs) {
+            Ok(()) => format!("Saved to {}", path.display()),
+            Err(e) => format!("{e:#}"),
+        };
+        if let Some((open, kept)) = self.ui.file.as_mut().filter(|(p, _)| *p == path) {
+            (*open, *kept) = (path, self.ui.prefs.clone());
+        }
+        self.ui.notice = Some((text, Instant::now()));
+    }
+
+    /// Opens the system's window to choose a file.
+    fn choose(&mut self, save: bool) {
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        // Nothing is left pressed on the remote desktop while its window does not see the keys.
+        self.release_all();
+        let dialog = rfd::AsyncFileDialog::new().set_parent(self.main().as_ref()).add_filter("Slipstream connection", &[file::ENDING]);
+        let proxy = self.proxy.clone();
+        let done = move |path: Option<rfd::FileHandle>| drop(proxy.send_event(AppEvent::Chosen { save, path: path.map(|p| p.path().into()) }));
+        // macOS wants the window to be made here, on the main thread. Its answer can be waited for anywhere.
+        if save {
+            let (_, address) = crate::split_user(self.ui.address.trim());
+            let open = self.ui.file.as_ref().and_then(|(p, _)| Some(p.file_name()?.to_string_lossy().into_owned()));
+            let answer = dialog.set_file_name(open.unwrap_or_else(|| file::name(&address))).save_file();
+            tokio::spawn(async move { done(answer.await) });
+        } else {
+            let answer = dialog.pick_file();
+            tokio::spawn(async move { done(answer.await) });
+        }
+    }
+
+    fn chosen_file(&mut self, save: bool, path: Option<PathBuf>) {
+        self.choosing = false;
+        let Some(path) = path else { return };
+        if !save {
+            // Somebody may have connected meanwhile.
+            if self.link.is_none() {
+                self.open_file(path);
+            }
+            return;
+        }
+        let whole = file::with_ending(path.clone());
+        if whole != path && whole.exists() {
+            // Nobody was asked about this one.
+            self.ui.notice = Some((format!("{} is there already", whole.display()), Instant::now()));
+            return;
+        }
+        self.write_file(whole);
+    }
+
+    /// Notes a typed password to save it once it has worked, or removes a saved one that is no longer wanted.
+    fn note_password(&mut self, password: &str) {
+        let (address, user) = (self.ui.address.clone(), self.ui.user.clone());
+        self.to_save = None;
+        if !self.ui.save {
+            if self.ui.is_saved() {
+                self.store(address, user, None);
+            }
+        } else if !password.is_empty() && !user.is_empty() {
+            self.to_save = Some((address, user, password.into()));
+        }
+    }
+
+    /// Has the system keep a password, or forget it. The system may ask the person something first.
+    fn store(&mut self, address: String, user: String, password: Option<String>) {
+        if password.is_none() {
+            // It is not used again, whatever the system says.
+            self.ui.saved.note(&address, &user, false);
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let (host, there) = (plain(&address), password.is_some());
+            let r = match password {
+                Some(p) => slip_secrets::set(&host, &user, &p),
+                None => slip_secrets::forget(&host, &user),
+            };
+            let problem = r.err().map(|e| format!("{e:#}"));
+            let _ = proxy.send_event(AppEvent::Kept { address, user, there, problem });
+        });
+    }
+
     fn connect(&mut self, target: Target) {
         self.link = None;
+        self.store_asked = false;
         self.link_number += 1;
         self.ui.error = None;
         self.ui.go(Page::Busy(format!("Connecting to {}...", target.address)));
@@ -446,7 +647,7 @@ impl App {
 
     /// Back to the connect page.
     fn leave(&mut self, error: Option<String>) {
-        self.link = None;
+        (self.link, self.to_save) = (None, None);
         (self.ui.info, self.ui.error, self.ui.hosts) = (None, error, Hosts::load());
         self.ui.speed.clear();
         self.ui.go(Page::Connect);
@@ -575,7 +776,20 @@ impl App {
         match e {
             link::Event::Status(s) => self.ui.go(Page::Busy(s)),
             link::Event::Trust { fingerprint, changed } => self.ui.go(Page::Trust { fingerprint, changed }),
-            link::Event::Login { wrong } => self.ui.go(Page::Login { wrong }),
+            link::Event::Login { wrong: None } if self.ui.save && self.ui.is_saved() && !self.store_asked => {
+                self.store_asked = true;
+                self.ui.go(Page::Busy("Getting the saved password...".into()));
+                let (n, proxy) = (self.link_number, self.proxy.clone());
+                let (host, user) = (plain(&self.ui.address), self.ui.user.clone());
+                std::thread::spawn(move || {
+                    let found = slip_secrets::get(&host, &user).map_err(|e| format!("{e:#}"));
+                    let _ = proxy.send_event(AppEvent::Stored(n, found));
+                });
+            }
+            link::Event::Login { wrong } => {
+                self.to_save = None;
+                self.ui.go(Page::Login { wrong });
+            }
             link::Event::Ask(what, _) => self.ui.go(Page::Ask(what)),
             link::Event::Lost => {
                 self.ui.recording = false;
@@ -601,6 +815,9 @@ impl App {
                 let first = self.ui.info.replace(info).is_none();
                 self.name_window();
                 self.ui.go(Page::Desktop);
+                if let Some((address, user, password)) = self.to_save.take() {
+                    self.store(address, user, Some(password));
+                }
                 self.on_controls = false;
                 if first && self.ui.prefs.full_screen {
                     self.full_screen(el, true);
@@ -902,7 +1119,7 @@ impl ApplicationHandler<AppEvent> for App {
         system::grab_keys(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed))));
         system::watch_mouse(move |x, y| drop(mouse.send_event(AppEvent::Motion(x, y))));
         if let Some(t) = self.target.take() {
-            (self.ui.address, self.ui.user) = (t.address.clone(), t.user.clone());
+            self.ui.account(t.address.clone(), t.user.clone());
             self.connect(t);
         }
         self.repaint(el);
@@ -922,6 +1139,42 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Motion(x, y) => self.motion(x.into(), y.into()),
             AppEvent::Usb(found) => {
                 self.ui.usb = Some(found);
+                self.repaint_at = Some(Instant::now());
+            }
+            AppEvent::Stored(n, found) => {
+                let Some(link) = self.link.as_ref().filter(|_| n == self.link_number) else { return };
+                match found {
+                    Ok(Some(password)) => {
+                        link.answer(Answer::Login { user: self.ui.user.clone(), password });
+                        self.ui.go(Page::Busy(format!("Connecting to {}...", self.ui.address)));
+                    }
+                    other => {
+                        // Somebody removed it from the store, or the store stays closed.
+                        if let Err(why) = other {
+                            self.ui.notice = Some((format!("No saved password: {why}"), Instant::now()));
+                        }
+                        self.ui.go(Page::Login { wrong: None });
+                    }
+                }
+                self.repaint_at = Some(Instant::now());
+            }
+            AppEvent::Kept { address, user, there, problem } => {
+                if let Some(why) = problem {
+                    let what = if there { "not saved" } else { "not removed" };
+                    eprintln!("the password was {what}: {why}");
+                    self.ui.notice = Some((format!("The password was {what}: {why}"), Instant::now()));
+                } else if there {
+                    self.ui.saved.note(&address, &user, true);
+                }
+                self.repaint_at = Some(Instant::now());
+            }
+            AppEvent::Chosen { save, path } => {
+                self.chosen_file(save, path);
+                self.repaint_at = Some(Instant::now());
+            }
+            #[cfg(target_os = "macos")]
+            AppEvent::Open(what) => {
+                self.open(what);
                 self.repaint_at = Some(Instant::now());
             }
             AppEvent::Repaint => {

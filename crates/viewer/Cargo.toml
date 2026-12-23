@@ -10,10 +10,12 @@ slip-proto.workspace = true
 slip-net.workspace = true
 slip-client.workspace = true
 slip-clipboard.workspace = true
+slip-secrets.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 clap.workspace = true
 winit = "0.30.13"
+rfd = "0.18"
 egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] }
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 
@@ -29,6 +31,11 @@ windows = { version = "0.62", features = [
 egui-wgpu = "0.38.1"
 wgpu = "30"
 pollster = "0.4"
+
+[target."cfg(target_os = \"macos\")".dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 
 [build-dependencies]
 embed-resource = "3"

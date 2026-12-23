@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/net", "crates/client", "crates/capi", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard", "crates/gnome-gl", "crates/smithay-gl"]
+members = ["crates/proto", "crates/net", "crates/client", "crates/capi", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard", "crates/secrets", "crates/gnome-gl", "crates/smithay-gl"]
 
 [workspace.package]
 version = "0.2.0"
@@ -13,6 +13,7 @@ slip-proto = { path = "crates/proto" }
 slip-net = { path = "crates/net" }
 slip-client = { path = "crates/client" }
 slip-clipboard = { path = "crates/clipboard" }
+slip-secrets = { path = "crates/secrets" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }

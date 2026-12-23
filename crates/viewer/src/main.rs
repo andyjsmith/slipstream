@@ -2,9 +2,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod file;
 mod keys;
 mod layout;
 mod prefs;
+#[cfg(target_os = "linux")]
+mod register;
+mod saved;
 mod screen;
 mod system;
 mod ui;
@@ -19,14 +23,17 @@ use std::{io::Read, path::{Path, PathBuf}};
 
 #[derive(Parser)]
 #[command(version, about, after_help = "\
-Settings given here are changes to the remembered ones. The viewer's own settings change them at any time.
+Settings given here are changes to the remembered ones, or to those of the connection file. The viewer's own settings change them at any time.
 
 To connect without any questions:
   slip-viewer slip://ann@myserver --password-file secret.txt --accept-new
-  slip-viewer myserver --key KEY")]
+  slip-viewer myserver --key KEY
+
+With an address, user name and settings that were saved to a file:
+  slip-viewer myserver.slipstream")]
 pub struct Args {
     /// Host to connect to: slip://myserver, or just a name or address, with an optional user@ in front and
-    /// :port behind. A virtual machine on a host is slip://node/101
+    /// :port behind. A virtual machine on a host is slip://node/101. Or a connection file, such as myserver.slipstream
     host: Option<String>,
     /// Account on the host
     #[arg(long, short)]
@@ -83,6 +90,14 @@ pub struct Args {
     /// Print speed and timing once a second
     #[arg(long)]
     stats: bool,
+    /// Open connection files and slip:// links with this program from now on, and show it among the applications
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    register: bool,
+    /// Undo --register
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    unregister: bool,
     /// Save the picture shown after three seconds as raw BGRA, for testing
     #[arg(long, hide = true)]
     snapshot: Option<PathBuf>,
@@ -116,7 +131,11 @@ fn first_line(file: &Path) -> Result<String> {
     Ok(text.lines().next().unwrap_or_default().to_string())
 }
 
-fn target(args: &mut Args) -> Result<Option<link::Target>> {
+/// A connection file, and where it was.
+type Opened = (PathBuf, file::Connection);
+
+/// Where to connect. If that is in a file which cannot be read, the window tells why: a click on a file shows no terminal.
+fn target(args: &mut Args) -> Result<(Option<link::Target>, Option<Result<Opened>>)> {
     let password = args.password.take();
     let password = match &args.password_file {
         Some(f) => Some(first_line(f)?),
@@ -124,20 +143,29 @@ fn target(args: &mut Args) -> Result<Option<link::Target>> {
     };
     let Some(host) = &args.host else {
         ensure!(args.key.is_none() && password.is_none(), "a key or password needs the host it is for");
-        return Ok(None);
+        return Ok((None, None));
     };
-    let (user, address) = split_user(host);
+    let opened = file::named(host).map(|path| file::Connection::read(&path).map(|c| (path, c)));
+    let (user, address) = match &opened {
+        Some(Err(_)) => return Ok((None, opened)),
+        Some(Ok((_, c))) => (Some(c.user.clone()).filter(|u| !u.is_empty()), c.address.clone()),
+        None => split_user(host),
+    };
     let user = args.user.clone().or(user).or_else(|| hosts::Hosts::load().find(&address).map(|k| k.user.clone()));
-    Ok(Some(link::Target {
+    Ok((Some(link::Target {
         address, user: user.unwrap_or_default(), password: password.unwrap_or_default(), key: args.key.take(), fingerprint: args.fingerprint,
         accept_new: args.accept_new, remember: true,
-    }))
+    }), opened))
 }
 
 fn main() -> Result<()> {
     let mut args = Args::parse();
-    let target = target(&mut args)?;
-    app::run(args, target)
+    #[cfg(target_os = "linux")]
+    if args.register || args.unregister {
+        return if args.register { register::add() } else { register::remove() };
+    }
+    let (target, opened) = target(&mut args)?;
+    app::run(args, target, opened)
 }
 
 #[cfg(test)]

@@ -5,5 +5,5 @@ Comment=Use the desktop of another computer
 Exec=slip-viewer %u
 Icon=slip-viewer
 Categories=Network;RemoteAccess;
-MimeType=x-scheme-handler/slip;
+MimeType=x-scheme-handler/slip;application/x-slipstream;
 StartupWMClass=slip-viewer

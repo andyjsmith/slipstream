@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-slipstream">
+    <comment>Slipstream connection</comment>
+    <sub-class-of type="text/plain"/>
+    <icon name="slip-viewer"/>
+    <glob pattern="*.slipstream"/>
+  </mime-type>
+</mime-info>

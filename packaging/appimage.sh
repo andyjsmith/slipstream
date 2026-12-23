@@ -14,6 +14,7 @@ CPU=$(uname -m)
 packaging/library.sh "linux-$CPU" "$CARGO_TARGET_DIR/release/libslipstream.so"
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/app; mkdir -p "$A/usr/bin" "$A/spare"
 cp "$CARGO_TARGET_DIR/release/slip-viewer" "$A/usr/bin/"
+mkdir -p "$A/usr/share/mime/packages"; cp packaging/slip-viewer.xml "$A/usr/share/mime/packages/"
 cp packaging/slip-viewer.desktop "$A/"; cp packaging/icon.png "$A/slip-viewer.png"; cp LICENSE-MIT "$A/"; cp /opt/ffmpeg/COPYING.LGPLv2.1 "$A/LICENSE-FFMPEG"
 # The system's own libraries fit its graphics driver best. These are for systems without them.
 for l in libva.so.2 libva-drm.so.2 libasound.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do

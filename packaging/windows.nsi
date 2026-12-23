@@ -75,6 +75,13 @@ Section "Slipstream ${PART}"
   WriteRegStr HKLM "Software\Classes\slip" "" "URL:Slipstream"
   WriteRegStr HKLM "Software\Classes\slip" "URL Protocol" ""
   WriteRegStr HKLM "Software\Classes\slip\shell\open\command" "" '"$INSTDIR\slip-viewer.exe" "%1"'
+  ; So do connection files.
+  WriteRegStr HKLM "Software\Classes\.slipstream" "" "Slipstream.Connection"
+  WriteRegStr HKLM "Software\Classes\Slipstream.Connection" "" "Slipstream connection"
+  WriteRegStr HKLM "Software\Classes\Slipstream.Connection\DefaultIcon" "" "$INSTDIR\slip-viewer.exe,0"
+  WriteRegStr HKLM "Software\Classes\Slipstream.Connection\shell\open\command" "" '"$INSTDIR\slip-viewer.exe" "%1"'
+  ; SHCNE_ASSOCCHANGED: Explorer shows the icon at once.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !endif
 !ifdef HOST
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
@@ -120,6 +127,12 @@ Section "Uninstall"
 !ifdef VIEWER
   Delete "$SMPROGRAMS\Slipstream.lnk"
   DeleteRegKey HKLM "Software\Classes\slip"
+  DeleteRegKey HKLM "Software\Classes\Slipstream.Connection"
+  ReadRegStr $0 HKLM "Software\Classes\.slipstream" ""
+  ${If} $0 == "Slipstream.Connection"
+    DeleteRegKey HKLM "Software\Classes\.slipstream"
+  ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !endif
   Delete "$INSTDIR\slip-${PART}.exe"
   Delete "$INSTDIR\LICENSE.txt"

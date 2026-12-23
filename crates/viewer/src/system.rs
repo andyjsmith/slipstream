@@ -19,6 +19,12 @@ mod others {
 #[cfg(not(windows))]
 pub use others::*;
 
+#[cfg(target_os = "macos")]
+#[path = "open_mac.rs"]
+mod open_mac;
+#[cfg(target_os = "macos")]
+pub use open_mac::on_open;
+
 #[cfg(windows)]
 mod windows_only {
     use std::{cell::RefCell, sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed}};

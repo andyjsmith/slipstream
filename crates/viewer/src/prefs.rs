@@ -33,14 +33,20 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// Unknown or damaged lines keep their default, so an old or edited file never stops the viewer.
     pub fn parse(text: &str) -> Self {
+        let mut p = Self::default();
+        p.apply(text);
+        p
+    }
+
+    /// Unknown or damaged lines change nothing, so an old or edited file never stops the viewer.
+    pub fn apply(&mut self, text: &str) {
         fn set<T: std::str::FromStr>(to: &mut T, value: &str) {
             if let Ok(v) = value.parse() {
                 *to = v;
             }
         }
-        let mut p = Self::default();
+        let p = self;
         for (name, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let value = value.trim();
             match name.trim() {
@@ -62,7 +68,6 @@ impl Prefs {
             }
         }
         p.settings.quality = p.settings.quality.clamp(1, 100);
-        p
     }
 
     pub fn text(&self) -> String {

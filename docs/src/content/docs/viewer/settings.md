@@ -7,7 +7,7 @@ description: Viewer settings, bandwidth options and multi-monitor use.
 
 The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
 
-Changes apply immediately. Settings are saved and used for all hosts.
+Changes apply immediately. Settings are saved and used for all hosts. To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
 
 | Setting | Description | Default |
 | --- | --- | --- |
@@ -60,4 +60,8 @@ Multiple monitors are not available for:
 | Linux | `~/.config/slip-viewer` |
 | macOS | `~/Library/Application Support/slip-viewer` |
 
-`settings.txt` contains the settings and `hosts.txt` contains the known hosts. Delete the files to reset the viewer.
+- `settings.txt` contains the settings.
+- `hosts.txt` contains the known hosts.
+- `passwords.txt` lists the accounts with a [saved password](/slipstream/viewer/connecting/#saved-passwords). The passwords are in the system's password store.
+
+Delete the files to reset the viewer.
