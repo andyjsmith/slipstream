@@ -295,6 +295,7 @@ faster() {
 if [ -n "$SLIP_USER_SESSION" ]; then
   dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP 2>/dev/null
 fi
+desktop= # The program that ends when the user logs out.
 case $DESKTOP in
   kde)
     # Qt programs wake the portal as they start. KWin must not: the portal would run before there is
@@ -360,6 +361,7 @@ case $DESKTOP in
       # For COSMIC, and for everything built on wlroots. The latter draws faster by itself than through OpenGL here.
       start desktop env COSMIC_BACKEND=winit COSMIC_DATA_CONTROL_ENABLED=1 \
         WLR_BACKENDS=x11 WLR_RENDERER=${WLR_RENDERER:-pixman} "${command[@]}"
+      desktop=$!
       SOCKET=
       for _ in $(seq 80); do
         for f in "$XDG_RUNTIME_DIR"/wayland-*; do
@@ -379,6 +381,7 @@ case $DESKTOP in
         *) faster cinnamon "$gnome_gl"
           read -ra command <<<"$(from_xsession Exec)"; start desktop "${command[@]}" ;;
       esac
+      desktop=$!
     else
       for wm in xfwm4 marco openbox; do if have $wm; then start $wm $wm; break; fi; done
     fi
@@ -386,4 +389,11 @@ case $DESKTOP in
 esac
 if [ -n "${SLIP_APP:-}" ]; then start app bash -c "$SLIP_APP"; fi
 "$HOST" "$@" &
-wait $!
+host=$! begun=$SECONDS status=0
+wait -n $host $desktop || status=$?
+if kill -0 $host 2>/dev/null; then
+  # The desktop's own program ended: the user logged out. One that ends at once only started others.
+  if [ $((SECONDS - begun)) -ge 4 ]; then exit 0; fi
+  status=0; wait $host || status=$?
+fi
+exit $status
