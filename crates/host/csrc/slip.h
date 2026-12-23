@@ -42,6 +42,15 @@ void slip_capture_free(struct slip_capture *);
 /* A virtual sound output. Blocks, passing on whatever programs play as interleaved stereo at 48 kHz. */
 int slip_audio_run(void (*samples)(void *user, const int16_t *, int32_t frames), void *user);
 
+/* A virtual microphone. Blocks until wanted returns 0; it is asked several times a second. fill writes interleaved
+ * stereo at 48 kHz. recording is told when programs start and stop to listen. */
+struct slip_microphone_callbacks {
+	void (*fill)(void *user, int16_t *, int32_t frames);
+	void (*recording)(void *user, int32_t on);
+	int32_t (*wanted)(void *user);
+};
+int slip_microphone_run(const struct slip_microphone_callbacks *, void *user);
+
 /* Converts one macroblock-aligned area to BT.709 limited-range NV12. x, y and w must be even. */
 void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *y_plane, uint8_t *uv_plane,
 		     int pitch, int x, int y, int w, int h);

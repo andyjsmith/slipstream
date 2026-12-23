@@ -58,6 +58,16 @@ pub struct Args {
     /// Play the host's sound
     #[arg(long)]
     sound: Option<bool>,
+    /// Let programs on the remote desktop record from this computer's microphone
+    #[arg(long)]
+    microphone: Option<bool>,
+    /// What to do with documents printed on the remote desktop: off, printer (this computer's default one), or open
+    #[arg(long, value_name = "WHERE")]
+    printing: Option<slip_client::print::To>,
+    /// Attach this USB device to the remote computer, by its bus ID such as 1-4. "usbip list -l" or "usbipd list" shows it.
+    /// Can be given several times
+    #[arg(long, value_name = "BUSID")]
+    usb: Vec<String>,
     /// Resize the remote desktop along with the window
     #[arg(long)]
     auto_resize: Option<bool>,

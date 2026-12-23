@@ -11,7 +11,7 @@ pub use framing::{read_msg, write_msg};
 pub use identity::{unhex, Identity, PairingKey};
 pub use quinn;
 pub use speed::{link, Link};
-pub use server::{greet, listen, listen_on, renew, send_frame, Accepted, Knock};
+pub use server::{open_stream, greet, listen, listen_on, renew, send_frame, Accepted, Knock};
 
 use std::{sync::Arc, time::Duration};
 
@@ -51,7 +51,8 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.datagram_send_buffer_size(16 << 10);
     t.datagram_receive_buffer_size(Some(256 << 10));
     t.max_concurrent_uni_streams(256u32.into());
-    t.max_concurrent_bidi_streams(1u32.into());
+    // One for the greeting, the others for devices.
+    t.max_concurrent_bidi_streams(17u32.into());
     // Frames come in bursts. Large windows keep flow control from splitting a frame over round trips.
     t.stream_receive_window((16u32 << 20).into());
     t.receive_window((64u32 << 20).into());
@@ -66,6 +67,11 @@ fn transport() -> Arc<quinn::TransportConfig> {
 /// Whether the two sides have no version in common, and only met to say so.
 fn only_versions(conn: &quinn::Connection) -> bool {
     settled_on(conn, slip_proto::ALPN_VERSION)
+}
+
+/// Whether both sides know about devices: [`slip_proto::ClientMsg::Offer`] and what follows from it.
+pub fn has_devices(conn: &quinn::Connection) -> bool {
+    settled_on(conn, slip_proto::ALPN_DEVICES)
 }
 
 /// Whether the two sides chose this protocol.

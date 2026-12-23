@@ -2,21 +2,26 @@
 
 mod codec;
 mod desktop;
+mod devices;
 mod login;
 #[cfg(target_os = "linux")]
 mod machines;
 #[cfg_attr(windows, path = "native_windows.rs")]
 mod native;
+#[cfg(target_os = "linux")]
+mod printer;
 mod screen;
 #[cfg(target_os = "linux")]
 mod seat;
 #[cfg_attr(windows, path = "service_windows.rs")]
 mod service;
 mod share;
+#[cfg(target_os = "linux")]
+mod usb;
 use share::{Sink, Sinks};
 
 use clap::Parser;
-use std::{net::IpAddr, path::PathBuf};
+use std::{net::IpAddr, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -38,6 +43,28 @@ pub struct Args {
     /// Do not offer a sound output
     #[arg(long)]
     no_audio: bool,
+    /// Do not offer viewers' microphones to programs
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    no_microphone: bool,
+    /// Do not offer viewers' printers to programs
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    no_printer: bool,
+    /// Let viewers attach their USB devices to this computer. Only for the service
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    usb: bool,
+    /// Print this file, or the input for "-", at the viewer of the user given with --print-user. CUPS calls this
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, value_name = "FILE", requires = "print_user")]
+    print_job: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true)]
+    print_user: Option<String>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, default_value = "Document")]
+    print_title: String,
     /// Encoder threads; by default one less than the CPU count, at most 4
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=16))]
     threads: Option<u32>,
@@ -133,7 +160,8 @@ impl Args {
     fn passed_on(&self) -> Vec<String> {
         let mut all = vec![format!("--fps={}", self.fps), format!("--bitrate-mbps={}", self.bitrate_mbps), format!("--max-in-flight={}", self.max_in_flight)];
         all.extend(self.threads.map(|t| format!("--threads={t}")));
-        let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.stats, "--stats")];
+        let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.stats, "--stats"),
+            (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer")];
         all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
         all
     }
@@ -193,8 +221,16 @@ fn service_dir() -> Option<PathBuf> {
     None
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<ExitCode> {
     let args = Args::parse();
+    #[cfg(target_os = "linux")]
+    if let (Some(file), Some(user)) = (&args.print_job, &args.print_user) {
+        return Ok(printer::job(user, &args.print_title, file));
+    }
+    start(args).map(|()| ExitCode::SUCCESS)
+}
+
+fn start(args: Args) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         use desktop::virtual_display;

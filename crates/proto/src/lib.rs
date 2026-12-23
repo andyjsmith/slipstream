@@ -6,10 +6,13 @@
 //! - unidirectional client streams carrying [`ClientMsg`]s (input and feedback travel separately)
 //! - one unidirectional server stream per picture update: [`FrameHeader`], video bytes, exact pixels.
 //!   Every screen has its own sequence of updates
-//! - datagrams from the server carry sound, see [`audio`]
+//! - datagrams carry sound, see [`audio`]: what the desktop plays from the server, and the microphone from the client
+//! - for sides that settled on [`ALPN_DEVICES`], more bidirectional streams: the server opens one for each [`PrintJob`],
+//!   and the client one for each [`UsbDevice`]
 
 use anyhow::{ensure, Context, Result};
 pub mod audio;
+pub mod jitter;
 pub mod keys;
 pub mod tiles;
 
@@ -20,6 +23,8 @@ pub const PROTOCOL_VERSION: u32 = 5;
 pub const ALPN: &[u8] = b"slip/5";
 /// Preferred over [`ALPN`] by sides that also know [`ClientMsg::MouseMotion`]. The rest is the same, so older ones still fit.
 pub const ALPN_MOTION: &[u8] = b"slip/5+motion";
+/// Preferred over [`ALPN_MOTION`] by sides that also know [`ClientMsg::Offer`] and what follows from it.
+pub const ALPN_DEVICES: &[u8] = b"slip/5+devices";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -223,6 +228,18 @@ pub enum ServerMsg {
     Cursor(Option<CursorImage>),
     /// New text on the desktop's clipboard.
     Clipboard(String),
+    /// Whether a program on the desktop records from the viewer's microphone right now. The client sends sound only
+    /// meanwhile. Only for clients that settled on [`ALPN_DEVICES`].
+    Microphone(bool),
+    /// Which devices this host can use. Comes first after the greeting, for clients that settled on [`ALPN_DEVICES`].
+    Accepts(Accepts),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accepts {
+    pub microphone: bool,
+    pub printer: bool,
+    pub usb: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +273,36 @@ pub enum ClientMsg {
     /// The mouse moved by this much, wherever the pointer is: for games, which want movement and not a place. Only for
     /// hosts that settled on [`ALPN_MOTION`].
     MouseMotion { dx: i32, dy: i32 },
+    /// Which of its devices the viewer shares. Nothing until this comes. Only for hosts that settled on [`ALPN_DEVICES`].
+    Offer(Offer),
+}
+
+/// Devices of the viewer's computer that the desktop may use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub microphone: bool,
+    /// Takes [`PrintJob`]s.
+    pub printer: bool,
+}
+
+/// The first message on a stream opened by the server. The document follows as a PDF file, up to the end of the stream.
+/// The client answers with a `Result<(), String>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintJob {
+    pub title: String,
+}
+
+/// Largest document to print.
+pub const MAX_DOCUMENT: usize = 512 << 20;
+
+/// The first message on a stream opened by the client, which has taken a USB device over from its own system. The server
+/// answers with a `Result<(), String>`. From then on, the stream carries USB/IP requests and replies in both directions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbDevice {
+    /// As the Linux kernel numbers them: 1 low, 2 full, 3 high, 5 super, 6 super plus.
+    pub speed: u32,
+    /// The bus number times 65536, plus the device number, both on the client's side.
+    pub id: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

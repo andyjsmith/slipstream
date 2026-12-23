@@ -39,7 +39,7 @@ pkg-config = "0.3"
 [package.metadata.deb]
 maintainer = "Slipstream contributors"
 extended-description = "Shares a Linux desktop, such as KDE, GNOME, XFCE, MATE, Cinnamon, LXQt, COSMIC or Sway, with the Slipstream viewer."
-depends = "$auto, pipewire, wireplumber, dbus, bubblewrap, libpam-systemd"
+depends = "$auto, pipewire, wireplumber, dbus, bubblewrap, libpam-systemd, libglib2.0-bin"
 recommends = "pipewire-pulse, xvfb, xauth"
 section = "net"
 conf-files = ["/etc/pam.d/slipstream"]
@@ -53,6 +53,8 @@ assets = [
     ["../../packaging/kwin-shaders/*", "usr/share/slip-host/kwin-shaders/", "644"],
     ["../../packaging/polkit.rules", "usr/share/polkit-1/rules.d/60-slip-host.rules", "644"],
     ["../../packaging/io.github.slipstream.Host.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/slipstream.ppd", "usr/share/slip-host/", "644"],
+    ["../../packaging/cups-backend", "usr/lib/cups/backend/slipstream", "700"],
     ["../../packaging/pam.debian", "etc/pam.d/slipstream", "644"],
     ["../../README.md", "usr/share/doc/slip-host/", "644"],
     ["../../LICENSE-GPL", "usr/share/doc/slip-host/copyright", "644"],
@@ -75,12 +77,17 @@ assets = [
 
 [package.metadata.generate-rpm]
 post_install_script = """
+if [ ! -e /etc/pam.d/password-auth ] && [ -e /etc/pam.d/common-auth ] && grep -q password-auth /etc/pam.d/slipstream; then
+  { echo '#%PAM-1.0'; echo '# Logins from the Slipstream viewer'; echo 'auth include common-auth'; echo 'account required pam_nologin.so'
+    echo 'account include common-account'; echo 'session required pam_loginuid.so'; echo 'session optional pam_keyinit.so force revoke'
+    echo 'session include common-session'; } >/etc/pam.d/slipstream
+fi
 if command -v semodule >/dev/null && selinuxenabled; then semodule -i /usr/share/slip-host/selinux/slip-host.cil; fi || :
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 if [ "$1" = 1 ]; then systemctl enable slip-host.service; [ ! -d /run/systemd/system ] || systemctl start slip-host.service; fi || :
 """
 pre_uninstall_script = """
-if [ "$1" = 0 ]; then systemctl disable --now slip-host.service; ! command -v semodule >/dev/null || semodule -r slip-host 2>/dev/null; fi || :
+if [ "$1" = 0 ]; then systemctl disable --now slip-host.service; ! command -v lpadmin >/dev/null || lpadmin -x Slipstream 2>/dev/null; ! command -v semodule >/dev/null || semodule -r slip-host 2>/dev/null; fi || :
 """
 post_uninstall_script = """
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; [ "$1" = 0 ] || systemctl try-restart slip-host.service; fi || :
@@ -93,6 +100,8 @@ assets = [
     { source = "../../packaging/kwin-shaders/*", dest = "/usr/share/slip-host/kwin-shaders/", mode = "644" },
     { source = "../../packaging/polkit.rules", dest = "/usr/share/polkit-1/rules.d/60-slip-host.rules", mode = "644" },
     { source = "../../packaging/io.github.slipstream.Host.desktop", dest = "/usr/share/applications/io.github.slipstream.Host.desktop", mode = "644" },
+    { source = "../../packaging/slipstream.ppd", dest = "/usr/share/slip-host/slipstream.ppd", mode = "644" },
+    { source = "../../packaging/cups-backend", dest = "/usr/lib/cups/backend/slipstream", mode = "700" },
     { source = "../../packaging/selinux.cil", dest = "/usr/share/slip-host/selinux/slip-host.cil", mode = "644" },
     { source = "../../packaging/pam.fedora", dest = "/etc/pam.d/slipstream", mode = "644", config = "noreplace" },
     { source = "../../packaging/deb/slip-host.service", dest = "/usr/lib/systemd/system/slip-host.service", mode = "644" },
@@ -103,7 +112,7 @@ assets = [
 pipewire = "*"
 wireplumber = "*"
 bubblewrap = "*"
-dbus-daemon = "*"
+"/usr/bin/dbus-daemon" = "*"
 [package.metadata.generate-rpm.recommends]
 xorg-x11-server-Xvfb = "*"
 xauth = "*"

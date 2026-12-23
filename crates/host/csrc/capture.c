@@ -29,6 +29,7 @@ struct slip_capture {
 	/* Whether to ask for memory of the graphics device, and the event that takes this back. */
 	int shared;
 	struct spa_source *give_up;
+	int no_picture; /* formats agreed on since the last picture */
 };
 
 /* Memory of the graphics device that was made readable for us. */
@@ -131,6 +132,14 @@ static void on_remove_buffer(void *user, struct pw_buffer *b)
 	free(m);
 }
 
+/* When the picture was drawn, or 0. KWin gives the time of the one before, which can be long ago. */
+static int64_t drawn_at(struct spa_buffer *b)
+{
+	const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+	struct spa_meta_header *hdr = spa_buffer_find_meta_data(b, SPA_META_Header, sizeof(*hdr));
+	return hdr && !(desktop && strstr(desktop, "KDE")) ? hdr->pts : 0;
+}
+
 static void deliver_frame(struct slip_capture *c, struct spa_buffer *b)
 {
 	struct spa_data *d = &b->datas[0];
@@ -158,12 +167,12 @@ static void deliver_frame(struct slip_capture *c, struct spa_buffer *b)
 						       r->region.size.width, r->region.size.height };
 		}
 	}
-	struct spa_meta_header *hdr = spa_buffer_find_meta_data(b, SPA_META_Header, sizeof(*hdr));
 	struct slip_frame f = {
 		.bgra = SPA_PTROFF(d->data, d->chunk->offset, uint8_t),
 		.stride = d->chunk->stride, .width = w, .height = h,
-		.rects = rects, .n_rects = n, .pts_ns = hdr ? hdr->pts : 0,
+		.rects = rects, .n_rects = n, .pts_ns = drawn_at(b),
 	};
+	c->no_picture = 0;
 	c->cb.frame(c->user, &f);
 }
 
@@ -192,7 +201,13 @@ static void on_param_changed(void *user, uint32_t id, const struct spa_pod *para
 	/* The answer names a layout only for memory of the graphics device. */
 	int types = spa_pod_find_prop(param, NULL, SPA_FORMAT_VIDEO_modifier) ? 1 << SPA_DATA_DmaBuf :
 		(1 << SPA_DATA_MemFd) | (1 << SPA_DATA_MemPtr);
-	c->cb.log(c->user, types == 1 << SPA_DATA_DmaBuf ? "capture through shared graphics memory" : "capture through plain memory");
+	/* Some versions of KWin and Mesa never agree on a layout, and start over forever. */
+	if (types == 1 << SPA_DATA_DmaBuf && c->shared && ++c->no_picture == 10) {
+		pw_loop_signal_event(pw_main_loop_get_loop(c->loop), c->give_up);
+		return;
+	}
+	if (c->no_picture <= 1)
+		c->cb.log(c->user, types == 1 << SPA_DATA_DmaBuf ? "capture through shared graphics memory" : "capture through plain memory");
 	uint8_t buf[2048];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
 	const struct spa_pod *p[4];
@@ -291,7 +306,8 @@ static void on_give_up(void *user, uint64_t count)
 	if (!c->shared)
 		return;
 	c->shared = 0;
-	c->cb.log(c->user, "the graphics device's memory cannot be read quickly");
+	c->cb.log(c->user, c->no_picture >= 10 ? "the desktop does not settle on shared graphics memory" :
+		   "the graphics device's memory cannot be read quickly");
 	offer_formats(c);
 }
 

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+#DEBHELPER#
+if [ "$1" = remove ] && command -v lpadmin >/dev/null; then lpadmin -x Slipstream 2>/dev/null || true; fi

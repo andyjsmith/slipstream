@@ -2,7 +2,7 @@ use crate::{framing::{read_msg, write_msg}, identity::fingerprint, Frame, Pairin
 use anyhow::{bail, ensure, Context, Result};
 use quinn::{crypto::rustls::QuicClientConfig, Connection, ConnectionError, Endpoint, RecvStream};
 use slip_proto::{
-    Auth, ClientHello, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, ALPN_MOTION, ALPN_VERSION, MAX_FRAME, MAX_SCREENS,
+    Auth, ClientHello, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, ALPN_DEVICES, ALPN_MOTION, ALPN_VERSION, MAX_FRAME, MAX_SCREENS,
     PROTOCOL_VERSION, RELEASE,
 };
 use rustls::{
@@ -113,6 +113,8 @@ pub struct Client {
     pub info: StreamInfo,
     /// The host understands [`slip_proto::ClientMsg::MouseMotion`].
     pub motion: bool,
+    /// The host understands [`slip_proto::ClientMsg::Offer`] and takes streams for devices.
+    pub devices: bool,
     /// Cursor changes and other messages from the host.
     pub control: RecvStream,
     _endpoint: Endpoint,
@@ -121,7 +123,7 @@ pub struct Client {
 }
 
 fn config(known: Option<[u8; 32]>) -> Result<quinn::ClientConfig> {
-    config_for(known, &[ALPN_MOTION, ALPN, ALPN_VERSION])
+    config_for(known, &[ALPN_DEVICES, ALPN_MOTION, ALPN, ALPN_VERSION])
 }
 
 pub(crate) fn config_for(known: Option<[u8; 32]>, protocols: &[&[u8]]) -> Result<quinn::ClientConfig> {
@@ -184,7 +186,7 @@ impl Dialed {
             write_msg(&mut tx, &hello).await?;
             let next = loop {
                 match read_msg(&mut control).await?.context("host closed the connection")? {
-                    ServerMsg::Welcome(info) => return Ok(Client { motion: crate::settled_on(&self.conn, ALPN_MOTION), conn: self.conn, info, control, _endpoint: self.endpoint, _control_tx: tx }),
+                    ServerMsg::Welcome(info) => return Ok(Client { motion: crate::has_devices(&self.conn) || crate::settled_on(&self.conn, ALPN_MOTION), devices: crate::has_devices(&self.conn), conn: self.conn, info, control, _endpoint: self.endpoint, _control_tx: tx }),
                     ServerMsg::Rejected { kind, why } => return Err(Refused { kind, why }.into()),
                     ServerMsg::Wait(what) => wait(&what),
                     ServerMsg::Handoff { token, fingerprint } => break (token, fingerprint),

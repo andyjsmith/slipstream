@@ -1,6 +1,6 @@
 //! Evens out sound packets that arrive early, late, or not at all.
 
-use slip_proto::audio::{RATE, SAMPLES_PER_PACKET};
+use crate::audio::{RATE, SAMPLES_PER_PACKET};
 use std::collections::VecDeque;
 
 const fn ms(n: usize) -> usize {

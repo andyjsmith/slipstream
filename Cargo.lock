@@ -3065,7 +3065,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slip-capi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "slip-client",
@@ -3076,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "slip-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "slip-clipboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3103,14 +3103,14 @@ dependencies = [
 
 [[package]]
 name = "slip-gnome-gl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "slip-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "slip-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "quinn",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "slip-probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "slip-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "postcard",
@@ -3170,14 +3170,14 @@ dependencies = [
 
 [[package]]
 name = "slip-smithay-gl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "slip-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

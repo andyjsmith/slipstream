@@ -7,6 +7,8 @@ mod ei_input;
 #[cfg(target_os = "linux")]
 mod gnome;
 #[cfg(target_os = "linux")]
+mod gnome_session;
+#[cfg(target_os = "linux")]
 mod kde;
 #[cfg(target_os = "linux")]
 mod kde_cast;
@@ -18,6 +20,8 @@ pub mod virtual_display;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "linux")]
+mod x11_scale;
 
 use crate::Sinks;
 use anyhow::Result;
@@ -107,6 +111,12 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     }
     if !var("WAYLAND_DISPLAY").is_empty() || var("XDG_SESSION_TYPE") == "wayland" {
         if is("GNOME") {
+            // Set by session.sh, also for desktops that nobody logs in to at a computer.
+            if !borrowed && !var("SLIP_IN_SESSION").is_empty() {
+                if let Err(e) = gnome_session::serve().await {
+                    eprintln!("no logging out in GNOME's menu: {e:#}");
+                }
+            }
             return gnome::open(fps, borrowed).await;
         }
         if is("KDE") {

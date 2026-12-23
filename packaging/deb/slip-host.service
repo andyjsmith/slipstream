@@ -2,7 +2,7 @@
 Description=Slipstream remote desktop
 Documentation=https://github.com/andyjsmith/slipstream
 Wants=network-online.target
-After=network-online.target systemd-user-sessions.service systemd-logind.service
+After=network-online.target systemd-user-sessions.service systemd-logind.service cups.service
 
 [Service]
 # Anyone with an account here can log in from the viewer. They get the desktop they have open here, or a new one.

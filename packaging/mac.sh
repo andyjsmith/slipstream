@@ -33,6 +33,7 @@ cat > "$A/Info.plist" <<P
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Slipstream connects to computers on your network.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Slipstream sends the microphone to a remote desktop if you share it.</string>
 </dict></plist>
 P
 # Macs with Apple's processors only start programs with some signature; this one says nothing about who made it.

@@ -57,6 +57,16 @@ fn user(name: &str) -> Option<User> {
     }
 }
 
+/// The number of the account with this name.
+pub fn uid(name: &str) -> Option<u32> {
+    user(name).map(|u| u.uid)
+}
+
+/// Where the host of the user with this number can be reached.
+pub fn folder(uid: u32) -> PathBuf {
+    Path::new(RUN).join(uid.to_string())
+}
+
 /// Opens a UDP socket that shares its address with others of this service. With `to`, it only hears that one sender.
 fn socket(at: SocketAddr, to: Option<SocketAddr>) -> Result<UdpSocket> {
     let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
@@ -99,7 +109,7 @@ fn socket(at: SocketAddr, to: Option<SocketAddr>) -> Result<UdpSocket> {
 }
 
 /// Sends an open file along with some bytes.
-fn send_with_fd(s: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
+pub fn send_with_fd(s: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
     let mut control = [0u64; 4];
     let mut part = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
     // SAFETY: the message points at live buffers of the stated sizes, and the control buffer has room for one file.
@@ -115,7 +125,7 @@ fn send_with_fd(s: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
     Ok(())
 }
 
-fn receive_with_fd(s: &UnixStream, data: &mut [u8]) -> Result<OwnedFd> {
+pub fn receive_with_fd(s: &UnixStream, data: &mut [u8]) -> Result<OwnedFd> {
     let mut control = [0u64; 4];
     let mut part = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
     // SAFETY: as above. The received file is owned right away.
@@ -133,7 +143,7 @@ fn receive_with_fd(s: &UnixStream, data: &mut [u8]) -> Result<OwnedFd> {
 }
 
 /// Which user is at the other end.
-fn peer(s: &UnixStream) -> Option<u32> {
+pub fn peer(s: &UnixStream) -> Option<u32> {
     let (mut c, mut len) = (libc::ucred { pid: 0, uid: 0, gid: 0 }, size_of::<libc::ucred>() as u32);
     // SAFETY: the structure is as large as stated.
     let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut c).cast(), &mut len) };
@@ -214,6 +224,19 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
     show_certificate(&endpoint, &id, &mut shown);
     eprintln!("slip-host service on {addr}: waiting for logins to {}", host_name());
     let sessions = Sessions::default();
+    if args.usb {
+        let all = sessions.clone();
+        let may = move |uid| {
+            let slot = all.lock().unwrap_or_else(|e| e.into_inner()).get(&Place::Desktop(uid)).cloned();
+            // One that is just being started has no viewer yet.
+            slot.is_some_and(|s| s.try_lock().is_ok_and(|mut c| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))))
+        };
+        if let Err(e) = crate::usb::listen(may) {
+            eprintln!("no USB devices: {e:#}");
+        }
+    }
+    let printer = !args.no_printer;
+    std::thread::spawn(move || crate::printer::set_up(printer));
     let args = Arc::new(args);
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut look = tokio::time::interval(Duration::from_secs(60));
@@ -299,7 +322,7 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
         Err(why) => return Err(knock.reject(RejectKind::Login, &why).await),
     };
     eprintln!("{from}: {} logged in", user.name);
-    let dir = Path::new(RUN).join(user.uid.to_string());
+    let dir = folder(user.uid);
     let (uid, path) = (user.uid, dir.clone());
     let local = match args.local_desktop {
         LocalDesktop::Ignore => None,

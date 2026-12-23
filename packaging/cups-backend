@@ -1,0 +1,6 @@
+#!/bin/sh
+# Passes documents printed on the printer "Slipstream" to the viewer of whoever printed them. CUPS runs this as root:
+# without anything to learn which printers there are, or with JOB USER TITLE COPIES OPTIONS [FILE].
+if [ $# = 0 ]; then echo 'direct slipstream "Slipstream" "Printer of the Slipstream viewer"'; exit 0; fi
+[ $# -ge 5 ] || exit 1
+exec /usr/bin/slip-host --print-user="$2" --print-title="$3" --print-job="${6:--}"

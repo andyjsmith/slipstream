@@ -1,11 +1,11 @@
 use crate::{framing::{read_msg, write_msg}, Identity};
 use anyhow::{anyhow, Context, Result};
 use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, SendStream};
-use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, ALPN_MOTION, ALPN_VERSION, PROTOCOL_VERSION};
+use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, ALPN_DEVICES, ALPN_MOTION, ALPN_VERSION, PROTOCOL_VERSION};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 pub(crate) fn config(id: &Identity) -> Result<quinn::ServerConfig> {
-    config_for(id, &[ALPN_MOTION, ALPN, ALPN_VERSION])
+    config_for(id, &[ALPN_DEVICES, ALPN_MOTION, ALPN, ALPN_VERSION])
 }
 
 /// The first of these protocols that the client offers too is taken.
@@ -117,6 +117,13 @@ impl Knock {
         }
         self.conn.close(crate::close::REJECTED.into(), b"not here");
     }
+}
+
+/// Opens a stream for a device or a document. It waits behind everything on the screen.
+pub async fn open_stream(conn: &Connection) -> Result<(SendStream, quinn::RecvStream)> {
+    let (tx, rx) = conn.open_bi().await?;
+    tx.set_priority(i32::MIN)?;
+    Ok((tx, rx))
 }
 
 /// Sends one frame on its own stream, so a lost packet cannot delay input or cursor updates.

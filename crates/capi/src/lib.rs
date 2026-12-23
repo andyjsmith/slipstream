@@ -136,6 +136,10 @@ fn c_text(s: &str) -> CString {
 
 impl Program {
     fn tell(&self, e: Event) {
+        // Programs with this library share no devices.
+        if matches!(e, Event::Accepts(_) | Event::Recording(_) | Event::Notice(_) | Event::Usb(..)) {
+            return;
+        }
         let mut out = SlipEvent { kind: Kind::Status, flag: false, number: 0, text: null(), detail: null(), cursor: null() };
         let (mut text, mut detail, mut cursor) = (None, None, None);
         out.kind = match &e {
@@ -175,6 +179,7 @@ impl Program {
                 text = Some(c_text(s));
                 Kind::Clipboard
             }
+            Event::Accepts(_) | Event::Recording(_) | Event::Notice(_) | Event::Usb(..) => unreachable!("left out above"),
         };
         out.text = text.as_ref().map_or(null(), |t| t.as_ptr());
         out.detail = detail.as_ref().map_or(null(), |t| t.as_ptr());

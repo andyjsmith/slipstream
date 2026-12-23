@@ -62,6 +62,8 @@ pub fn open(kind: Kind) -> Result<Desktop> {
     let asked = Arc::new(Mutex::new((Vec::<ScreenMode>::new(), 60, 0)));
     let guarded = Arc::downgrade(&asked);
     std::thread::spawn(move || guard(&guarded, nested));
+    let scale = Arc::new(Mutex::new(super::x11_scale::Scale::new(nested)));
+    let kept = scale.clone();
     Ok(Desktop {
         name: if nested { "Wayland desktop in X11" } else { "X11" }.into(),
         screens,
@@ -77,11 +79,24 @@ pub fn open(kind: Kind) -> Result<Desktop> {
             if nested {
                 fill_screen()?;
             }
+            // There is one scale for all screens, and the main one decides.
+            if let Some(s) = screens.first() {
+                scale.lock().unwrap_or_else(|e| e.into_inner()).set(s.scale);
+            }
             Ok(())
         }),
         alone: false,
-        keep: Box::new(()),
+        keep: Box::new(PutBack(kept)),
     })
+}
+
+/// Undoes the scaling at the end, although other threads may still hold it then.
+struct PutBack(Arc<Mutex<super::x11_scale::Scale>>);
+
+impl Drop for PutBack {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).set(100);
+    }
 }
 
 /// The desktop on the real screen, whole. The screen stays black meanwhile and takes only the sizes it has by itself.

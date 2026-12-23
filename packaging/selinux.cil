@@ -1,3 +1,8 @@
 ; Fedora and friends: lets the service open a session as the user who logged in, as sshd and login screens may.
 ; Only that one permission; who may log in is decided by PAM.
 (allow unconfined_service_t unconfined_t (process (transition)))
+
+; Lets the printer "Slipstream" reach the host of the user who prints. Which user that is, the host checks itself.
+(optional slip_printer
+	(allow cupsd_t var_run_t (sock_file (write getattr)))
+	(allow cupsd_t unconfined_t (unix_stream_socket (connectto))))

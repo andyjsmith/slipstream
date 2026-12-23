@@ -11,7 +11,7 @@ use crate::{
     Args,
 };
 use anyhow::{Context, Result};
-use slip_client::{hosts::Hosts, link::{self, Link, Shared, Target}, sound};
+use slip_client::{hosts::Hosts, link::{self, Link, Shared, Target}, sound, usb};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
@@ -36,6 +36,8 @@ pub enum AppEvent {
     Key(u16, bool),
     /// The mouse moved by this much, on systems where winit does not tell.
     Motion(i32, i32),
+    /// The USB devices here, or why there are none.
+    Usb(Result<Vec<usb::Local>, String>),
     /// Another part of egui wants to be drawn.
     Repaint,
 }
@@ -176,6 +178,8 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     prefs.scale = args.scale.unwrap_or(prefs.scale);
     prefs.all_displays |= args.all_displays;
     prefs.full_screen |= args.fullscreen;
+    prefs.microphone = args.microphone.unwrap_or(prefs.microphone);
+    prefs.printing = args.printing.unwrap_or(prefs.printing);
 
     let events = EventLoop::<AppEvent>::with_user_event().build().context("no display to open a window on")?;
     // Windows does not call the keyboard hook of a program in front that also asks for raw input from keyboards.
@@ -184,9 +188,12 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     let proxy = events.create_proxy();
     let shared = Arc::new(Shared::default());
     shared.clipboard.store(prefs.clipboard, Relaxed);
+    shared.offers.set(prefs.microphone, prefs.printing);
+    shared.offers.set_usb(args.usb.clone());
     let ctx = egui::Context::default();
     ui::style(&ctx);
     let mut ui = Screen::new(prefs, Hosts::load());
+    ui.attached.clone_from(&args.usb);
     // An account without a host is for the page that asks for one.
     if let Some(u) = &args.user {
         ui.user.clone_from(u);
@@ -388,6 +395,7 @@ impl App {
             Act::Changed => {
                 self.ui.prefs.save();
                 self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
+                self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing);
                 self.send(ClientMsg::Settings(self.ui.prefs.settings));
                 if self.full {
                     self.arrange(el);
@@ -411,6 +419,13 @@ impl App {
                     self.send(ClientMsg::Key { code, pressed });
                 }
             }
+            Act::ListUsb => {
+                let proxy = self.proxy.clone();
+                tokio::spawn(async move {
+                    let _ = proxy.send_event(AppEvent::Usb(usb::list().await.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            Act::Usb => self.shared.offers.set_usb(self.ui.attached.clone()),
             Act::Forget(address) => self.ui.hosts.forget(&address),
         }
         self.repaint_at = Some(Instant::now());
@@ -437,6 +452,10 @@ impl App {
         self.ui.go(Page::Connect);
         self.panes.iter_mut().for_each(|p| p.picture = None);
         self.remote_cursor = None;
+        // The next host is another matter. The microphone and printer are settings, a device is not.
+        self.ui.attached.clear();
+        self.shared.offers.set_usb(vec![]);
+        (self.ui.usb, self.ui.recording) = (None, false);
         self.set_full(false);
         self.close_others();
         self.hidden_there = false;
@@ -558,13 +577,27 @@ impl App {
             link::Event::Trust { fingerprint, changed } => self.ui.go(Page::Trust { fingerprint, changed }),
             link::Event::Login { wrong } => self.ui.go(Page::Login { wrong }),
             link::Event::Ask(what, _) => self.ui.go(Page::Ask(what)),
-            link::Event::Lost => self.ui.go(Page::Lost),
+            link::Event::Lost => {
+                self.ui.recording = false;
+                self.ui.go(Page::Lost);
+            }
+            link::Event::Accepts(a) => self.ui.accepts = a,
+            link::Event::Recording(on) => self.ui.recording = on,
+            link::Event::Notice(text) => self.ui.notice = Some((text, Instant::now())),
+            link::Event::Usb(bus, _, why) => {
+                self.ui.attached.retain(|b| *b != bus);
+                if let Some(why) = why {
+                    eprintln!("USB device {bus}: {why}");
+                    self.ui.notice = Some((format!("USB device {bus}: {why}"), Instant::now()));
+                }
+            }
             link::Event::Ended(why) => {
                 eprintln!("{why}");
                 self.leave(Some(why));
             }
             link::Event::Connected(info) => {
                 println!("connected to {} ({}), up to {} FPS and {} screens", info.host, info.desktop, info.max_fps, info.max_screens);
+                (self.ui.accepts, self.ui.recording) = Default::default();
                 let first = self.ui.info.replace(info).is_none();
                 self.name_window();
                 self.ui.go(Page::Desktop);
@@ -887,6 +920,10 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Link(..) => {}
             AppEvent::Key(code, pressed) => self.key(code, pressed),
             AppEvent::Motion(x, y) => self.motion(x.into(), y.into()),
+            AppEvent::Usb(found) => {
+                self.ui.usb = Some(found);
+                self.repaint_at = Some(Instant::now());
+            }
             AppEvent::Repaint => {
                 self.repaint_at.get_or_insert(Instant::now() + Duration::from_millis(8));
             }

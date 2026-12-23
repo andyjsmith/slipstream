@@ -1,9 +1,9 @@
 //! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
 
 use crate::{layout::{self, Area as Place}, prefs::Prefs};
-use slip_client::{hosts::{readable, Hosts}, link::Answer};
+use slip_client::{hosts::{readable, Hosts}, link::Answer, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
-use slip_proto::{StreamInfo, NO_LIMIT};
+use slip_proto::{Accepts, StreamInfo, NO_LIMIT};
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
 const BACK: Color32 = Color32::from_rgb(18, 20, 26);
@@ -27,6 +27,10 @@ pub enum Act {
     Minimize,
     CtrlAltDel,
     Forget(String),
+    /// Look for USB devices.
+    ListUsb,
+    /// Attach these USB devices, and no others.
+    Usb,
 }
 
 pub enum Page {
@@ -64,6 +68,16 @@ pub struct Screen {
     pub speed: String,
     pub how: String,
     pub settings: bool,
+    /// Devices that the host can use.
+    pub accepts: Accepts,
+    /// A program there records from the microphone.
+    pub recording: bool,
+    /// USB devices that can be attached, or why there are none. None while nobody has looked.
+    pub usb: Option<Result<Vec<Local>, String>>,
+    /// The buses of those that are attached, or about to be.
+    pub attached: Vec<String>,
+    /// Shown for a moment.
+    pub notice: Option<(String, std::time::Instant)>,
     /// In full screen the bar shows only while the mouse is at the top.
     pub bar: bool,
     pub pinned: bool,
@@ -189,7 +203,7 @@ impl Screen {
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
             hosts, password: String::new(), error: None, info: None, speed: String::new(), how: String::new(),
-            settings: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+            settings: false, accepts: Accepts::default(), recording: false, usb: None, attached: vec![], notice: None, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
         }
     }
 
@@ -215,6 +229,7 @@ impl Screen {
         } else {
             ui.painter().rect_filled(ctx.content_rect(), 0.0, BACK);
         }
+        self.news(&ctx);
         let first = std::mem::take(&mut self.focus);
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -441,6 +456,9 @@ impl Screen {
             if tool(ui, if view.full { "🗗" } else { "🗖" }, false, "Full screen on and off (Ctrl+Alt+Enter)") {
                 acts.push(Act::FullScreen);
             }
+            if self.recording {
+                ui.label(RichText::new("🎤").size(15.0).color(BAD)).on_hover_text("A program on the remote desktop is recording from your microphone");
+            }
             if view.full && tool(ui, "🗕", false, "Minimize") {
                 acts.push(Act::Minimize);
             }
@@ -534,12 +552,85 @@ impl Screen {
             let most = self.info.as_ref().map_or(slip_proto::MAX_SCREENS, |i| i.max_screens as usize).min(slip_proto::MAX_SCREENS);
             display_map(ui, view, most, &mut self.prefs.skip_displays);
         }
+        self.devices(ui, acts);
         ui.separator();
         let i = self.info.as_ref();
         ui.label(RichText::new(format!("{}, decoded on the {}", i.map_or("", |i| &i.desktop), self.how)).size(12.0).color(DIM));
         if self.prefs != before {
             acts.push(Act::Changed);
         }
+    }
+}
+
+impl Screen {
+    /// The part of the settings about this computer's devices.
+    fn devices(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let can = self.accepts;
+        if can == Accepts::default() {
+            return;
+        }
+        let small = |t: &str| RichText::new(t).size(12.0).color(DIM);
+        ui.separator();
+        if can.microphone {
+            ui.checkbox(&mut self.prefs.microphone, "Share the microphone")
+                .on_hover_text("Programs on the remote desktop can record from it. A red microphone in the bar shows when one does");
+        }
+        if can.printer {
+            let name = |t: To| match t {
+                To::Nowhere => "Off",
+                To::Printer => "On the default printer",
+                To::Viewer => "Open as PDF",
+            };
+            ui.horizontal(|ui| {
+                ui.label("Print here");
+                ComboBox::from_id_salt("printing").width(170.0).selected_text(name(self.prefs.printing)).show_ui(ui, |ui| {
+                    To::ALL.into_iter().for_each(|t| drop(ui.selectable_value(&mut self.prefs.printing, t, name(t))));
+                });
+            }).response.on_hover_text("For documents that programs there print on the printer \"Slipstream\"");
+        }
+        if can.usb {
+            ui.horizontal(|ui| {
+                ui.label("USB devices");
+                if ui.button("Refresh").clicked() || self.usb.is_none() {
+                    acts.push(Act::ListUsb);
+                    self.usb.get_or_insert(Ok(vec![]));
+                }
+            });
+            match &self.usb {
+                Some(Ok(all)) if all.is_empty() => drop(ui.label(small("None. Devices have to be shared with usbipd first"))),
+                Some(Ok(all)) => egui::ScrollArea::vertical().id_salt("usb").max_height(110.0).show(ui, |ui| {
+                    for d in all {
+                        let mut on = self.attached.contains(&d.bus);
+                        if ui.checkbox(&mut on, format!("{} ({})", d.name, d.bus)).changed() {
+                            self.attached.retain(|b| *b != d.bus);
+                            if on {
+                                self.attached.push(d.bus.clone());
+                            }
+                            acts.push(Act::Usb);
+                        }
+                    }
+                }).inner,
+                Some(Err(why)) => drop(ui.label(small(why))),
+                None => {}
+            }
+        }
+    }
+
+    /// News about devices, at the bottom for a few seconds.
+    fn news(&mut self, ctx: &Context) {
+        const STAYS: std::time::Duration = std::time::Duration::from_secs(6);
+        let Some((text, since)) = &self.notice else { return };
+        let Some(left) = STAYS.checked_sub(since.elapsed()) else {
+            self.notice = None;
+            return;
+        };
+        ctx.request_repaint_after(left);
+        Area::new(Id::unique("notice")).order(Order::Foreground).interactable(false).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).show(ctx, |ui| {
+            Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_max_width(520.0);
+                ui.label(text);
+            });
+        });
     }
 }
 

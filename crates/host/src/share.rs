@@ -1,5 +1,6 @@
 use crate::{
     desktop::{self, Desktop, ScreenMode},
+    devices::Microphone,
     codec::{CaptureSink, Captured, Encoder, EncoderSettings, Limit},
     native::{self, monotonic_us},
     screen::{that_fit, Encoding, Pace, Screen, Work},
@@ -8,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result};
 use slip_net::{quinn::Connection, Identity};
 use slip_proto::{
-    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, RejectKind, ServerMsg, Settings, StreamInfo, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Offer, RejectKind, ServerMsg, Settings, StreamInfo, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -78,6 +79,8 @@ struct Viewer {
     id: u64,
     conn: Connection,
     audio: bool,
+    /// Its devices that the desktop may use.
+    offer: Offer,
 }
 
 /// What the desktop should be, kept for when it has to be opened again.
@@ -102,6 +105,7 @@ pub struct Host {
     /// The newest text copied on the desktop.
     copied: Arc<watch::Sender<Arc<str>>>,
     cursor: watch::Receiver<Shape>,
+    microphone: Arc<Microphone>,
     /// When each screen last had something to send.
     busy: [AtomicU64; MAX_SCREENS],
     args: Args,
@@ -114,6 +118,12 @@ impl Host {
 
     fn conn(&self, viewer: u64) -> Option<Connection> {
         self.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.conn.clone())
+    }
+
+    /// The connection of the viewer that is there now, and its devices.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn printer(&self) -> Option<(Connection, Offer)> {
+        self.viewer().as_ref().map(|v| (v.conn.clone(), v.offer))
     }
 
     fn fps(&self, s: &Settings) -> u32 {
@@ -362,6 +372,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         paste: Mutex::new(mpsc::unbounded_channel().0),
         copied: Arc::new(watch::channel("".into()).0),
         cursor,
+        microphone: Arc::new(Microphone::new()),
         busy: Default::default(),
         args,
     });
@@ -381,6 +392,16 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         std::thread::Builder::new().name("audio".into()).spawn(move || {
             if let Err(e) = audio_loop(&h) {
                 eprintln!("no sound: {e:#}");
+            }
+        })?;
+    }
+
+    #[cfg(target_os = "linux")]
+    if !host.args.no_microphone && !host.args.is_machine() {
+        let m = host.microphone.clone();
+        std::thread::Builder::new().name("microphone".into()).spawn(move || {
+            if let Err(e) = m.run() {
+                eprintln!("no microphone: {e:#}");
             }
         })?;
     }
@@ -409,6 +430,9 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         Door::Inner(listener) => {
             eprintln!("ready: {name}, {sizes}, up to {} FPS, {threads} encoder threads", host.args.fps);
             endpoint = None;
+            if let Some(path) = host.args.inner.as_ref().filter(|_| !host.args.no_printer && !host.args.is_machine()) {
+                crate::printer::listen(&crate::printer::path(path), host.clone())?;
+            }
             crate::service::inner(listener, host.clone(), viewers_tx)?;
         }
     }
@@ -683,6 +707,43 @@ async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<H
     }
 }
 
+/// Which of the viewer's devices programs here can get.
+fn accepts(args: &Args) -> slip_proto::Accepts {
+    #[cfg(target_os = "linux")]
+    return slip_proto::Accepts {
+        microphone: !args.no_microphone && !args.is_machine(),
+        printer: args.inner.is_some() && !args.no_printer && !args.is_machine() && crate::printer::possible(),
+        usb: !args.is_machine() && crate::usb::possible(),
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        slip_proto::Accepts::default()
+    }
+}
+
+/// Takes the USB devices that a viewer attaches. Ends with the connection.
+async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
+    while let Ok((tx, rx)) = conn.accept_bi().await {
+        if host.conn(viewer).is_none() {
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        tokio::spawn(async move {
+            if let Err(e) = crate::usb::serve(tx, rx).await {
+                eprintln!("a USB device was not attached, or is gone: {e:#}");
+            }
+        });
+        #[cfg(not(target_os = "linux"))]
+        tokio::spawn(async move {
+            let mut tx = tx;
+            let _ = slip_net::read_msg::<slip_proto::UsbDevice>(&mut { rx }).await;
+            let _ = slip_net::write_msg(&mut tx, &Err::<(), _>("this host cannot take USB devices".to_string())).await;
+            let _ = tx.finish();
+        });
+    }
+}
+
 async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let slip_net::Accepted { conn, mut control, hello } = accepted;
     let from = conn.remote_address();
@@ -690,10 +751,11 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let viewer = host.next_viewer.fetch_add(1, Relaxed);
     {
         let mut current = host.viewer();
-        if let Some(old) = current.replace(Viewer { id: viewer, conn: conn.clone(), audio: hello.settings.audio }) {
+        if let Some(old) = current.replace(Viewer { id: viewer, conn: conn.clone(), audio: hello.settings.audio, offer: Offer::default() }) {
             old.conn.close(slip_net::close::REPLACED.into(), b"another viewer connected");
         }
     }
+    host.microphone.offer(false);
     // Whatever the previous viewer held down must not stay stuck.
     host.send_input(ClientMsg::ReleaseAll);
     host.request_mode(viewer, Some(hello.screens), &hello.settings);
@@ -701,7 +763,14 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut cursor = host.cursor.clone();
     // Only what is copied from now on: connecting must not replace the viewer's clipboard.
     let mut copied = host.copied.subscribe();
+    let devices = slip_net::has_devices(&conn);
+    let mut recording = host.microphone.recording.subscribe();
+    // It may have begun with the viewer before.
+    recording.mark_changed();
     let shapes = async {
+        if devices {
+            slip_net::write_msg(&mut control, &ServerMsg::Accepts(accepts(&host.args))).await?;
+        }
         cursor.mark_changed();
         loop {
             tokio::select! {
@@ -716,6 +785,11 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     r?;
                     let text = copied.borrow_and_update().to_string();
                     slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?;
+                }
+                r = recording.changed(), if devices => {
+                    r?;
+                    let on = *recording.borrow_and_update();
+                    slip_net::write_msg(&mut control, &ServerMsg::Microphone(on)).await?;
                 }
             }
         }
@@ -759,6 +833,12 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                                 let _ = host.paste.lock().unwrap_or_else(|e| e.into_inner()).send(t);
                             }
                         }
+                        ClientMsg::Offer(o) => {
+                            if let Some(v) = host.viewer().as_mut().filter(|v| v.id == viewer) {
+                                v.offer = o;
+                                host.microphone.offer(o.microphone);
+                            }
+                        }
                         // A viewer that was replaced has no say anymore.
                         other if host.conn(viewer).is_some() => host.send_input(other),
                         _ => {}
@@ -767,9 +847,18 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
             });
         }
     };
+    let heard = async {
+        while let Ok(packet) = conn.read_datagram().await {
+            if host.conn(viewer).is_some() {
+                host.microphone.heard(&packet);
+            }
+        }
+    };
     let ended = tokio::select! {
         r = shapes => r,
         () = streams => Ok(()),
+        () = heard => Ok(()),
+        () = attached(&conn, host, viewer) => Ok(()),
     };
     if conn.close_reason().is_none() {
         conn.close(slip_net::close::ERROR.into(), b"host error");
@@ -778,6 +867,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut current = host.viewer();
     if current.as_ref().is_some_and(|v| v.id == viewer) {
         *current = None;
+        host.microphone.offer(false);
         host.send_input(ClientMsg::ReleaseAll);
     }
     drop(current);

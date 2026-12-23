@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/proto", "crates/net", "crates/client", "crates/capi", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard", "crates/gnome-gl", "crates/smithay-gl"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Slipstream remote desktop"
@@ -16,7 +16,7 @@ slip-clipboard = { path = "crates/clipboard" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-util"] }
 quinn-proto = { version = "0.11", default-features = false }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

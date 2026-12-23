@@ -6,8 +6,12 @@ pub mod canvas;
 pub mod decoder;
 pub mod files;
 pub mod hosts;
-mod jitter;
 pub mod link;
+pub mod microphone;
 #[cfg_attr(windows, path = "play_windows.rs")]
 mod play;
+pub mod print;
+#[cfg_attr(windows, path = "record_windows.rs")]
+mod record;
 pub mod sound;
+pub mod usb;

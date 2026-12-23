@@ -60,6 +60,8 @@ pub fn find(uid: u32) -> Option<Local> {
         return None;
     };
     env.insert("XDG_SESSION_ID".into(), id.into());
+    // An open connection that KWin gave to that one program.
+    env.remove("WAYLAND_SOCKET");
     Some(Local { id: id.into(), env })
 }
 

@@ -1,6 +1,7 @@
 //! Plays the host's sound.
 
-use crate::{jitter::Jitter, play::play};
+use crate::play::play;
+use slip_proto::jitter::Jitter;
 use std::{sync::{Arc, Condvar, Mutex, MutexGuard}, time::Duration};
 
 /// The sound that waits to be played, and whether nobody wants it any longer.

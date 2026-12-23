@@ -43,6 +43,13 @@ struct CaptureOptions {
     height: c_int,
 }
 
+#[repr(C)]
+struct MicrophoneCallbacks {
+    fill: extern "C" fn(*mut c_void, *mut i16, i32),
+    recording: extern "C" fn(*mut c_void, i32),
+    wanted: extern "C" fn(*mut c_void) -> i32,
+}
+
 enum RawCapture {}
 
 extern "C" {
@@ -50,6 +57,7 @@ extern "C" {
     fn slip_capture_run(c: *mut RawCapture) -> c_int;
     fn slip_capture_request(c: *mut RawCapture, width: c_int, height: c_int, max_fps: c_int);
     fn slip_capture_free(c: *mut RawCapture);
+    fn slip_microphone_run(cb: *const MicrophoneCallbacks, user: *mut c_void) -> c_int;
     fn slip_audio_run(cb: extern "C" fn(*mut c_void, *const i16, i32), user: *mut c_void) -> c_int;
 }
 
@@ -160,6 +168,37 @@ pub fn audio<F: FnMut(&[i16])>(mut on_samples: F) -> Result<()> {
     // SAFETY: the closure outlives this blocking call and is used by one thread at a time.
     let r = unsafe { slip_audio_run(samples::<F>, (&mut on_samples as *mut F).cast()) };
     ensure!(r == 0, "sound output failed");
+    Ok(())
+}
+
+/// What a virtual microphone needs. All of it is used from several threads.
+pub trait Microphone: Sync {
+    /// Writes interleaved 48 kHz stereo.
+    fn fill(&self, samples: &mut [i16]);
+    /// Programs started or stopped listening.
+    fn recording(&self, on: bool);
+    /// Whether the microphone shall stay there.
+    fn wanted(&self) -> bool;
+}
+
+/// Offers a virtual microphone until it is no longer wanted.
+pub fn microphone<M: Microphone>(m: &M) -> Result<()> {
+    extern "C" fn fill<M: Microphone>(user: *mut c_void, s: *mut i16, frames: i32) {
+        // SAFETY: `user` is the `&M` below. The C side checked that the buffer has room for these frames.
+        unsafe { (*user.cast::<M>()).fill(std::slice::from_raw_parts_mut(s, frames as usize * 2)) }
+    }
+    extern "C" fn recording<M: Microphone>(user: *mut c_void, on: i32) {
+        // SAFETY: as above.
+        unsafe { (*user.cast::<M>()).recording(on != 0) }
+    }
+    extern "C" fn wanted<M: Microphone>(user: *mut c_void) -> i32 {
+        // SAFETY: as above.
+        unsafe { (*user.cast::<M>()).wanted().into() }
+    }
+    let cb = MicrophoneCallbacks { fill: fill::<M>, recording: recording::<M>, wanted: wanted::<M> };
+    // SAFETY: the callbacks and `m` outlive this blocking call, and only shared references are made from the pointer.
+    let r = unsafe { slip_microphone_run(&cb, (m as *const M).cast_mut().cast()) };
+    ensure!(r == 0, "the virtual microphone failed");
     Ok(())
 }
 

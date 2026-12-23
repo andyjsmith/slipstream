@@ -43,7 +43,10 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let mut added = first.proxy.receive_signal("PipeWireStreamAdded").await?;
     session.call::<_, _, ()>("Start", &()).await.context("GNOME did not start sharing")?;
     let node = node(&mut added).await?;
-    let eis: wire::OwnedFd = session.call("ConnectToEIS", &(Options::new(),)).await.context("no input access")?;
+    let eis: wire::OwnedFd = session
+        .call("ConnectToEIS", &(Options::new(),))
+        .await
+        .map_err(|e| anyhow::anyhow!("GNOME gives no input access, which needs GNOME 45 or newer: {e}"))?;
     let eis = OwnedFd::from(eis);
 
     let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
@@ -54,13 +57,17 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
     let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps, borrowed };
-    let clip_rt = rt.clone();
+    let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
         screens: one_screen(size.0, size.1),
         max_screens: slip_proto::MAX_SCREENS,
         capture: Box::new(move |s| native::capture(source, &c, &mut sinks.get_or_init(|| s).on(0))),
-        input: Box::new(move |rx| super::run_ei(eis, map, rx)),
+        input: Box::new(move |rx| {
+            // GNOME 46 crashes if input asks where a screen is that is not there yet.
+            let _ = input_rt.block_on(arrival(&input_bus, 1));
+            super::run_ei(eis, map, rx)
+        }),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
         set_mode: Box::new(move |want, fps| rt.block_on(screens.set(want, fps))),
         alone: borrowed,
@@ -110,6 +117,27 @@ type Named = (String, String, String, String);
 type Monitor = (Named, Vec<MonitorMode>, HashMap<String, OwnedVariant>);
 type Logical = (i32, i32, f64, u32, bool, Vec<Named>, HashMap<String, OwnedVariant>);
 
+async fn state(bus: &Connection) -> Result<(Proxy<'static>, u32, Vec<Monitor>, Vec<Logical>)> {
+    const DISPLAY: &str = "org.gnome.Mutter.DisplayConfig";
+    let p = Proxy::new(bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
+    let (serial, mut monitors, places, _): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) =
+        p.call("GetCurrentState", &()).await?;
+    monitors.retain(|m| m.0 .1 == "MetaVendor");
+    monitors.sort_by(|a, b| a.0 .3.cmp(&b.0 .3));
+    Ok((p, serial, monitors, places))
+}
+
+/// Waits until GNOME has this many of our screens. They come with their first picture.
+async fn arrival(bus: &Connection, count: usize) -> Result<()> {
+    for _ in 0..500 {
+        if state(bus).await?.2.len() == count {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("GNOME did not set up all screens")
+}
+
 impl Screens {
     async fn set(&mut self, want: &[ScreenMode], fps: u32) -> Result<()> {
         let sinks = self.sinks.get().context("the capture is not running yet")?.clone();
@@ -123,7 +151,7 @@ impl Screens {
         }
         // One after another, as GNOME numbers them in this order.
         for (i, m) in want.iter().enumerate().skip(self.streams.len()) {
-            self.arrival(i).await?;
+            arrival(&self.bus, i).await?;
             let s = Stream::record(&self.bus, &self.casting).await?;
             let mut added = s.proxy.receive_signal("PipeWireStreamAdded").await?;
             s.proxy.call::<_, _, ()>("Start", &()).await.context("GNOME did not share another screen")?;
@@ -140,7 +168,7 @@ impl Screens {
         // With only virtual screens left, GNOME 50 forgets to tell the hardware, and the last picture stays on the monitor.
         // Saving power switches everything off, and what is not in use stays off afterward.
         if self.borrowed && crate::seat::screens_on() {
-            let display = self.state().await?.0;
+            let display = state(&self.bus).await?.0;
             display.set_property("PowerSaveMode", 3i32).await.context("GNOME kept the screen on")?;
             tokio::time::sleep(Duration::from_millis(200)).await;
             display.set_property("PowerSaveMode", 0i32).await.context("GNOME did not come back")?;
@@ -148,31 +176,10 @@ impl Screens {
         Ok(())
     }
 
-    async fn state(&self) -> Result<(Proxy<'static>, u32, Vec<Monitor>, Vec<Logical>)> {
-        const DISPLAY: &str = "org.gnome.Mutter.DisplayConfig";
-        let p = Proxy::new(&self.bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
-        let (serial, mut monitors, places, _): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) =
-            p.call("GetCurrentState", &()).await?;
-        monitors.retain(|m| m.0 .1 == "MetaVendor");
-        monitors.sort_by(|a, b| a.0 .3.cmp(&b.0 .3));
-        Ok((p, serial, monitors, places))
-    }
-
-    /// Waits until GNOME has this many of our screens. They come with their first picture.
-    async fn arrival(&self, count: usize) -> Result<()> {
-        for _ in 0..100 {
-            if self.state().await?.2.len() == count {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        anyhow::bail!("GNOME did not set up all screens")
-    }
-
     /// Puts the screens where the viewer has them, with its scale.
     async fn arrange(&self, want: &[ScreenMode]) -> Result<()> {
         for _ in 0..100 {
-            let (display, serial, monitors, places) = self.state().await?;
+            let (display, serial, monitors, places) = state(&self.bus).await?;
             let modes: Vec<_> = monitors
                 .iter()
                 .zip(want)

@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+const NO_INPUT: &str = "KDE on Wayland gives input access from Plasma 6 on. Log in to Plasma on X11 instead";
 /// Must match the installed .desktop file; the portal remembers permission under this name.
 pub const APP_ID: &str = "io.github.slipstream.Host";
 
@@ -53,6 +54,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         eprintln!("could not register {APP_ID} with the portal: {e}");
     }
     let remote = RemoteDesktop::new().await.context("no remote desktop portal")?;
+    ensure!(remote.version() >= 2, NO_INPUT);
     let cast = Screencast::new().await.context("no screen cast portal")?;
     let session = remote.create_session(Default::default()).await?;
     remote
@@ -77,7 +79,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         size: None,
     };
     let mapping = Arc::new(Mutex::new(vec![(stream.mapping_id().map(Into::into), (0, 0))]));
-    let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context("no input access")?;
+    let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context(NO_INPUT)?;
     let first = Shown { control: CaptureControl::default(), size: Default::default() };
     let sinks = Arc::new(OnceLock::new());
     let cast = Cast::open().map_err(|e| eprintln!("only one screen: {e:#}")).ok();
@@ -110,13 +112,14 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
         eprintln!("could not register {APP_ID} with the portal: {e}");
     }
     let remote = RemoteDesktop::new().await.context("no remote desktop portal")?;
+    ensure!(remote.version() >= 2, NO_INPUT);
     let session = remote.create_session(Default::default()).await?;
     remote
         .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER))
         .await?
         .response()?;
     remote.start(&session, None, StartOptions::default()).await?.response().context("access was not granted")?;
-    let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context("no input access")?;
+    let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context(NO_INPUT)?;
 
     let mut cast = Cast::open()?;
     let size = (1920, 1080);

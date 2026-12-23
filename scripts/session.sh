@@ -41,6 +41,9 @@ if [ -z "$DESKTOP" ]; then
   fi
 fi
 case $DESKTOP in lxde) DESKTOP=LXDE ;; kde-x11) DESKTOP=plasmax11 ;; esac
+# On Wayland, Plasma 5 gives others no input. On X11 it works, and there its session has another name.
+if [ "$DESKTOP" = kde ] && have kwin_wayland && ldd "$(command -v kwin_wayland)" 2>/dev/null | grep -q libKF5; then DESKTOP=plasmax11; fi
+if [ "$DESKTOP" = plasmax11 ] && [ ! -r /usr/share/xsessions/plasmax11.desktop ] && [ -r /usr/share/xsessions/plasma.desktop ]; then DESKTOP=plasma; fi
 # Other desktops describe themselves: how they are started, and what they call themselves.
 XSESSION=/usr/share/xsessions/$DESKTOP.desktop NESTED=
 # Wayland desktops other than KDE and GNOME run as the only window of a virtual X11 screen.
@@ -83,6 +86,7 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
         LXDE) export XDG_MENU_PREFIX=lxde- ;;
         lxqt) export XDG_MENU_PREFIX=lxqt- ;;
         cinnamon*) export XDG_CURRENT_DESKTOP=X-Cinnamon ;;
+        plasma) export KDE_FULL_SESSION=true KDE_SESSION_VERSION=5 ;;
         plasmax11) export KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 XDG_MENU_PREFIX=plasma- ;;
       esac ;;
   esac

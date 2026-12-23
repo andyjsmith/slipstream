@@ -1,9 +1,9 @@
 //! The connection: reaching the host, logging in, and connecting again whenever the line breaks.
 
-use crate::{hosts::{self, Hosts}, sound};
-use anyhow::{bail, Context, Result};
-use slip_net::{Frame, quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
-use slip_proto::{Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
+use crate::{hosts::{self, Hosts}, microphone, print, sound, usb};
+use anyhow::{bail, ensure, Context, Result};
+use slip_net::{Frame, quinn::{Connection, ConnectionError, RecvStream, SendStream}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
+use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, PrintJob, ServerMsg, Settings, StreamInfo, MAX_DOCUMENT, MAX_SCREENS};
 use std::{
     net::SocketAddr,
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, Mutex, MutexGuard},
@@ -56,6 +56,14 @@ pub enum Event {
     Ended(String),
     Cursor(Option<CursorImage>),
     Clipboard(String),
+    /// Which devices the host can use.
+    Accepts(Accepts),
+    /// A program there started or stopped to record from the microphone.
+    Recording(bool),
+    /// Something about a device went wrong, or a document arrived.
+    Notice(String),
+    /// A USB device is attached to the remote computer now, or no longer. With a reason if that was not asked for.
+    Usb(String, bool, Option<String>),
 }
 
 pub enum Answer {
@@ -74,6 +82,33 @@ impl std::fmt::Debug for Answer {
     }
 }
 
+/// What the host may use of this computer. Nothing, unless somebody chooses otherwise.
+#[derive(Default)]
+pub struct Offers {
+    /// Checked for every bit of sound, so that nothing is heard once it is off, whatever the host says.
+    pub microphone: Arc<AtomicBool>,
+    printing: Mutex<print::To>,
+    /// Names of USB devices on this computer's buses.
+    usb: Mutex<Vec<String>>,
+    changed: tokio::sync::Notify,
+}
+
+impl Offers {
+    pub fn set(&self, microphone: bool, printing: print::To) {
+        self.microphone.store(microphone, Relaxed);
+        *lock(&self.printing) = printing;
+        self.changed.notify_one();
+    }
+    /// Attaches these to the remote computer, and takes all others back.
+    pub fn set_usb(&self, devices: Vec<String>) {
+        *lock(&self.usb) = devices;
+        self.changed.notify_one();
+    }
+    pub fn printing(&self) -> print::To {
+        *lock(&self.printing)
+    }
+}
+
 /// What the window, the picture threads and the connection have in common.
 #[derive(Default)]
 pub struct Shared {
@@ -85,6 +120,8 @@ pub struct Shared {
     pub clipboard: AtomicBool,
     /// The host can move its mouse by an amount, as games need. It ignores [`ClientMsg::MouseMotion`] otherwise.
     pub motion: AtomicBool,
+    /// Which ones it may use.
+    pub offers: Offers,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -183,7 +220,7 @@ struct Run {
     input: UnboundedReceiver<ClientMsg>,
     feedback: UnboundedReceiver<ClientMsg>,
     answers: UnboundedReceiver<Answer>,
-    emit: Box<dyn Fn(Event) + Send + Sync>,
+    emit: Emit,
     conn: Option<Connection>,
 }
 
@@ -310,9 +347,10 @@ impl Run {
     async fn session(&mut self, mut client: Client) -> ConnectionError {
         let conn = client.conn.clone();
         self.conn = Some(conn.clone());
-        let motion = client.motion;
+        let (motion, devices) = (client.motion, client.devices);
         let mut frames = client.frames();
         let Self { shared, input, feedback, sound, emit, .. } = self;
+        let (shared, emit): (&Shared, &Emit) = (shared, emit);
         let pictures = async {
             while let Some(f) = frames.recv().await {
                 let (screen, seq) = (f.header.screen, f.header.seq);
@@ -326,12 +364,33 @@ impl Run {
                 }
             }
         };
+        let recording = Mutex::new(None);
         let messages = async {
             while let Ok(Some(msg)) = slip_net::read_msg::<ServerMsg>(&mut client.control).await {
                 match msg {
                     ServerMsg::Cursor(c) => emit(Event::Cursor(c)),
                     ServerMsg::Clipboard(t) if shared.clipboard.load(Relaxed) => emit(Event::Clipboard(t)),
+                    ServerMsg::Accepts(a) => emit(Event::Accepts(a)),
+                    ServerMsg::Microphone(on) => {
+                        let on = on && shared.offers.microphone.load(Relaxed);
+                        *lock(&recording) = on.then(|| microphone::start(conn.clone(), shared.offers.microphone.clone()));
+                        emit(Event::Recording(on));
+                    }
                     _ => {}
+                }
+            }
+        };
+        let offers = async {
+            if devices {
+                offer(&conn, &shared.offers, feedback_of(shared), emit).await;
+            }
+        };
+        let documents = async {
+            while let Ok((tx, rx)) = conn.accept_bi().await {
+                // One after the other. The host shows the rest as waiting.
+                let to = shared.offers.printing();
+                if let Err(e) = document(tx, rx, to, emit).await {
+                    emit(Event::Notice(format!("Printing failed: {e:#}")));
                 }
             }
         };
@@ -342,13 +401,86 @@ impl Run {
             }
         };
         let all = async {
-            tokio::join!(pictures, messages, sound.feed(&conn), timing, send_all(&conn, input, motion), send_all(&conn, feedback, motion))
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, documents, send_all(&conn, input, motion), send_all(&conn, feedback, motion))
         };
         tokio::select! {
             why = conn.closed() => why,
             _ = all => unreachable!("the timing never ends"),
         }
     }
+}
+
+type Emit = Box<dyn Fn(Event) + Send + Sync>;
+
+fn feedback_of(shared: &Shared) -> Option<UnboundedSender<ClientMsg>> {
+    lock(&shared.feedback).clone()
+}
+
+/// Tells the host what it may use, and attaches USB devices, now and whenever that changes.
+async fn offer(conn: &Connection, offers: &Offers, tell: Option<UnboundedSender<ClientMsg>>, emit: &Emit) {
+    let mut told = Offer::default();
+    let mut attached: std::collections::HashMap<String, oneshot::Sender<()>> = Default::default();
+    let (gone_tx, mut gone) = unbounded_channel::<(String, String)>();
+    loop {
+        let now = Offer { microphone: offers.microphone.load(Relaxed), printer: offers.printing() != print::To::Nowhere };
+        if now != told {
+            told = now;
+            if let Some(t) = &tell {
+                let _ = t.send(ClientMsg::Offer(now));
+            }
+        }
+        let wanted = lock(&offers.usb).clone();
+        // Dropping the sender detaches it.
+        attached.retain(|name, _| {
+            let keep = wanted.contains(name);
+            if !keep {
+                emit(Event::Usb(name.clone(), false, None));
+            }
+            keep
+        });
+        for name in wanted {
+            if attached.contains_key(&name) {
+                continue;
+            }
+            let (stop, stopped) = oneshot::channel();
+            attached.insert(name.clone(), stop);
+            let (conn, gone) = (conn.clone(), gone_tx.clone());
+            tokio::spawn(async move {
+                let why = usb::share(&conn, &name, stopped).await;
+                // Without a reason, it was ended from here.
+                if let Err(e) = why {
+                    let _ = gone.send((name, format!("{e:#}")));
+                }
+            });
+        }
+        tokio::select! {
+            () = offers.changed.notified() => {}
+            Some((name, why)) = gone.recv() => {
+                if attached.remove(&name).is_some() {
+                    lock(&offers.usb).retain(|n| *n != name);
+                    emit(Event::Usb(name, false, Some(why)));
+                }
+            }
+        }
+    }
+}
+
+/// Takes one document from the host and prints it.
+async fn document(mut tx: SendStream, mut rx: RecvStream, to: print::To, emit: &Emit) -> Result<()> {
+    let job: PrintJob = slip_net::read_msg(&mut rx).await?.context("the host sent nothing")?;
+    let take = async {
+        ensure!(to != print::To::Nowhere, "The viewer does not take documents.");
+        let pdf = rx.read_to_end(MAX_DOCUMENT).await?;
+        // Other kinds of files could do more than be printed.
+        ensure!(pdf.starts_with(b"%PDF-"), "The document is not a PDF file.");
+        let title = job.title.clone();
+        tokio::task::spawn_blocking(move || print::print(&title, &pdf, to)).await?
+    };
+    let done = take.await;
+    write_msg(&mut tx, &done.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))).await?;
+    let _ = tx.finish();
+    emit(Event::Notice(format!("{} {}", done?, job.title)));
+    Ok(())
 }
 
 /// Finds the host and calls all its addresses, a moment apart. The first that answers is taken.
