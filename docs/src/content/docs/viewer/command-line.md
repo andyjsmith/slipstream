@@ -45,6 +45,9 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--quality N` | Video quality, 1 to 100 |
 | `--bitrate-mbps N` | Maximum bandwidth. 0 is automatic, 4294967295 is no limit |
 | `--sound true\|false` | Play audio from the host |
+| `--microphone true\|false` | Share the [microphone](/slipstream/viewer/devices/#microphone) |
+| `--printing off\|printer\|open` | Print documents from the host on the default printer, or open them as PDF. See [Printers](/slipstream/viewer/devices/#printers) |
+| `--usb BUSID` | Attach a [USB device](/slipstream/viewer/devices/#usb-devices), such as `1-4`. Can be repeated |
 | `--auto-resize true\|false` | Resize the remote desktop to match the window |
 | `--scale N` | Display scale in percent. 0 matches the local display, 1 keeps the remote setting |
 | `--fullscreen` | Start in full screen |

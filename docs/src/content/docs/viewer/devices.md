@@ -1,0 +1,86 @@
+---
+title: Microphone, printers and USB
+description: Use the local microphone, printer and USB devices on the remote desktop.
+---
+
+:::note
+These features are newer than release 0.1.0. Both the host and the viewer need them. For other hosts, the viewer hides these settings.
+:::
+
+All of these are off by default. Turn them on in the viewer's settings under **Devices**.
+
+| | Linux hosts | Windows hosts | Proxmox VM consoles |
+| --- | --- | --- | --- |
+| Microphone | Yes | No | No |
+| Printers | Yes, with CUPS | No | No |
+| USB devices | Yes, if the administrator allows it | No | No |
+
+Windows hosts need signed drivers for these features, which Slipstream does not have.
+
+## Microphone
+
+1. Turn on **Share the microphone** in the viewer.
+2. In the remote program, select the microphone **Slipstream microphone**. It is usually selected automatically.
+
+The viewer records only while a program on the remote desktop is recording. A red microphone in the toolbar shows when it does. The sound is not compressed and uses about 1.5 Mbps.
+
+- **Windows**: allow desktop apps to use the microphone under **Settings → Privacy → Microphone**.
+- **macOS**: the system asks for permission the first time.
+
+## Printers
+
+1. Set **Print here** in the viewer:
+   - **On the default printer** prints without asking.
+   - **Open as PDF** opens each document in your PDF viewer. Select a printer there.
+2. On the remote desktop, print to the printer **Slipstream**.
+
+The host adds this printer when the service starts, if CUPS is running. If no viewer with a printer is connected, the document stays on hold in the queue. Connect, then release it with `lp -i JOB -H resume`.
+
+Paper size, orientation and copies are chosen on the remote desktop. Other printer options, such as trays and two-sided printing, use the defaults of the local printer. The size limit is 512 MB for each document.
+
+## USB devices
+
+Slipstream connects USB devices with USB/IP, which is part of the Linux kernel. The local computer needs a USB/IP server, and the host needs the kernel module `vhci-hcd`.
+
+:::caution
+An attached USB device is handled by the host's kernel and its drivers, as if someone had plugged it in at the computer. Only allow this if you trust all users with that.
+:::
+
+**On the host**, add `--usb` to `SLIP_OPTIONS` in `/etc/default/slip-host` and restart the service:
+
+```bash
+sudo systemctl restart slip-host
+```
+
+On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname -r)`. Fedora includes it in `kernel-modules-extra`.
+
+**On a Windows computer with the viewer**, install [usbipd-win](https://github.com/dorssel/usbipd-win). Then share a device once, as administrator:
+
+```powershell
+usbipd list
+usbipd bind --busid 1-4
+```
+
+**On a Linux computer with the viewer**, install `usbip`, then start its server and share a device:
+
+```bash
+sudo modprobe usbip-host && sudo usbipd -D
+```
+
+```bash
+usbip list -l
+```
+
+```bash
+sudo usbip bind -b 1-4
+```
+
+Then connect with the viewer, open the settings and select the device under **USB devices**. The local computer cannot use the device while it is attached. Clear the checkbox to get it back. `--usb 1-4` attaches a device when the viewer starts.
+
+- Serial adapters, security keys and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
+- Devices that need constant timing, such as webcams and sound cards, may not work well over slow networks.
+- The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
+
+:::caution
+usbipd accepts connections from the network without a password. Block TCP port 3240 in the local firewall. Slipstream connects to it only from the same computer.
+:::

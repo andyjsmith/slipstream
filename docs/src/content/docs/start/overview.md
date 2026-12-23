@@ -34,12 +34,14 @@ For these, use software that is made for game streaming:
 | | Host | Viewer |
 | --- | --- | --- |
 | Windows 10 and 11 (64-bit) | Yes | Yes |
-| Fedora | Yes (tested on 44) | Yes |
-| Debian and Ubuntu | Yes (tested on Ubuntu 26.04) | Yes |
+| Fedora | Yes | Yes |
+| Debian and Ubuntu | Yes | Yes |
 | macOS 12 or newer | No | Yes, but only the build is tested |
 | Proxmox VE | Yes, for VM consoles (tested on 9.3) | No |
 
 All packages are for x86-64. The macOS viewer is also available for Apple silicon.
+
+See [Compatibility](/slipstream/host/compatibility/) for the tested versions, desktops and hypervisors.
 
 ## Features
 
@@ -48,11 +50,13 @@ All packages are for x86-64. The macOS viewer is also available for Apple silico
 - Up to four monitors, resized to match the viewer
 - Uncompressed audio from the host
 - Shared text clipboard
+- Microphone, printers and USB devices of the local computer, on Linux hosts (newer than release 0.1.0)
 - Automatic reconnect
 
 ## Limitations
 
-- File transfer, printers, USB devices, microphones, touch and pen input are not supported.
+- File transfer, touch and pen input are not supported.
+- Microphones, printers and USB devices do not work with Windows hosts or Proxmox VM consoles.
 - The clipboard supports text only, not images or files.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - Video encoding uses the CPU only, even if the host has a GPU. See [When to use Slipstream](#when-to-use-slipstream).

@@ -24,12 +24,12 @@ export default defineConfig({
         { label: 'Getting started', items: ['start/overview', 'start/quick-start'] },
         {
           label: 'Viewer',
-          items: ['viewer/connecting', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/command-line', 'viewer/troubleshooting'],
+          items: ['viewer/connecting', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/devices', 'viewer/command-line', 'viewer/troubleshooting'],
         },
         {
           label: 'Host',
           items: [
-            'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/proxmox',
+            'host/compatibility', 'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/proxmox',
             'host/performance', 'host/security', 'host/options', 'host/troubleshooting',
           ],
         },

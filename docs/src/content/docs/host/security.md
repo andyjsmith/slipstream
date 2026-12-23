@@ -27,6 +27,8 @@ Slipstream has not had an independent security review. Use it on trusted network
 
 **Virtual machines.** The process that shares a VM drops root privileges after it connects to the VM. A small helper with three commands keeps them, to attach a virtual mouse for games.
 
+**Devices.** The microphone, printers and USB devices are off until the user turns them on in the viewer. The viewer records only while a program on the host does, and shows that. Documents are passed on only between the user's own session and their viewer. Attaching USB devices needs `--usb` on the host, because it lets a remote user load USB drivers in the host's kernel.
+
 **Windows.** The host runs as SYSTEM, which is required to access the login screen and UAC prompts.
 
 ## Local sessions
@@ -44,7 +46,7 @@ On Windows, physical monitors stay off while the service is running, if the virt
 - Use `--bind ADDRESS` to listen on one address only, such as a VPN address.
 - On Linux, restrict accounts [with PAM](/slipstream/host/linux/#accounts-and-pam).
 - On Windows, use `--no-login` to accept only the pairing key.
-- Use `--no-clipboard` to disable clipboard sharing.
+- Use `--no-clipboard` to disable clipboard sharing, `--no-microphone` for the microphone and `--no-printer` for the printer.
 
 ## Report a vulnerability
 

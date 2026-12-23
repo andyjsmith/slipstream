@@ -45,6 +45,9 @@ The folder contains `host.crt`, `host.key` and `token`. Keep `host.key` and `tok
 | --- | --- |
 | `--service` | Run as the system service |
 | `--local-desktop use\|ignore\|only` | How to handle [existing local sessions](/slipstream/host/local-desktop/). Default: `use`. Service only |
+| `--no-microphone` | Do not offer the viewer's microphone to programs |
+| `--no-printer` | Do not offer the viewer's printer to programs |
+| `--usb` | Let viewers attach [USB devices](/slipstream/viewer/devices/#usb-devices). Service only |
 | `--qemu SOCKET` | Share a VM through the control socket of a QEMU process with a D-Bus display |
 
 ## Windows only

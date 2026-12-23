@@ -14,9 +14,8 @@ In approximate order of priority:
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
 - **Windows physical monitors**: turn them on when the viewer disconnects, and lock the computer at that moment. They currently stay off until the service stops.
 - **Networks with packet loss**: recover without waiting for a round trip.
-- **Display scaling on X11 desktops**.
-- **GNOME**: log out of virtual sessions. They currently have to be ended [from a terminal](/slipstream/host/linux/#end-a-session).
-- **Devices**: file transfer, microphone, printers, USB, touch and pen input.
+- **Display scaling**: labwc, Budgie and COSMIC.
+- **Devices**: file transfer, touch and pen input. Microphone, printers and USB devices on Windows hosts, which need signed drivers.
 - **Video**: GPU encoding, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
@@ -35,6 +34,7 @@ In approximate order of priority:
 - The macOS viewer, which has only been built, not used
 - Existing local sessions with physical monitors and GPUs
 - Hardware video decoding on Linux
+- USB passthrough with real devices, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
 - Windows guests with the Proxmox console
 - Proxmox clusters and Proxmox VE 8

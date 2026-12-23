@@ -20,6 +20,7 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
+| `slip/5+devices` | `slip/5+motion` with microphone, printing and USB devices |
 | `slip/5+motion` | Protocol version 5 with `MouseMotion` support |
 | `slip/5` | Protocol version 5 |
 | `slip-version` | Fallback if there is no common version |
@@ -43,7 +44,9 @@ Each message starts with its length as a 32-bit little-endian integer, at most 4
 | One bidirectional stream | Client | `ClientHello`, followed by `ServerMsg` messages from the host |
 | Any number of unidirectional streams | Client | `ClientMsg` messages. The viewer uses one for input and one for feedback |
 | One unidirectional stream per frame | Host | `FrameHeader`, video data, lossless pixels |
-| Datagrams | Host | Audio |
+| One bidirectional stream per document | Host | `PrintJob`, a PDF file. See [Devices](#devices) |
+| One bidirectional stream per USB device | Client | `UsbDevice`, USB/IP traffic. See [Devices](#devices) |
+| Datagrams | Both | Audio, and the microphone from the client |
 
 Each frame uses its own stream, so a lost packet does not delay other frames. Frames can arrive out of order. The client must order them by `seq` for each screen.
 
@@ -98,6 +101,14 @@ The client can send `Settings` and `Screens` at any time. The host does not conf
 - **Cursor**: a BGRA image with premultiplied alpha, or no image if the cursor is hidden. The position is not sent.
 - **Clipboard**: text, in both directions.
 
+## Devices
+
+Only allowed if `slip/5+devices` was negotiated. The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
+
+- **Microphone**: the host sends `Microphone` when a program starts or stops recording. The client sends audio datagrams in the same format as the host, only while recording.
+- **Printing**: for each document, the host opens a bidirectional stream and sends `PrintJob`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result: 0 for success, or 1 followed by a text.
+- **USB**: for each device, the client opens a bidirectional stream and sends `UsbDevice`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device.
+
 ## Close codes
 
 | Code | Meaning | Client action |
@@ -137,6 +148,8 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 3 | `Handoff` | `token` 32 bytes, `fingerprint` 32 bytes |
 | 4 | `Cursor` | Optional: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
 | 5 | `Clipboard` | text |
+| 6 | `Microphone` | bool, whether a program records. Only with `slip/5+devices` |
+| 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool. Only with `slip/5+devices` |
 
 ### ClientMsg (client)
 
@@ -153,6 +166,14 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 8 | `Screens` | [`ScreenMode`] |
 | 9 | `Clipboard` | text |
 | 10 | `MouseMotion` | `dx` i32, `dy` i32. Only with `slip/5+motion` |
+| 11 | `Offer` | `microphone` bool, `printer` bool. Only with `slip/5+devices` |
+
+### PrintJob and UsbDevice (first message on their streams)
+
+| Message | Fields |
+| --- | --- |
+| `PrintJob` (host) | `title` text |
+| `UsbDevice` (client) | `speed` u32, `id` u32, both as in USB/IP: `id` is the bus number shifted left by 16 bits, plus the device number |
 
 ### FrameHeader (host, before each frame)
 
