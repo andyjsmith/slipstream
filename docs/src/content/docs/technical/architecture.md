@@ -58,7 +58,7 @@ Each backend in `crates/host/src/desktop/` supports one type of desktop. It prov
 
 | Backend | Capture | Input | Screen layout |
 | --- | --- | --- | --- |
-| `gnome.rs` | Mutter ScreenCast through PipeWire | libei | Virtual monitors |
+| `gnome.rs` | Mutter ScreenCast through PipeWire | libei, or D-Bus before GNOME 45 | Virtual monitors |
 | `kde.rs`, `kde_cast.rs` | Portal and KWin screencast protocol through PipeWire | libei | Virtual outputs, `kscreen-doctor` |
 | `x11.rs` | MIT-SHM with Damage | XTest | RandR |
 | `windows.rs`, `virtual_display.rs` | Desktop Duplication | `SendInput` | Display driver |

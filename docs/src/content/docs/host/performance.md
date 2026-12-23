@@ -31,10 +31,10 @@ All protocols shared the same session on the same VM, at 1920×1080, without a G
 
 | Host | Protocol | FPS | Delay behind the mouse | Bandwidth | CPU usage of the VM |
 | --- | --- | --- | --- | --- | --- |
-| Windows 10 | **Slipstream** | **110** | 28 ms | 30 Mbps | 58 % |
-| | RDP | 32 | 13 ms | 7 Mbps | 36 % |
-| | RDP, 60 FPS setting | 45 | 35 ms | 9 Mbps | 41 % |
-| | VNC (TightVNC) | 27 | 55 ms | 38 Mbps | 62 % |
+| Windows 11 | **Slipstream** | **105** | 32 ms | 31 Mbps | 81 % |
+| | RDP | 32 | 17 ms | 7 Mbps | 41 % |
+| | RDP, 60 FPS setting | 63 | 17 ms | 14 Mbps | 52 % |
+| | VNC (TightVNC) | 21 | 67 ms | 34 Mbps | 64 % |
 | Fedora 44, XFCE | **Slipstream** | **105** | 31 ms | 6 Mbps | 45 % |
 | | RDP (xrdp) | 58 | 34 ms | 4 Mbps | 23 % |
 | | VNC (TigerVNC) | 60 | 35 ms | 136 Mbps | 24 % |
@@ -44,10 +44,10 @@ All protocols shared the same session on the same VM, at 1920×1080, without a G
 
 | Host | Protocol | FPS | Bandwidth | CPU usage of the VM |
 | --- | --- | --- | --- | --- |
-| Windows 10 | **Slipstream** | **42** | 4 Mbps | 89 % |
-| | RDP | 28 | 29 Mbps | 80 % |
-| | RDP, 60 FPS setting | 29 | 31 Mbps | 78 % |
-| | VNC (TightVNC) | 12 | 52 Mbps | 89 % |
+| Windows 11 | **Slipstream** | **45** | 4 Mbps | 99 % |
+| | RDP | 29 | 26 Mbps | 75 % |
+| | RDP, 60 FPS setting | 34 | 31 Mbps | 96 % |
+| | VNC (TightVNC) | 9 | 33 Mbps | 94 % |
 | Fedora 44, XFCE | **Slipstream** | **60** | 4 Mbps | 36 % |
 | | RDP (xrdp) | 56 | 21 Mbps | 40 % |
 | | VNC (TigerVNC) | 45 | 144 Mbps | 29 % |
@@ -55,10 +55,10 @@ All protocols shared the same session on the same VM, at 1920×1080, without a G
 
 What the numbers show:
 
-- Slipstream has the highest frame rate for video. For dragging windows on Windows, it is more than twice as fast as RDP and VNC.
+- Slipstream has the highest frame rate for video. For dragging windows on Windows, it is more than three times as fast as standard RDP, and 1.7 times as fast as RDP with the 60 FPS setting.
 - TigerVNC with a raised limit drags windows as fast as Slipstream on Linux and with less delay, but needs almost 40 times the bandwidth. This works on a fast wired network only.
 - Slipstream uses more CPU time than RDP and VNC while dragging, and more bandwidth than RDP.
-- Windows RDP has the lowest delay behind the mouse in its default setting, at about 30 FPS.
+- Windows RDP has the lowest delay behind the mouse, about half of Slipstream's.
 - Results depend on the CPU. Compare the protocols with each other rather than with other computers.
 
 ### Test setup
@@ -66,12 +66,12 @@ What the numbers show:
 | | |
 | --- | --- |
 | **Physical computer** | Intel Core i7-12700K, 32 GB of memory, Windows with WSL 2. The VMs ran in QEMU/KVM inside WSL 2 |
-| **VM** | 4 CPUs (type `host`, using 8 hardware threads of the performance cores), 4 GB of memory (Windows: 5 GB), VirtIO-GPU, no 3D |
+| **VM** | 4 CPUs (type `host`, using 8 hardware threads of the performance cores), 4 GB of memory (Windows: 4.5 GB), VirtIO-GPU, no 3D |
 | **Viewer** | On the same computer, on 8 other hardware threads. X11 screen of 1920×1080 without a GPU, so decoding and drawing also used the CPU |
 | **Network** | Virtual network between VM and viewer (VirtIO with vhost), not limited, less than 1 ms |
-| **Windows** | Windows 10 Enterprise 22H2 (19045), standard desktop effects |
+| **Windows** | Windows 11 Enterprise 24H2 (26100), standard desktop effects. Windows Update and the search index were off |
 | **Linux** | Fedora 44, XFCE 4.20 on X11, compositing on |
-| **Slipstream** | 0.1.0, quality 75, viewer limit 240 FPS, automatic bandwidth |
+| **Slipstream** | 0.2.0 on Windows, 0.1.0 on Fedora. Quality 75, viewer limit 240 FPS, automatic bandwidth |
 | **Windows RDP** | Built-in server, FreeRDP 3.34 client, H.264 (AVC420), LAN profile, all visual effects on. *60 FPS setting* is `DWMFRAMEINTERVAL=15` in the registry |
 | **xrdp** | 0.10.7 with H.264 (x264), same client and settings as Windows RDP. A shorter `h264_frame_interval` made no clear difference |
 | **TightVNC** | 2.8.87 server with standard settings |
@@ -81,24 +81,40 @@ How it was measured:
 
 - A program moved the mouse about 900 times per second and read one row of the viewer's screen about 2000 times per second. Each new position of the window's edge counts as one frame.
 - *Delay behind the mouse* is the median time between the mouse being at a position and the window appearing there.
+- On Windows, the session was disconnected from the computer's own screen before each RDP run, because RDP stops at the *Welcome* screen of this Windows version otherwise. Three RDP runs stopped there all the same and were repeated.
 - In the video, a dark bar moves across the picture. Each new position counts as one frame.
 - Each value is the median of 5 runs of 10 seconds. The protocols took turns.
 
 Other protocols and clients were not measured. Microsoft's own RDP client may give different results than FreeRDP.
 
-## Benchmarks
+## Frame rate by desktop
 
-The following numbers show how fast each desktop can be. They were measured at 1080p on a VM with 4 CPUs (Intel i7-12700K) and no GPU, with a test client that receives the video without showing it.
+Frames per second that reach the viewer, at 1080p on a VM with 4 CPUs and no GPU:
 
-**Dragging a file manager window**, limited to 165 FPS:
+| Desktop | Session type | Scrolling text | Dragging a window |
+| --- | --- | --- | --- |
+| LXDE | X11 | 225 | 226 |
+| LXQt | X11 | 224 | 226 |
+| Sway | Nested Wayland | 211 | Not measured |
+| Budgie | Nested Wayland | 210 | 214 |
+| labwc | Nested Wayland | 209 | 221 |
+| GNOME | Wayland | 197 | 189 |
+| MATE | X11 | 191 | 192 |
+| KDE Plasma | Wayland | 188 | 205 |
+| XFCE | X11 | 160 | 186 |
+| Cinnamon | X11 | 141 | 168 |
+| niri | Nested Wayland | 130 | Not measured |
+| COSMIC | Nested Wayland | 46 | 36 |
 
-| Desktop | FPS |
-| --- | --- |
-| KDE Plasma | 170 |
-| GNOME | 161 to 168 |
-| XFCE | 157 |
+- **Scrolling text**: a small native program scrolls a page of text in a 1200×700 window and redraws it as often as the desktop allows.
+- **Dragging a window**: a terminal window is moved in circles.
+- **Setup**: Fedora 44, Slipstream 0.2.0, 4 CPUs of an Intel i7-12700K. The viewer is limited to 240 FPS. A test client receives the video without showing it.
+- These numbers are not comparable with the tables above, which count the frames that a viewer showed on its screen.
+- Each value is the median of 3 runs of 6 seconds. Results of the same desktop differed by up to 30 % between test rounds.
 
-**Full-page browser animation**, limited to 60 FPS: most Linux desktops reach 50 to 60 FPS. See the [desktop comparison](/slipstream/host/linux-desktops/#comparison). This test is more demanding because the browser redraws every pixel.
+COSMIC draws rounded corners, shadows and window borders with OpenGL effects that are slow without a GPU.
+
+Programs can be slower than the desktop. Firefox draws a full-page animation with 50 to 60 FPS on these VMs, because it also has to draw every pixel on the CPU.
 
 ## Find the bottleneck
 

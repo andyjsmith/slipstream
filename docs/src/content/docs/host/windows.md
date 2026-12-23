@@ -5,7 +5,7 @@ description: Install and configure the Windows host, including access rules and 
 
 ## Install
 
-Run `slip-host-…-setup.exe` on 64-bit Windows 10 or 11 and select the components:
+Run `slip-host-…-setup.exe` on Windows 10 or 11 (x86-64) and select the components:
 
 | Component | Description |
 | --- | --- |
@@ -21,7 +21,7 @@ The installer is not signed yet. If Windows shows a warning, select **More info*
 Run the installer as administrator with `/S`. Use `/D` to set the install folder.
 
 ```bat
-slip-host-0.1.0-setup.exe /S
+slip-host-0.2.0-setup.exe /S
 ```
 
 ## Session sharing

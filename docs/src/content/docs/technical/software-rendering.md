@@ -9,16 +9,16 @@ These optimizations only apply to window managers in Slipstream sessions that us
 
 | Desktop | Test | Before | After |
 | --- | --- | --- | --- |
-| KDE | Full-page animation | 27 FPS | 57 FPS |
+| KDE | Full-page animation in Firefox | 27 FPS | 57 FPS |
 | KDE | Dragging a window | 56 FPS | 170 FPS |
-| GNOME | Full-page animation | 49 FPS | 59 FPS |
+| GNOME | Full-page animation in Firefox | 49 FPS | 59 FPS |
 | GNOME | Dragging a window | 75 FPS | 161 to 168 FPS |
-| Cinnamon | Full-page animation | 29 FPS | 50 to 54 FPS |
-| COSMIC | Full-page animation | 42 FPS | 55 FPS |
+| Cinnamon | Full-page animation in Firefox | 29 FPS | 50 to 54 FPS |
+| COSMIC | Full-page animation in Firefox | 42 FPS | 55 FPS |
 | COSMIC | CPU usage when idle | 109 % | 5 % |
-| niri | Full-page animation | 34 FPS | 39 FPS |
+| niri | Full-page animation in Firefox | 34 FPS | 39 FPS |
 
-Measured at 1080p with 4 CPUs, at different times and with different software versions. The [desktop comparison](/slipstream/host/linux-desktops/#comparison) has newer results.
+Measured at 1080p with 4 CPUs, at different times and with different software versions. The [desktop comparison](/slipstream/host/linux-desktops/#comparison) has newer results with a faster test program.
 
 ## Mesa's fast path
 

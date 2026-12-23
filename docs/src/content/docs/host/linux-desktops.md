@@ -9,21 +9,21 @@ For the tested distributions and versions, see [Compatibility](/slipstream/host/
 
 ## Comparison
 
-| Desktop | Session type | Screens | *Text size* setting | [Existing local sessions](/slipstream/host/local-desktop/) | Browser animation |
+| Desktop | Session type | Screens | *Text size* setting | [Existing local sessions](/slipstream/host/local-desktop/) | Scrolling |
 | --- | --- | --- | --- | --- | --- |
-| GNOME | Wayland | 4 | Yes | Yes | 55 FPS |
-| KDE Plasma | Wayland | 4 | Yes | Yes | 51 FPS |
-| XFCE | X11 | 4 | Yes | Yes | 59 FPS |
-| MATE | X11 | 4 | Yes | Not tested | 60 FPS |
-| Cinnamon | X11 | 4 | Text only | Not tested | 50 to 54 FPS |
-| LXDE, LXQt | X11 | 4 | Text only | Not tested | 60 FPS |
-| Sway | Nested Wayland | 1 | Yes | No | 59 FPS |
-| Budgie | Nested Wayland | 1 | No | No | 59 FPS |
-| labwc | Nested Wayland | 1 | No | No | 56 FPS |
-| COSMIC | Nested Wayland | 1 | No | No | 54 to 55 FPS |
-| niri | Nested Wayland | 1 | Yes | No | 37 to 39 FPS |
+| GNOME | Wayland | 4 | Yes | Yes | 197 FPS |
+| KDE Plasma | Wayland | 4 | Yes | Yes | 188 FPS |
+| XFCE | X11 | 4 | Yes | Yes | 160 FPS |
+| MATE | X11 | 4 | Yes | Not tested | 191 FPS |
+| Cinnamon | X11 | 4 | Text only | Not tested | 141 FPS |
+| LXDE, LXQt | X11 | 4 | Text only | Not tested | 224 FPS |
+| Sway | Nested Wayland | 1 | Yes | No | 211 FPS |
+| Budgie | Nested Wayland | 1 | No | No | 210 FPS |
+| labwc | Nested Wayland | 1 | No | No | 209 FPS |
+| COSMIC | Nested Wayland | 1 | No | No | 46 FPS |
+| niri | Nested Wayland | 1 | Yes | No | 130 FPS |
 
-*Browser animation* is a full-page animation in Firefox at 1080p, with the viewer limited to 60 FPS, on a VM with 4 CPUs and no GPU. Dragging windows reaches 157 to 170 FPS on GNOME, KDE and XFCE.
+*Scrolling* is the frame rate of a program that scrolls text in a 1200×700 window, at 1080p on a VM with 4 CPUs and no GPU. For dragging windows and for the test setup, see [Performance](/slipstream/host/performance/#frame-rate-by-desktop).
 
 **Recommendation**: use XFCE for the lowest CPU usage. Use GNOME or KDE if you connect from a high-DPI display, because they scale to any size.
 
@@ -31,7 +31,7 @@ Other desktops in `/usr/share/xsessions` or `/usr/share/wayland-sessions` may al
 
 ## GNOME
 
-**Requirements**: GNOME 45 or newer on Wayland, PipeWire and WirePlumber. No graphics device is needed.
+**Requirements**: GNOME 43 or newer on Wayland, PipeWire and WirePlumber. No graphics device is needed.
 
 - An orange screen sharing button appears in the top bar while you are connected. Clicking it stops sharing. You can reconnect from the viewer.
 - GNOME starts in the Activities overview. Press Esc or select a window to close it.
@@ -54,7 +54,7 @@ sudo modprobe vgem && echo vgem | sudo tee /etc/modules-load.d/vgem.conf
 
 This is slower: dragging windows reaches 74 FPS instead of 170.
 
-- **Plasma 5** has no interface for input on Wayland. Slipstream starts it on X11 instead (newer than release 0.1.0).
+- **Plasma 5** has no interface for input on Wayland. Slipstream starts it on X11 instead.
 - **`kscreen-doctor`** is needed to change the screen size and refresh rate. Minimal installations of Debian and Ubuntu do not have it. Install the package `libkscreen-bin`.
 - **Screen sharing permission** is granted to the host automatically in Slipstream sessions.
 - **Screen locking** is disabled in Slipstream sessions.
@@ -84,7 +84,8 @@ These desktops do not support virtual screens that can be captured. Slipstream r
 
 - Only one screen is supported.
 - **Sway, labwc and Budgie** use the `pixman` renderer by default. Set `WLR_RENDERER` to change it.
-- **niri** is slower than the others because it redraws the screen about twice for each change.
+- **COSMIC** is the slowest desktop without a GPU. Its rounded corners, shadows and window borders take most of the time.
+- **niri** is slower than the others except COSMIC because it redraws the screen about twice for each change.
 
 ## Distributions
 
@@ -92,8 +93,7 @@ These desktops do not support virtual screens that can be captured. Slipstream r
 | --- | --- |
 | **Fedora** | The package includes an SELinux module. Open the port in `firewalld` |
 | **Ubuntu** | Firefox is a snap. It may not start if the user has [another session open](#multiple-sessions-for-one-user) |
-| **Debian** | On Debian 12, GNOME is too old. Use XFCE or KDE |
-| **AlmaLinux 10**, **openSUSE Tumbleweed** | Use the Fedora package. On openSUSE, it needs a build newer than release 0.1.0 |
+| **AlmaLinux 10**, **openSUSE Tumbleweed** | Use the Fedora package |
 | **Others** | No package is available. [Build from source](/slipstream/technical/building/) and install the files listed in `crates/host/Cargo.toml` |
 
 ## Multiple sessions for one user

@@ -47,8 +47,8 @@ sudo ufw allow 47800/udp
 
 | System | File | Notes |
 | --- | --- | --- |
-| Windows | `slip-viewer-…-setup.exe` | Not signed yet |
-| Linux | `slip-viewer-…-x86_64.AppImage` | Make it executable before running it |
+| Windows | `slip-viewer-…-setup.exe` | Use the file with `arm64` in its name for Windows on Arm. Not signed yet |
+| Linux | `slip-viewer-….AppImage` | `x86_64` for Intel and AMD, `aarch64` for Arm. Make it executable before running it |
 | macOS | `slip-viewer-….dmg` | Use `arm64` for Apple silicon and `x86_64` for Intel. Not signed yet: allow it under *System Settings > Privacy & Security* |
 
 ```bash

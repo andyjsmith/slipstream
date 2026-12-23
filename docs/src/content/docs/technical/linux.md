@@ -20,7 +20,7 @@ The Wayland socket is named `wayland-7`, because sandboxes only allow access to 
 `gnome-shell --headless` starts without any screens. The host uses Mutter's D-Bus interfaces, as GNOME's built-in remote desktop does:
 
 - `org.gnome.Mutter.ScreenCast` with **RecordVirtual** creates virtual monitors. The PipeWire stream format sets the monitor size, so the host renegotiates the format to resize it.
-- `org.gnome.Mutter.RemoteDesktop` provides input through **libei** and clipboard access.
+- `org.gnome.Mutter.RemoteDesktop` provides input through **libei** and clipboard access. GNOME before version 45 has no libei, so input uses the D-Bus methods of the same interface.
 - `org.gnome.Mutter.DisplayConfig` sets monitor positions and scale.
 
 The host does not use the portal, so there is no permission dialog. On Ubuntu, the session uses GNOME's `ubuntu` mode if it is installed.

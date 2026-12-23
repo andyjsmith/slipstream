@@ -33,13 +33,14 @@ For these, use software that is made for game streaming:
 
 | | Host | Viewer |
 | --- | --- | --- |
-| Windows 10 and 11 (64-bit) | Yes | Yes |
+| Windows 10 and 11 (x86-64) | Yes | Yes |
+| Windows 11 on Arm | No | Yes, but only the build is tested |
 | Fedora | Yes | Yes |
 | Debian and Ubuntu | Yes | Yes |
 | macOS 12 or newer | No | Yes, but only the build is tested |
 | Proxmox VE | Yes, for VM consoles (tested on 9.3) | No |
 
-All packages are for x86-64. The macOS viewer is also available for Apple silicon.
+Packages are available for x86-64 and arm64. The Windows host and the Proxmox VE package are x86-64 only.
 
 See [Compatibility](/slipstream/host/compatibility/) for the tested versions, desktops and hypervisors.
 
@@ -50,7 +51,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Up to four monitors, resized to match the viewer
 - Uncompressed audio from the host
 - Shared text clipboard
-- Microphone, printers and USB devices of the local computer, on Linux hosts (newer than release 0.1.0)
+- Microphone, printers and USB devices of the local computer, on Linux hosts
 - Automatic reconnect
 
 ## Limitations
@@ -67,4 +68,4 @@ See the [roadmap](/slipstream/project/roadmap/) for the full list.
 
 ## Version compatibility
 
-The host and viewer do not need to be the same release, but they must use the same protocol version. Release 0.1 uses protocol version 5. If the versions do not match, the viewer shows both and tells you which side to update.
+The host and viewer do not need to be the same release, but they must use the same protocol version. If the versions do not match, the viewer shows both and tells you which side to update.

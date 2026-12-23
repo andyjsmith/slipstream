@@ -25,7 +25,8 @@ In approximate order of priority:
 
 - **GNOME and KDE**: 55 and 51 FPS in a full-page Firefox animation on Fedora 44 with 4 CPUs and no GPU. On GNOME, Firefox's window has no alpha channel (`XRGB`), and Mesa converts every pixel on GNOME's main thread instead of using its fast path. KDE probably has the same problem, but this is not confirmed.
 - **KDE in WSL** (the demo environment) renders each frame twice, because reading DMA-BUFs is too slow there.
-- **niri**: 37 to 39 FPS, because it redraws the screen about twice for each change when nested.
+- **niri**: 37 to 39 FPS in the same animation, because it redraws the screen about twice for each change when nested.
+- **COSMIC**: 46 FPS when scrolling and 36 FPS when dragging a window. Its rounded corners, shadows and window borders are slow without a GPU.
 - **Windows without the virtual display**: 15 to 37 FPS, limited by the read speed of emulated graphics cards.
 
 ## Needs more testing

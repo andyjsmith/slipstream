@@ -3,10 +3,6 @@ title: Microphone, printers and USB
 description: Use the local microphone, printer and USB devices on the remote desktop.
 ---
 
-:::note
-These features are newer than release 0.1.0. Both the host and the viewer need them. For other hosts, the viewer hides these settings.
-:::
-
 All of these are off by default. Turn them on in the viewer's settings under **Devices**.
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |

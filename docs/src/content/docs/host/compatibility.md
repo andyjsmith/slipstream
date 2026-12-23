@@ -14,7 +14,7 @@ This page lists what has been tested, and the result. For requirements and known
 | ❌ | Tested, does not work |
 | ? | Not tested |
 
-All Linux tests ran in virtual machines without a GPU. Each test logged in from a viewer at 1920x1080, checked the picture, and used the mouse or keyboard.
+All Linux tests ran in virtual machines without a GPU. All rows are x86-64 unless marked arm64. Each test logged in from a viewer at 1920x1080, checked the picture, and used the mouse or keyboard.
 
 - **New session**: the viewer logs in and Slipstream starts a virtual session.
 - **Local session**: the user is already logged in at the computer, and the viewer [takes over that session](/slipstream/host/local-desktop/).
@@ -32,43 +32,29 @@ All Linux tests ran in virtual machines without a GPU. Each test logged in from 
 | | KDE Plasma 6 | Wayland | SDDM | ✅ | ✅ |
 | **AlmaLinux 10** | GNOME 47 | Wayland | GDM | ✅ | ✅ |
 | **Ubuntu 26.04** | GNOME 50 | Wayland | GDM | ✅ | ? |
-| | KDE Plasma 6 | Wayland | SDDM | ✅ | ✅ [1] |
-| **Ubuntu 24.04** | GNOME 46 | Wayland | GDM | ✅ [1] | ✅ [1] |
-| | KDE Plasma 5.27 | X11 | SDDM | ✅ [1] | ❌ On Wayland. ? on X11 |
+| | KDE Plasma 6 | Wayland | SDDM | ✅ | ✅ |
+| **Ubuntu 24.04** | GNOME 46 | Wayland | GDM | ✅ | ✅ |
+| | KDE Plasma 5.27 | X11 | SDDM | ✅ | ❌ On Wayland. ? on X11 |
 | | XFCE | X11 | LightDM | ✅ | ✅ |
+| **Ubuntu 24.04 (arm64)** | XFCE, MATE | X11 | None | ✅ | ? |
 | **Ubuntu 22.04** | XFCE | X11 | LightDM | ✅ | ✅ |
-| | KDE Plasma 5.24 | X11 | SDDM | ✅ [1] | ❌ On Wayland. ? on X11 |
+| | KDE Plasma 5.24 | X11 | SDDM | ✅ | ❌ On Wayland. ? on X11 |
 | **Debian 13** | GNOME 48 | Wayland | GDM | ✅ | ✅ |
-| | KDE Plasma 6.3 | Wayland | SDDM | ✅ [1] | ✅ |
+| | KDE Plasma 6.3 | Wayland | SDDM | ✅ | ✅ |
 | | XFCE | X11 | LightDM | ✅ | ✅ |
-| **Debian 12** | GNOME 43 | Wayland | GDM | ❌ | ❌ |
-| | KDE Plasma 5.27 | X11 | SDDM | ✅ [1] | ❌ On Wayland. ? on X11 |
+| **Debian 12** | GNOME 43 | Wayland | GDM | ✅ | ✅ |
+| | KDE Plasma 5.27 | X11 | SDDM | ✅ | ❌ On Wayland. ? on X11 |
 | | XFCE | X11 | LightDM | ✅ | ✅ |
-| **openSUSE Tumbleweed** | KDE Plasma 6 | Wayland | None | ✅ [1] | ? |
-| | XFCE | X11 | LightDM | ✅ [1] | ✅ [1] |
+| **openSUSE Tumbleweed** | KDE Plasma 6 | Wayland | None | ✅ | ? |
+| | XFCE | X11 | LightDM | ✅ | ✅ |
 
-[1] Needs a build newer than release 0.1.0.
-
-GNOME needs version 45 or newer, and KDE on Wayland needs Plasma 6. Older versions have no interface for keyboard and mouse input. On systems with Plasma 5, Slipstream starts Plasma on X11 instead.
+KDE on Wayland needs Plasma 6, because older versions have no interface for keyboard and mouse input. On systems with Plasma 5, Slipstream starts Plasma on X11 instead.
 
 Other distributions, including Arch Linux, RHEL 9, Linux Mint and Alpine, are not tested. There are no packages for Arch Linux and Alpine.
 
 ## Frame rate by desktop
 
-Measured on Fedora 44 at 1080p in a VM with 4 CPUs and no GPU. For other measurements and for a comparison with RDP and VNC, see [Performance](/slipstream/host/performance/).
-
-| Desktop | Session type | Browser animation, viewer limited to 60 FPS |
-| --- | --- | --- |
-| MATE | X11 | 60 FPS |
-| LXDE, LXQt | X11 | 60 FPS |
-| XFCE | X11 | 59 FPS |
-| Budgie, Sway | Nested Wayland | 59 FPS |
-| labwc | Nested Wayland | 56 FPS |
-| GNOME | Wayland | 55 FPS |
-| COSMIC | Nested Wayland | 54 to 55 FPS |
-| Cinnamon | X11 | 50 to 54 FPS |
-| KDE Plasma | Wayland | 51 FPS |
-| niri | Nested Wayland | 37 to 39 FPS |
+Every tested desktop except COSMIC is well above 60 FPS at 1080p on 4 CPUs without a GPU. See [Performance](/slipstream/host/performance/#frame-rate-by-desktop) for the numbers.
 
 ## Windows hosts
 
@@ -103,7 +89,9 @@ The host runs inside the VM, so most hypervisors work without any setup. The exc
 | System | Result |
 | --- | --- |
 | Windows 11 | ✅ |
+| Windows 11 on Arm | ? Starts, but has not been used |
 | Windows 10 | ? |
 | Linux on X11 | ✅ Fedora 44 |
 | Linux on Wayland | ? |
+| Linux on arm64 | ? Builds, but has not been run |
 | macOS 12 or newer | ? Builds, but has not been run |

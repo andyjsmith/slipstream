@@ -25,7 +25,7 @@ Both sides offer these ALPN names, in this order:
 | `slip/5` | Protocol version 5 |
 | `slip-version` | Fallback if there is no common version |
 
-If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `5 0.1.0`. This mechanism stays the same in all protocol versions. Hosts built before December 22, 2026 do not support it and fail the handshake with the TLS alert `no_application_protocol`.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `5 0.2.0`. This mechanism stays the same in all protocol versions.
 
 ## Message encoding
 
@@ -119,7 +119,7 @@ Only allowed if `slip/5+devices` was negotiated. The host sends `Accepts` after 
 | 3 | Error | Reconnect |
 | 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
 | 5 | Access is no longer allowed | Show the reason and stop |
-| 6 | No common protocol version. The reason contains the host's version, such as `5 0.1.0` | Show which side to update |
+| 6 | No common protocol version. The reason contains the host's version, such as `5 0.2.0` | Show which side to update |
 
 If the connection is lost without a close code, reconnect with the same credentials.
 

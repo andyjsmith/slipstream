@@ -27,6 +27,8 @@ Slipstream is made for virtual machines and servers. For game streaming, or if t
 | macOS | | `….dmg` (not signed: allow it under Privacy & Security) |
 | Proxmox VE | `slip-proxmox_….deb` ([setup](https://andyjsmith.github.io/slipstream/host/proxmox/)) | |
 
+The Linux host, the Linux viewer and the Windows viewer are also available for arm64.
+
 The host runs as a service. To connect, enter the host's name in the viewer and log in with an account on the host. See the
 [quick start](https://andyjsmith.github.io/slipstream/start/quick-start/).
 
@@ -34,9 +36,9 @@ The host runs as a service. To connect, enter the host's name in the viewer and 
 
 At 1080p on a VM with 4 CPUs and no GPU:
 
-- Dragging a window, limited to 165 FPS: KDE 170 FPS, GNOME 161–168, XFCE 157.
-- Full-page Firefox animation, limited to 60 FPS: most Linux desktops 50–60, niri 37–39
-  ([full comparison](https://andyjsmith.github.io/slipstream/host/linux-desktops/#comparison)).
+- Dragging a window: KDE 205 FPS, GNOME 189, XFCE 186, COSMIC 36.
+- Scrolling text: most Linux desktops 130–225 FPS, COSMIC 46
+  ([all desktops](https://andyjsmith.github.io/slipstream/host/performance/#frame-rate-by-desktop)).
 
 ## Development
 

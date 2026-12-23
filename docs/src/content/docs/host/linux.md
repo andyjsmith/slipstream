@@ -29,7 +29,7 @@ sudo ufw allow 47800/udp
 
 ### Requirements
 
-- An x86-64 distribution with systemd and PAM. See the [tested distributions](/slipstream/host/compatibility/). The packages are built on Fedora 44 and Debian 12.
+- A distribution for x86-64 or arm64 with systemd and PAM. See the [tested distributions](/slipstream/host/compatibility/). The packages are built on Fedora 44 and Debian 12.
 - At least one desktop environment.
 - PipeWire and WirePlumber, for audio and for screen capture on GNOME and KDE. The package installs them as dependencies.
 - Xvfb and xauth, for all desktops except GNOME and KDE. The package recommends them. If your system does not install recommended packages, install them manually:

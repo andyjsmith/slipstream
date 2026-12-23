@@ -41,7 +41,9 @@ driver\build.ps1 -Out dist\display
 | `packaging/windows.sh` | Windows installers (requires NSIS) |
 | `packaging/library.sh` | libslipstream archives |
 
-These scripts expect the tools and paths set up in `.github/workflows/ci.yml`. The workflow builds all packages for each change. To create a release, push a tag `v…` that matches the version in `Cargo.toml`.
+These scripts expect the tools and paths set up in `.github/workflows/ci.yml`. The workflow builds all packages for each change. Linux packages are built for the processor they are built on. The workflow uses GitHub's arm64 machines for the arm64 packages and for the Windows on Arm viewer.
+
+To create a release, push a tag `v…` that matches the version in `Cargo.toml`.
 
 ## Tests
 
