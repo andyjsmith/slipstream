@@ -1,6 +1,6 @@
 ---
 title: Building from source
-description: Build, package, test and benchmark Slipstream.
+description: Build, package, test, and benchmark Slipstream.
 ---
 
 All source code is in [one repository](https://github.com/andyjsmith/slipstream). Most of it is written in Rust. Most builds run in containers with the required dependencies.
@@ -36,7 +36,7 @@ driver\build.ps1 -Out dist\display
 | Command | Output |
 | --- | --- |
 | `packaging/linux.sh deb`, `packaging/linux.sh rpm` | Host packages and the Proxmox package |
-| `packaging/appimage.sh` | Linux viewer |
+| `packaging/appimage.sh` | Linux viewer: AppImage, `.deb` and `.rpm` |
 | `packaging/mac.sh` | macOS viewer |
 | `packaging/windows.sh` | Windows installers (requires NSIS) |
 | `packaging/library.sh` | libslipstream archives |

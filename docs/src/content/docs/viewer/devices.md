@@ -1,9 +1,9 @@
 ---
-title: Microphone, printers and USB
-description: Use the local microphone, printer and USB devices on the remote desktop.
+title: Microphone, printers, and USB
+description: Use the local microphone, printer, and USB devices on the remote desktop.
 ---
 
-All of these are off by default. Turn them on in the viewer's settings under **Devices**.
+All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are below the monitor options, and are only shown if the host supports them:
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@ The viewer records only while a program on the remote desktop is recording. A re
 
 The host adds this printer when the service starts, if CUPS is running. If no viewer with a printer is connected, the document stays on hold in the queue. Connect, then release it with `lp -i JOB -H resume`.
 
-Paper size, orientation and copies are chosen on the remote desktop. Other printer options, such as trays and two-sided printing, use the defaults of the local printer. The size limit is 512 MB for each document.
+Paper size, orientation, and copies are chosen on the remote desktop. Other printer options, such as trays and two-sided printing, use the defaults of the local printer. The size limit is 512 MB for each document.
 
 ## USB devices
 
@@ -73,7 +73,7 @@ sudo usbip bind -b 1-4
 
 Then connect with the viewer, open the settings and select the device under **USB devices**. The local computer cannot use the device while it is attached. Clear the checkbox to get it back. `--usb 1-4` attaches a device when the viewer starts.
 
-- Serial adapters, security keys and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
+- Serial adapters, security keys, and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
 - Devices that need constant timing, such as webcams and sound cards, may not work well over slow networks.
 - The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
 

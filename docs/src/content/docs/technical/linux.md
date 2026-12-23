@@ -1,6 +1,6 @@
 ---
 title: Linux internals
-description: How the Linux host runs virtual sessions and accesses screens, input and audio.
+description: How the Linux host runs virtual sessions and accesses screens, input, and audio.
 ---
 
 Linux has no common interface for virtual sessions or screen sharing. Slipstream uses three: GNOME's, KDE's, and X11 for all other desktops.
@@ -9,9 +9,9 @@ Linux has no common interface for virtual sessions or screen sharing. Slipstream
 
 ## User session
 
-If the user has no graphical session, the virtual session uses the user's own D-Bus session bus, audio server and systemd instance. It starts `graphical-session.target` through a small unit, because many desktop services require it. Session variables are passed to systemd and D-Bus and removed at the end, so they do not affect a later local login.
+If the user has no graphical session, the virtual session uses the user's own D-Bus session bus, audio server, and systemd instance. It starts `graphical-session.target` through a small unit, because many desktop services require it. Session variables are passed to systemd and D-Bus and removed at the end, so they do not affect a later local login.
 
-If the user already has a graphical session, the virtual session uses a private D-Bus session bus (`dbus-run-session`), runtime directory and PipeWire instance.
+If the user already has a graphical session, the virtual session uses a private D-Bus session bus (`dbus-run-session`), runtime directory, and PipeWire instance.
 
 The Wayland socket is named `wayland-7`, because sandboxes only allow access to sockets with this naming pattern.
 
@@ -33,7 +33,7 @@ When the user clicks the stop button in the top bar, Mutter ends the screen cast
 
 - The first screen and input use the **portal** (ScreenCast and RemoteDesktop) with libei. To avoid the permission dialog, the session script adds a permission for `io.github.slipstream.Host` to the portal's permission store.
 - Additional screens use KWin's `zkde_screencast_unstable_v1` protocol, which can create virtual outputs. KWin only offers it to programs whose desktop file requests it. KWin reads the desktop file at startup, so it must be installed before the session starts.
-- `kscreen-doctor` sets the size, position and scale of outputs.
+- `kscreen-doctor` sets the size, position, and scale of outputs.
 
 KWin provides frames as DMA-BUFs or in shared memory. With DMA-BUFs, KWin only redraws changed areas. With shared memory, it renders each frame a second time. The host measures the DMA-BUF read speed and uses shared memory if reading is too slow.
 
@@ -54,7 +54,7 @@ Some desktops set the maximum screen size at startup. The host restores the requ
 
 ## Other Wayland desktops
 
-COSMIC, Sway, labwc, Budgie and niri do not support virtual screens that can be captured. They can run nested in a window. Slipstream runs them as the only window on an Xvfb screen and captures it like any other X11 session. The host resizes the window with the screen and gives it keyboard focus. Clipboard access uses Wayland inside the nested session.
+COSMIC, Sway, labwc, Budgie, and niri do not support virtual screens that can be captured. They can run nested in a window. Slipstream runs them as the only window on an Xvfb screen and captures it like any other X11 session. The host resizes the window with the screen and gives it keyboard focus. Clipboard access uses Wayland inside the nested session.
 
 niri is started directly instead of through its session script, because the script would start it as a systemd service without access to the X11 display.
 
@@ -70,7 +70,7 @@ To use an [existing local session](/slipstream/host/local-desktop/), the host tu
 
 GNOME 50 leaves the last frame visible on the monitor when no physical monitor is in use. The host turns power saving on and off once to clear it. The host also checks every second whether a physical monitor was enabled, for example after it was plugged in, and turns it off again.
 
-The host locks the session through logind first. XFCE, Cinnamon and MATE do not always respond to logind, so the host then tries their own lock commands. To check that the session is locked, it reads logind's `LockedHint`, or on X11 tests whether another program has grabbed the keyboard.
+The host locks the session through logind first. XFCE, Cinnamon, and MATE do not always respond to logind, so the host then tries their own lock commands. To check that the session is locked, it reads logind's `LockedHint`, or on X11 tests whether another program has grabbed the keyboard.
 
 ## Virtual machines
 

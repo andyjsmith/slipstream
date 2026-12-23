@@ -7,9 +7,9 @@ and targets at least 60 FPS at 1080p using only the CPU. This is an alpha releas
 
 - **Hosts**: Linux (most desktop environments, on Wayland and X11), Windows 10 and 11, and
   [Proxmox VM consoles](https://andyjsmith.github.io/slipstream/host/proxmox/) without software in the VM
-- **Viewer**: Windows, Linux and macOS, with hardware video decoding
+- **Viewer**: Windows, Linux, and macOS, with hardware video decoding
 - **Video**: H.264, encoded on the CPU with x264. Areas that stop changing are sent again as lossless pixels
-- **Other features**: up to four monitors, uncompressed audio, shared text clipboard and automatic reconnect
+- **Other features**: up to four monitors, uncompressed audio, shared text clipboard, and automatic reconnect
 - **Network**: one UDP port (47800), encrypted with QUIC and TLS 1.3
 
 Slipstream is made for virtual machines and servers. For game streaming, or if the host has a GPU,
@@ -22,12 +22,13 @@ Slipstream is made for virtual machines and servers. For game streaming, or if t
 | | Host | Viewer |
 | --- | --- | --- |
 | Windows | `slip-host-…-setup.exe` | `slip-viewer-…-setup.exe` |
-| Debian, Ubuntu (tested on 26.04) | `slip-host_….deb` | `….AppImage` |
-| Fedora (tested on 44) | `slip-host-….rpm` | `….AppImage` |
+| Debian, Ubuntu (tested on 26.04) | `slip-host_….deb` | `slip-viewer_….deb` |
+| Fedora (tested on 44) | `slip-host-….rpm` | `slip-viewer-….rpm` |
+| Other Linux distributions | | `slip-viewer-….AppImage` |
 | macOS | | `….dmg` (not signed: allow it under Privacy & Security) |
 | Proxmox VE | `slip-proxmox_….deb` ([setup](https://andyjsmith.github.io/slipstream/host/proxmox/)) | |
 
-The Linux host, the Linux viewer and the Windows viewer are also available for arm64.
+The Linux host, the Linux viewer, and the Windows viewer are also available for arm64.
 
 The host runs as a service. To connect, enter the host's name in the viewer and log in with an account on the host. See the
 [quick start](https://andyjsmith.github.io/slipstream/start/quick-start/).
@@ -56,6 +57,6 @@ See the documentation for the [architecture](https://andyjsmith.github.io/slipst
 
 - The host is licensed under [GPL-2.0-or-later](LICENSE-GPL), because it contains x264. This covers `crates/host`,
   `crates/gnome-gl`, `crates/smithay-gl`, `driver`, and `packaging/kwin-shaders`, which is adapted from KWin.
-- Everything else is licensed under the [MIT license](LICENSE-MIT), including the protocol, viewer and libslipstream.
+- Everything else is licensed under the [MIT license](LICENSE-MIT), including the protocol, viewer, and libslipstream.
 - On Linux and macOS, the viewer and libslipstream contain FFmpeg's H.264 decoder, licensed under LGPL 2.1 or later.
   `docker/ffmpeg.sh` downloads and builds its source.

@@ -1,6 +1,6 @@
 ---
 title: Windows internals
-description: The Windows service, capture, input and the display driver.
+description: The Windows service, capture, input, and the display driver.
 ---
 
 ## Service
@@ -15,7 +15,7 @@ Running as SYSTEM gives the host access to the secure desktop, which shows the l
 
 ## Capture and input
 
-- **Screen**: Desktop Duplication, including the list of changed areas. Display mode changes, the lock screen and UAC prompts end a duplication session, and the host then creates a new one.
+- **Screen**: Desktop Duplication, including the list of changed areas. Display mode changes, the lock screen, and UAC prompts end a duplication session, and the host then creates a new one.
 - **Input**: `SendInput` with scan codes.
 - **Audio**: WASAPI loopback capture of the default output device.
 - **Login**: `LogonUser` with a network logon.
@@ -24,7 +24,7 @@ Running as SYSTEM gives the host access to the secure desktop, which shows the l
 
 `driver/` contains an indirect display driver (IddCx). It runs in user mode, so a driver error cannot crash Windows.
 
-The driver provides four monitors. The host controls it with a single request that contains the screen number, width, height and refresh rate. A width of 0 turns the screen off. Only SYSTEM and administrators can send this request. The driver discards the frames it receives, because the host captures the desktop with Desktop Duplication.
+The driver provides four monitors. The host controls it with a single request that contains the screen number, width, height, and refresh rate. A width of 0 turns the screen off. Only SYSTEM and administrators can send this request. The driver discards the frames it receives, because the host captures the desktop with Desktop Duplication.
 
 All four monitors are always connected, even when unused. Windows rearranges its displays when a monitor is connected or removed. Resizing connected monitors avoids this.
 

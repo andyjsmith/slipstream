@@ -45,6 +45,8 @@ jobs:
           name: "viewer-linux${{ matrix.cpu }}"
           path: |
             dist/*.AppImage
+            dist/slip-viewer*.deb
+            dist/slip-viewer*.rpm
             dist/*.tar.gz
           if-no-files-found: error
   viewer-mac:
@@ -125,4 +127,24 @@ jobs:
           & "$env:ProgramFiles\Slipstream\viewer\slip-viewer.exe" --version
           Start-Process "$env:ProgramFiles\Slipstream\viewer\uninstall.exe" -ArgumentList '/S', "_?=$env:ProgramFiles\Slipstream\viewer" -Wait
           if ((Test-Path HKLM:\Software\Classes\.slipstream) -or (Test-Path HKLM:\Software\Classes\Slipstream.Connection)) { throw 'still registered' }
+          exit 0
+      - name: The host listens on another port, also after an update
+        run: |
+          $setup = (Get-ChildItem dist -Recurse -Filter 'slip-host-*-setup.exe' | Where-Object Name -NotLike '*arm64*').FullName
+          $exe = "$env:ProgramFiles\Slipstream\host\slip-host.exe"
+          function Check($port) {
+            foreach ($i in 1..30) { if (Get-NetUDPEndpoint -LocalPort $port -ErrorAction Ignore) { break }; Start-Sleep 1 }
+            (Get-CimInstance Win32_Service -Filter "Name='Slipstream'").PathName
+            Get-NetUDPEndpoint -LocalPort $port | Out-String
+            $rule = Get-NetFirewallRule -DisplayName 'Slipstream host'
+            if (($rule | Get-NetFirewallPortFilter).LocalPort -ne 'Any') { throw 'the firewall rule is for one port' }
+            if (($rule | Get-NetFirewallApplicationFilter).Program -ne $exe) { throw 'the firewall rule is for another program' }
+          }
+          Start-Process $setup -ArgumentList '/S' -Wait
+          Check 47800
+          & $exe --install-service --port 48123 --fps 90
+          Check 48123
+          Start-Process $setup -ArgumentList '/S' -Wait
+          Check 48123
+          if ((Get-CimInstance Win32_Service -Filter "Name='Slipstream'").PathName -notlike '*"--port" "48123" "--fps" "90"*') { throw 'the options are gone' }
           exit 0

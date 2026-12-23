@@ -23,7 +23,7 @@ On Linux, set service options with `SLIP_OPTIONS` in `/etc/default/slip-host`. O
 | Option | Default | Description |
 | --- | --- | --- |
 | `--bind ADDRESS` | `0.0.0.0` | Address to listen on. The default is all IPv4 addresses |
-| `--port N` | 47800 | UDP port |
+| `--port N` | 47800 | UDP port. See [Change the port](#change-the-port) |
 | `--config-dir FOLDER` | See below | Folder for the certificate and keys |
 | `--show-key` | | Print the fingerprint and pairing key, then exit. As root or administrator, prints the service's |
 | `--no-login` | off | Accept only the pairing key. Not available for the Linux service |
@@ -38,6 +38,30 @@ Default folders for the certificate and keys:
 | Windows, started manually | `%APPDATA%\slip-host` |
 
 The folder contains `host.crt`, `host.key` and `token`. Keep `host.key` and `token` secret. To keep the same fingerprint after reinstalling a host, back up and restore this folder.
+
+### Change the port
+
+This example uses port 5000.
+
+**Linux**: add the port to `SLIP_OPTIONS` in `/etc/default/slip-host`:
+
+```ini
+SLIP_OPTIONS=--port 5000
+```
+
+Then restart the service, which ends all sessions, and open UDP port 5000 in the firewall if one is enabled:
+
+```bash
+sudo systemctl restart slip-host
+```
+
+**Windows**: run this command as administrator. Include any other options you use, because it replaces all of them. The firewall rule of the installer allows every port.
+
+```bat
+"C:\Program Files\Slipstream\host\slip-host.exe" --install-service --port 5000
+```
+
+**Viewer**: add the port to the address, such as `myserver:5000`. This also works in links (`slip://myserver:5000`), in connection files, and for VMs on a Proxmox node (`node:5000/101`).
 
 ## Linux only
 

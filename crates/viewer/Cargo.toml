@@ -39,3 +39,45 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [build-dependencies]
 embed-resource = "3"
+
+# packaging/appimage.sh builds both packages from the AppImage's program. It loads the libraries for windows by itself, so
+# they are named here.
+[package.metadata.deb]
+maintainer = "Slipstream contributors"
+extended-description = "Shows and controls the desktop of a computer that runs the Slipstream host."
+depends = "$auto, libdbus-1-3, libegl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+recommends = "libgl1-mesa-dri, mesa-vulkan-drivers, shared-mime-info, desktop-file-utils, xdg-desktop-portal"
+section = "net"
+assets = [
+    ["target/release/slip-viewer", "usr/bin/", "755"],
+    ["../../packaging/slip-viewer.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/slip-viewer.xml", "usr/share/mime/packages/", "644"],
+    ["../../packaging/icon.png", "usr/share/icons/hicolor/512x512/apps/slip-viewer.png", "644"],
+    ["../../LICENSE-MIT", "usr/share/doc/slip-viewer/copyright", "644"],
+    ["/opt/ffmpeg/COPYING.LGPLv2.1", "usr/share/doc/slip-viewer/LICENSE-FFMPEG", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/slip-viewer", dest = "/usr/bin/slip-viewer", mode = "755" },
+    { source = "../../packaging/slip-viewer.desktop", dest = "/usr/share/applications/slip-viewer.desktop", mode = "644" },
+    { source = "../../packaging/slip-viewer.xml", dest = "/usr/share/mime/packages/slip-viewer.xml", mode = "644" },
+    { source = "../../packaging/icon.png", dest = "/usr/share/icons/hicolor/512x512/apps/slip-viewer.png", mode = "644" },
+    { source = "../../LICENSE-MIT", dest = "/usr/share/licenses/slip-viewer/LICENSE", mode = "644" },
+    { source = "/opt/ffmpeg/COPYING.LGPLv2.1", dest = "/usr/share/licenses/slip-viewer/LICENSE-FFMPEG", mode = "644" },
+]
+[package.metadata.generate-rpm.requires]
+"libEGL.so.1()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libdbus-1.so.3()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+[package.metadata.generate-rpm.recommends]
+mesa-dri-drivers = "*"
+mesa-vulkan-drivers = "*"
+xdg-desktop-portal = "*"

@@ -1,6 +1,6 @@
 ---
 title: Linux hosts
-description: Install, configure, update and remove the Linux host.
+description: Install, configure, update, and remove the Linux host.
 ---
 
 ## Install
@@ -100,7 +100,7 @@ Common options:
 | --- | --- |
 | `--fps N` | Maximum frame rate, up to 240 |
 | `--bitrate-mbps N` | Maximum bandwidth. Default: 500 |
-| `--port N`, `--bind ADDRESS` | Listening port and address. Default: port 47800 on all IPv4 addresses |
+| `--port N`, `--bind ADDRESS` | Listening [port](/slipstream/host/options/#change-the-port) and address. Default: port 47800 on all IPv4 addresses |
 | `--local-desktop use\|ignore\|only` | How to handle [existing local sessions](/slipstream/host/local-desktop/) |
 | `--threads N` | Encoder threads per screen. Default: number of CPUs minus one, up to 4 |
 | `--no-audio`, `--no-clipboard` | Disable audio or clipboard sharing |
@@ -129,7 +129,7 @@ See [Host options](/slipstream/host/options/) for the full list.
 
 ## Accounts and PAM
 
-Logins use the PAM service `slipstream`. Locked and expired accounts are rejected, and `/etc/nologin`, limits and environment files apply. To change the rules, edit `/etc/pam.d/slipstream`. Package updates keep your changes.
+Logins use the PAM service `slipstream`. Locked and expired accounts are rejected, and `/etc/nologin`, limits, and environment files apply. To change the rules, edit `/etc/pam.d/slipstream`. Package updates keep your changes.
 
 For example, to allow only members of the group `remote`, add this line before the other `account` lines:
 
@@ -167,7 +167,7 @@ slip-session --desktop xfce --port 47801
 ```
 
 ```bash
-# Share the current session (GNOME, KDE or X11)
+# Share the current session (GNOME, KDE, or X11)
 slip-host --port 47801
 ```
 

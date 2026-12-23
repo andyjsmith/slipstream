@@ -1,6 +1,6 @@
 ---
 title: Keyboard and mouse
-description: Keyboard shortcuts, reserved keys, keyboard layouts and mouse locking for games.
+description: Keyboard shortcuts, reserved keys, keyboard layouts, and mouse locking for games.
 ---
 
 ## Shortcuts

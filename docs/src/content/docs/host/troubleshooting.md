@@ -1,6 +1,6 @@
 ---
 title: Host troubleshooting
-description: Log locations, error messages and solutions.
+description: Log locations, error messages, and solutions.
 ---
 
 ## Logs
@@ -57,7 +57,7 @@ The viewer shows the last line of the session log. Common messages:
 - The local session must be active on the screen, not behind another user's session.
 - If you already have a Slipstream session, the viewer connects to it first. Log out of it to use the local session.
 
-## Monitor, keyboard or mouse do not work at the host
+## Monitor, keyboard, or mouse do not work at the host
 
 - **The monitor stays off after the viewer disconnects**: wait 20 seconds, then press a key.
 - **The monitor stays black on X11**: run this command from a text console (Ctrl+Alt+F3) or over SSH. Replace `:0` with your display number.

@@ -25,7 +25,7 @@ To take the session back at the computer, press **Ctrl+Alt+Del** on its keyboard
 | GNOME on Wayland | Yes, up to four screens of any size |
 | KDE Plasma on Wayland | Yes, up to four screens of any size. You may need to log out and back in after installing the host |
 | X11 desktops | Yes, with limitations. Tested with XFCE |
-| COSMIC, Sway, niri and other Wayland desktops | No. A new session starts instead |
+| COSMIC, Sway, niri, and other Wayland desktops | No. A new session starts instead |
 
 The session must be active on the screen. Sessions in the background, for example behind another user's session, are not used.
 

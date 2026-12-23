@@ -26,7 +26,7 @@ See [Command line](/slipstream/viewer/command-line/) for all options.
 
 ## C library
 
-The library handles the connection, login, video decoding and audio playback. Your application draws the decoded picture and forwards input and clipboard text.
+The library handles the connection, login, video decoding, and audio playback. Your application draws the decoded picture and forwards input and clipboard text.
 
 Each release includes `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/include/slipstream.h) and an example. To build it from source:
 
@@ -58,7 +58,7 @@ slip_close(c);
 
 ### Usage notes
 
-- **Threads.** Callbacks run on the library's threads. Copy the data you need and pass it to your UI thread, for example with `g_idle_add`, `PostMessage` or `QMetaObject::invokeMethod`. Do not call `slip_close` from a callback, and do not block a callback on the thread that calls `slip_close`.
+- **Threads.** Callbacks run on the library's threads. Copy the data you need and pass it to your UI thread, for example with `g_idle_add`, `PostMessage`, or `QMetaObject::invokeMethod`. Do not call `slip_close` from a callback, and do not block a callback on the thread that calls `slip_close`.
 - **Flow control.** The host sends few new frames until `on_picture` returns. If your application is slow, frames are skipped instead of queued.
 - **Changed areas.** `changed` lists the areas to copy from the picture. After a resize, it covers the whole picture.
 - **Host verification.** Respond to `SLIP_TRUST` with `slip_trust`. This event occurs for unknown hosts, unless `accept_new` is set, and always when a known host's fingerprint changed. Always show changed fingerprints to the user. If you set `fingerprint`, only that host is accepted and the event does not occur.
@@ -77,9 +77,9 @@ The library is licensed under MIT and can be used in applications with any licen
 
 | Crate | Contents |
 | --- | --- |
-| `slip-proto` | Protocol messages, lossless tiles and audio packets. Does no I/O |
-| `slip-net` | QUIC transport: connecting, host verification, login and receiving frames |
-| `slip-client` | Code shared by the viewer and the C library: reconnecting, prompts, decoding and audio |
+| `slip-proto` | Protocol messages, lossless tiles, and audio packets. Does no I/O |
+| `slip-net` | QUIC transport: connecting, host verification, login, and receiving frames |
+| `slip-client` | Code shared by the viewer and the C library: reconnecting, prompts, decoding, and audio |
 
 `slip-client::link::start` runs a complete connection and reports events. `slip-client::canvas::Canvas` converts frames to BGRA pictures. The [probe](https://github.com/andyjsmith/slipstream/blob/main/crates/probe/src/main.rs) is a small example that uses `slip-net` directly.
 

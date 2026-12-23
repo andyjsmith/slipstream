@@ -48,16 +48,29 @@ sudo ufw allow 47800/udp
 | System | File | Notes |
 | --- | --- | --- |
 | Windows | `slip-viewer-…-setup.exe` | Use the file with `arm64` in its name for Windows on Arm. Not signed yet |
-| Linux | `slip-viewer-….AppImage` | `x86_64` for Intel and AMD, `aarch64` for Arm. Make it executable before running it |
+| Fedora | `slip-viewer-….rpm` | `x86_64` for Intel and AMD, `aarch64` for Arm |
+| Debian 12, Ubuntu 22.04 and newer | `slip-viewer_….deb` | `amd64` for Intel and AMD, `arm64` for Arm |
+| Other Linux distributions | `slip-viewer-….AppImage` | Make it executable before running it |
 | macOS | `slip-viewer-….dmg` | Use `arm64` for Apple silicon and `x86_64` for Intel. Not signed yet: allow it under *System Settings > Privacy & Security* |
 
 ```bash
+# Fedora
+sudo dnf install ./slip-viewer-*.rpm
+```
+
+```bash
+# Debian and Ubuntu
+sudo apt install ./slip-viewer_*.deb
+```
+
+```bash
+# Other distributions
 chmod +x slip-viewer-*.AppImage && ./slip-viewer-*.AppImage
 ```
 
 ## 4. Connect
 
-![The connect page, with fields for the computer, user name and password](../../../assets/connect.png)
+![The connect page, with fields for the computer, user name, and password](../../../assets/connect.png)
 
 1. Enter the host's name or IP address.
 2. Enter the user name and password of an account on the host. Slipstream does not have its own accounts.

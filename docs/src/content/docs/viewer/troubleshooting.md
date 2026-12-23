@@ -1,6 +1,6 @@
 ---
 title: Viewer troubleshooting
-description: Connection errors, slow or blurry video, and problems with audio, clipboard and keyboard.
+description: Connection errors, slow or blurry video, and problems with audio, clipboard, and keyboard.
 ---
 
 ## Connection errors
@@ -9,6 +9,7 @@ description: Connection errors, slow or blurry video, and problems with audio, c
 
 - The host is running. On Linux, run `systemctl status slip-host`. On Windows, check the service *Slipstream host*.
 - Firewalls allow **UDP** port 47800. Opening the TCP port is not enough.
+- The address contains the port if the host uses another one, such as `myserver:5000`.
 - The host name resolves to the correct address. Try the IP address.
 
 **"Wrong user name or password."** Use an account that exists on the host. Windows PINs and accounts without a password do not work.
@@ -41,7 +42,7 @@ Start the viewer with `--stats`, or check the statistics on the toolbar while so
 - **Always blurry**: turn on **Sharpen still areas to exact pixels** and **Fit the desktop to this window**.
 - **Text too small or too large**: change **Text size**. On X11 desktops, change the scale in the desktop's own settings.
 
-## Audio, clipboard and keyboard
+## Audio, clipboard, and keyboard
 
 - **No sound**: check that **Play sound** is on. On a Linux host, select the output device *Slipstream*. On a Windows VM, check that the VM has a sound device.
 - **Clipboard does not work**: only text is supported. On Proxmox, the VM needs a [guest agent](/slipstream/host/proxmox/#recommended-vm-settings).

@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: Components, frame pipeline, desktop backends and session handling.
+description: Components, frame pipeline, desktop backends, and session handling.
 ---
 
 ## Processes
@@ -27,21 +27,21 @@ On Windows, and for hosts started manually, a single host process does everythin
 
 | Path | Contents | License |
 | --- | --- | --- |
-| `crates/proto` | Protocol messages, lossless tiles and audio packets. Does no I/O | MIT |
-| `crates/net` | QUIC transport, host verification, login and bandwidth measurement | MIT |
-| `crates/client` | Shared client code: reconnecting, prompts, decoding and audio | MIT |
-| `crates/viewer` | Viewer window, toolbar and rendering | MIT |
+| `crates/proto` | Protocol messages, lossless tiles, and audio packets. Does no I/O | MIT |
+| `crates/net` | QUIC transport, host verification, login, and bandwidth measurement | MIT |
+| `crates/client` | Shared client code: reconnecting, prompts, decoding, and audio | MIT |
+| `crates/viewer` | Viewer window, toolbar, and rendering | MIT |
 | `crates/capi` | [libslipstream](/slipstream/technical/library/), the C API | MIT |
-| `crates/clipboard` | Clipboard access for X11, Wayland and Windows | MIT |
+| `crates/clipboard` | Clipboard access for X11, Wayland, and Windows | MIT |
 | `crates/probe` | Command-line client for tests and measurements | MIT |
-| `crates/host` | Host: desktop backends, capture, encoder, audio and services | GPL |
+| `crates/host` | Host: desktop backends, capture, encoder, audio, and services | GPL |
 | `crates/gnome-gl`, `crates/smithay-gl` | [Software rendering optimizations](/slipstream/technical/software-rendering/) | GPL |
 | `driver` | Windows [virtual display driver](/slipstream/technical/windows/#display-driver) | GPL |
 | `scripts/session.sh` | Starts virtual sessions. Installed as `slip-session` | GPL |
 
 ## Frame pipeline
 
-1. **Change notification.** The desktop reports which areas changed: through PipeWire (GNOME, KDE), X Damage (X11), Desktop Duplication (Windows) or the QEMU display interface.
+1. **Change notification.** The desktop reports which areas changed: through PipeWire (GNOME, KDE), X Damage (X11), Desktop Duplication (Windows), or the QEMU display interface.
 2. **Capture.** The host compares these areas with the previous frame in 16×16 pixel blocks and copies the blocks that differ. Desktops often report more changes than there are, and comparing is much cheaper than encoding.
 3. **Encoding.** The encoder waits until the viewer can accept another frame and the frame rate limit allows it. It then encodes the latest state of the screen. x264 receives a list of unchanged blocks and skips them.
 4. **Transport.** Each frame uses its own QUIC stream, so a lost packet only delays that frame.
@@ -54,7 +54,7 @@ Input uses a single ordered stream and is applied immediately.
 
 ## Backends
 
-Each backend in `crates/host/src/desktop/` supports one type of desktop. It provides screen capture, input, clipboard access and a function to change the screen layout. All other code is shared.
+Each backend in `crates/host/src/desktop/` supports one type of desktop. It provides screen capture, input, clipboard access, and a function to change the screen layout. All other code is shared.
 
 | Backend | Capture | Input | Screen layout |
 | --- | --- | --- | --- |

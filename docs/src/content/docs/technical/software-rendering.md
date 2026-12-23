@@ -60,7 +60,7 @@ COSMIC and niri use the Smithay library. `libslip_smithay_gl.so` rewrites Smitha
 
 When nested in a window, COSMIC also redraws continuously and reports the whole screen as changed, about 180 times per second. The library skips frames without changes.
 
-## Sway, labwc and Budgie
+## Sway, labwc, and Budgie
 
 These desktops use wlroots, which has a CPU renderer called `pixman`. The session selects it with `WLR_RENDERER=pixman`.
 

@@ -1,6 +1,6 @@
 ---
 title: Compatibility
-description: Tested distributions, desktops, display managers, hypervisors and viewers.
+description: Tested distributions, desktops, display managers, hypervisors, and viewers.
 tableOfContents:
   maxHeadingLevel: 3
 ---
@@ -50,7 +50,7 @@ All Linux tests ran in virtual machines without a GPU. All rows are x86-64 unles
 
 KDE on Wayland needs Plasma 6, because older versions have no interface for keyboard and mouse input. On systems with Plasma 5, Slipstream starts Plasma on X11 instead.
 
-Other distributions, including Arch Linux, RHEL 9, Linux Mint and Alpine, are not tested. There are no packages for Arch Linux and Alpine.
+Other distributions, including Arch Linux, RHEL 9, Linux Mint, and Alpine, are not tested. There are no packages for Arch Linux and Alpine.
 
 ## Frame rate by desktop
 

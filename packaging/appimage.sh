@@ -1,15 +1,19 @@
 #!/bin/bash
-# Builds the Linux viewer as an AppImage, and the library for other programs, into dist/. Runs as root in an old Ubuntu, so that it works on newer systems too.
+# Builds the Linux viewer as an AppImage, .deb and .rpm, and the library for other programs, into dist/. Runs as root in an old Ubuntu, so that it works on newer systems too.
 set -euo pipefail
 cd "$(dirname "$0")/.."; export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target} CARGO_PROFILE_RELEASE_STRIP=true; mkdir -p dist
 export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update
 apt-get -qq install -y --no-install-recommends build-essential ca-certificates curl file nasm pkg-config xz-utils \
-  libva-dev libasound2-dev libxkbcommon-x11-0 >/dev/null
+  libva-dev libasound2-dev libxkbcommon-x11-0 dpkg-dev rpm >/dev/null
 command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "${CARGO_HOME:-$HOME/.cargo}/env"; }
 docker/ffmpeg.sh /opt/ffmpeg
 export PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig SLIP_STATIC_FFMPEG=1
 cargo build --release --locked -p slip-viewer -p slip-capi
+# This system is older than those the packages are for, so the program runs on all of them.
+cargo install -q --locked cargo-deb cargo-generate-rpm
+cargo deb -q -p slip-viewer --no-build -o dist/
+"${CARGO_HOME:-$HOME/.cargo}/bin/cargo-generate-rpm" -p crates/viewer --auto-req find-requires -o dist/
 CPU=$(uname -m)
 packaging/library.sh "linux-$CPU" "$CARGO_TARGET_DIR/release/libslipstream.so"
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/app; mkdir -p "$A/usr/bin" "$A/spare"
@@ -37,4 +41,4 @@ curl -fsSL -o "$D/tool" https://github.com/AppImage/appimagetool/releases/downlo
 chmod +x "$D/tool"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 ARCH=$CPU "$D/tool" --appimage-extract-and-run -n "$A" "dist/slip-viewer-$V-$CPU.AppImage" 2>&1 | tail -3
-ls -l dist/*.AppImage
+ls -l dist/*.AppImage dist/slip-viewer*.deb dist/slip-viewer*.rpm

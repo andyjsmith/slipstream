@@ -1,6 +1,6 @@
 ---
 title: Linux desktops
-description: Requirements, features and known issues for each Linux desktop environment.
+description: Requirements, features, and known issues for each Linux desktop environment.
 ---
 
 This page lists the requirements and known issues for each desktop environment. For implementation details, see [Linux internals](/slipstream/technical/linux/).
@@ -31,7 +31,7 @@ Other desktops in `/usr/share/xsessions` or `/usr/share/wayland-sessions` may al
 
 ## GNOME
 
-**Requirements**: GNOME 43 or newer on Wayland, PipeWire and WirePlumber. No graphics device is needed.
+**Requirements**: GNOME 43 or newer on Wayland, PipeWire, and WirePlumber. No graphics device is needed.
 
 - An orange screen sharing button appears in the top bar while you are connected. Clicking it stops sharing. You can reconnect from the viewer.
 - GNOME starts in the Activities overview. Press Esc or select a window to close it.
@@ -61,12 +61,12 @@ This is slower: dragging windows reaches 74 FPS instead of 170.
 - **Snap and Flatpak** applications may not start on graphics devices without 3D support, because the session runs in `bwrap` there.
 - **KWin before 6.8** (including 6.6 on Ubuntu 26.04) limits virtual 60 Hz screens to about 40 FPS. The host works around this by using a higher refresh rate.
 
-## XFCE, MATE, LXDE, LXQt and Plasma on X11
+## XFCE, MATE, LXDE, LXQt, and Plasma on X11
 
 **Requirements**: `Xvfb` and `xauth`.
 
 - **Text size** changes the desktop's own scale settings while you are connected, and restores them afterward. X11 desktops only scale windows by whole numbers, so 150 % enlarges the text but not all icons and buttons. Programs that are already open may need a restart.
-- On LXDE, LXQt and Plasma on X11, **Text size** only affects programs that start after you connect.
+- On LXDE, LXQt, and Plasma on X11, **Text size** only affects programs that start after you connect.
 - The desktop may show its own first-run dialogs, such as the XFCE panel setup.
 
 ## Cinnamon
@@ -76,15 +76,15 @@ This is slower: dragging windows reaches 74 FPS instead of 170.
 - **Text size** changes the size of text and of the mouse pointer. Windows and icons keep their size.
 - Slipstream fixes a [rendering issue](/slipstream/technical/software-rendering/#cinnamon) that made Cinnamon slow without a GPU.
 
-## COSMIC, Sway, Budgie, labwc and niri
+## COSMIC, Sway, Budgie, labwc, and niri
 
 **Requirements**: `Xvfb` and `xauth`.
 
 These desktops do not support virtual screens that can be captured. Slipstream runs them nested in a virtual X11 screen. Applications inside still use Wayland.
 
 - Only one screen is supported.
-- **Sway, labwc and Budgie** use the `pixman` renderer by default. Set `WLR_RENDERER` to change it.
-- **COSMIC** is the slowest desktop without a GPU. Its rounded corners, shadows and window borders take most of the time.
+- **Sway, labwc, and Budgie** use the `pixman` renderer by default. Set `WLR_RENDERER` to change it.
+- **COSMIC** is the slowest desktop without a GPU. Its rounded corners, shadows, and window borders take most of the time.
 - **niri** is slower than the others except COSMIC because it redraws the screen about twice for each change.
 
 ## Distributions
@@ -98,7 +98,7 @@ These desktops do not support virtual screens that can be captured. Slipstream r
 
 ## Multiple sessions for one user
 
-If the user has no other session, the Slipstream session uses the user's normal systemd services, D-Bus session bus and audio server. Snaps and Flatpaks work.
+If the user has no other session, the Slipstream session uses the user's normal systemd services, D-Bus session bus, and audio server. Snaps and Flatpaks work.
 
 If the user already has another session, the Slipstream session runs isolated with its own D-Bus session bus and audio server. In this case:
 

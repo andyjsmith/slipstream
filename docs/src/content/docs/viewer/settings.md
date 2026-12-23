@@ -1,11 +1,11 @@
 ---
 title: Settings and monitors
-description: Viewer settings, bandwidth options and multi-monitor use.
+description: Viewer settings, bandwidth options, and multi-monitor use.
 ---
 
 ![A remote desktop with the viewer's toolbar and settings open](../../../assets/settings.png)
 
-The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
+The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen, and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
 
 Changes apply immediately. Settings are saved and used for all hosts. To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
 
@@ -21,7 +21,7 @@ Changes apply immediately. Settings are saved and used for all hosts. To use dif
 | **Fit the desktop to this window** | Resizes the remote desktop to match the window. If off, the picture is scaled | On |
 | **Lock the mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
 | **Use several displays in full screen** | See [Multiple monitors](#multiple-monitors) | Off |
-| **Share the microphone**, **Print here**, **USB devices** | See [Microphone, printers and USB](/slipstream/viewer/devices/). Shown if the host supports them | Off |
+| **Share the microphone**, **Print here**, **USB devices** | See [Microphone, printers, and USB](/slipstream/viewer/devices/). Shown if the host supports them | Off |
 
 :::note
 The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.
@@ -47,7 +47,7 @@ The remote desktop gets one screen for each monitor, in the same arrangement.
 
 Multiple monitors are not available for:
 
-- COSMIC, Sway, labwc, niri and Budgie sessions on Linux
+- COSMIC, Sway, labwc, niri, and Budgie sessions on Linux
 - [Existing local X11 sessions](/slipstream/host/local-desktop/)
 - Proxmox VM consoles
 - Windows hosts without the [virtual display](/slipstream/host/windows/#virtual-display)

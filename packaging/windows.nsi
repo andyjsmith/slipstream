@@ -49,11 +49,23 @@ Function un.onInit
   SetRegView 64
 FunctionEnd
 
+!ifdef HOST
+; The options of the service that is installed already, such as another port. An update keeps them.
+Var Options
+!endif
+
 Section "Slipstream ${PART}"
   SectionIn RO
   SetShellVarContext all
   SetOutPath "$INSTDIR"
 !ifdef HOST
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\Slipstream" "ImagePath"
+  StrCpy $1 '"$INSTDIR\slip-host.exe" --service '
+  StrLen $2 $1
+  StrCpy $3 $0 $2
+  ${If} $3 == $1
+    StrCpy $Options $0 "" $2
+  ${EndIf}
   ; An older version may be running.
   ${If} ${FileExists} "$INSTDIR\slip-host.exe"
     nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-service'
@@ -85,7 +97,8 @@ Section "Slipstream ${PART}"
 !endif
 !ifdef HOST
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Slipstream host"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="Slipstream host" dir=in action=allow protocol=UDP localport=47800 profile=private,domain program="$INSTDIR\slip-host.exe"'
+  ; For the program rather than one port, because --port can change it.
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Slipstream host" dir=in action=allow protocol=UDP profile=private,domain program="$INSTDIR\slip-host.exe"'
 !endif
 SectionEnd
 
@@ -107,7 +120,7 @@ Section "Virtual display (any screen size, much faster in VMs)"
 SectionEnd
 
 Section "Service (starts with Windows, shows the login screen too)"
-  nsExec::ExecToLog '"$INSTDIR\slip-host.exe" --install-service'
+  nsExec::ExecToLog '"$INSTDIR\slip-host.exe" --install-service $Options'
   Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION "The service was not installed. See the details for the reason." /SD IDOK

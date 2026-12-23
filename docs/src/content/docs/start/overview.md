@@ -26,7 +26,7 @@ Slipstream is not the best choice for:
 
 For these, use software that is made for game streaming:
 
-- [Sunshine](https://docs.lizardbyte.dev/projects/sunshine/latest/) as the host with [Moonlight](https://moonlight-stream.org/) as the viewer. Both are open source. Sunshine encodes on AMD, Intel and NVIDIA GPUs.
+- [Sunshine](https://docs.lizardbyte.dev/projects/sunshine/latest/) as the host with [Moonlight](https://moonlight-stream.org/) as the viewer. Both are open source. Sunshine encodes on AMD, Intel, and NVIDIA GPUs.
 - [Parsec](https://parsec.app/), which is a commercial product.
 
 ## Supported platforms
@@ -42,7 +42,7 @@ For these, use software that is made for game streaming:
 
 Packages are available for x86-64 and arm64. The Windows host and the Proxmox VE package are x86-64 only.
 
-See [Compatibility](/slipstream/host/compatibility/) for the tested versions, desktops and hypervisors.
+See [Compatibility](/slipstream/host/compatibility/) for the tested versions, desktops, and hypervisors.
 
 ## Features
 
@@ -51,14 +51,14 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Up to four monitors, resized to match the viewer
 - Uncompressed audio from the host
 - Shared text clipboard
-- Microphone, printers and USB devices of the local computer, on Linux hosts
+- Microphone, printers, and USB devices of the local computer, on Linux hosts
 - Automatic reconnect
 
 ## Limitations
 
-- File transfer, touch and pen input are not supported.
-- Microphones, printers and USB devices do not work with Windows hosts or Proxmox VM consoles.
-- The clipboard supports text only, not images or files.
+- File transfer, touch, and pen input are not supported.
+- Microphones, printers, and USB devices do not work with Windows hosts or Proxmox VM consoles.
+- The clipboard supports text only, not images, or files.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - Video encoding uses the CPU only, even if the host has a GPU. See [When to use Slipstream](#when-to-use-slipstream).
 - Gamepads and HDR are not supported.

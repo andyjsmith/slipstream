@@ -77,7 +77,7 @@ Through the console, a full-page Firefox animation in Fedora KDE with 4 CPUs rea
 
 ## How it works
 
-QEMU's D-Bus display lets another program on the same computer access a VM's screen, input, clipboard and audio. Proxmox's QEMU package includes it. `slip-proxmox on` adds these options to `args` in the VM configuration:
+QEMU's D-Bus display lets another program on the same computer access a VM's screen, input, clipboard, and audio. Proxmox's QEMU package includes it. `slip-proxmox on` adds these options to `args` in the VM configuration:
 
 ```
 -display dbus,p2p=yes,audiodev=slipaudio -audiodev dbus,id=slipaudio,…
@@ -87,14 +87,14 @@ QEMU's D-Bus display lets another program on the same computer access a VM's scr
 
 ## Package
 
-`slip-proxmox` is a separate package for Proxmox nodes. It cannot be installed together with `slip-host`. It contains the `slip-host` service, the `slip-proxmox` tool and the PAM configuration. Set options in `/etc/default/slip-host`, as on [other Linux hosts](/slipstream/host/linux/#options).
+`slip-proxmox` is a separate package for Proxmox nodes. It cannot be installed together with `slip-host`. It contains the `slip-host` service, the `slip-proxmox` tool, and the PAM configuration. Set options in `/etc/default/slip-host`, as on [other Linux hosts](/slipstream/host/linux/#options).
 
 Updating the package disconnects all viewers. Running VMs are not affected.
 
 ## Limitations
 
 - Live migration ends the connection. Reconnect to the new node. This and multi-node clusters are not tested.
-- USB devices, shared folders and file transfer are not supported.
+- The microphone, printers, USB devices, and file transfer are not supported, so the viewer does not show their settings. For the microphone, printers, and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
 - Only one screen is supported.
 - Tested on Proxmox VE 9.3 with a Fedora VM. The package should also install on Proxmox VE 8.
 

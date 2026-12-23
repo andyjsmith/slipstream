@@ -1,6 +1,6 @@
 ---
 title: Windows hosts
-description: Install and configure the Windows host, including access rules and the virtual display.
+description: Install and configure the Windows host, including access rules, and the virtual display.
 ---
 
 ## Install
@@ -9,7 +9,7 @@ Run `slip-host-…-setup.exe` on Windows 10 or 11 (x86-64) and select the compon
 
 | Component | Description |
 | --- | --- |
-| **Slipstream host** | The host, and a firewall rule for UDP port 47800 on private and domain networks |
+| **Slipstream host** | The host, and a firewall rule that allows UDP connections to it on private and domain networks |
 | **Reachable on public networks too** | Extends the firewall rule to public networks. Windows classifies new networks as public, including VM networks. Clear this option if the computer is connected to a real public network |
 | **Virtual display** | Display driver for any resolution and multiple screens. Much faster in VMs |
 | **Service** | Starts the host with Windows and shares the login screen |
@@ -26,7 +26,7 @@ slip-host-0.2.0-setup.exe /S
 
 ## Session sharing
 
-The Windows host shares the **console session**: the desktop of the user logged in at the computer, the login screen, the lock screen and UAC prompts. It does not create separate sessions for multiple users.
+The Windows host shares the **console session**: the desktop of the user logged in at the computer, the login screen, the lock screen, and UAC prompts. It does not create separate sessions for multiple users.
 
 If no user is logged in, enter your password twice: once in the viewer, and once on the Windows login screen.
 
@@ -35,7 +35,7 @@ If no user is logged in, enter your password twice: once in the viewer, and once
 - **Administrators** can always connect.
 - **Other users** can connect only while no other user is logged in. They are disconnected when another user logs in.
 
-Supported accounts are local accounts (`ann`), domain accounts (`CORP\ann` or `ann@corp.example`) and Microsoft accounts (email address). Accounts without a password and Windows PINs do not work.
+Supported accounts are local accounts (`ann`), domain accounts (`CORP\ann` or `ann@corp.example`), and Microsoft accounts (email address). Accounts without a password and Windows PINs do not work.
 
 You can also connect with a **pairing key**, which gives full access to the console session. To show it, run this command as administrator:
 
@@ -67,20 +67,20 @@ If you do not install the virtual display, the host shares the main screen at th
 
 ## Change options
 
-Run `--install-service` as administrator with the new options. This replaces all previous options and restarts the service.
+Run `--install-service` as administrator with the new options. This replaces all previous options and restarts the service. Installing an update keeps them.
 
 ```bat
 "C:\Program Files\Slipstream\host\slip-host.exe" --install-service --fps 120 --bitrate-mbps 200
 ```
 
-See [Host options](/slipstream/host/options/) for the full list. To accept only the pairing key, use `--no-login`.
+See [Host options](/slipstream/host/options/) for the full list. To use another port, see [Change the port](/slipstream/host/options/#change-the-port). To accept only the pairing key, use `--no-login`.
 
 ## Notes
 
 - **Audio** requires a sound device. Many VMs do not have one. In Proxmox, add *Intel HD Audio*.
 - **Ctrl+Alt+Del** from the viewer requires the service.
 - **Log file**: `C:\ProgramData\Slipstream\host.log`, readable by administrators only.
-- **VM graphics**: with the virtual display, any emulated graphics card works, including VirtIO-GPU, standard VGA and QXL.
+- **VM graphics**: with the virtual display, any emulated graphics card works, including VirtIO-GPU, standard VGA, and QXL.
 
 ## Update
 
@@ -88,4 +88,4 @@ Run the newer installer. It replaces the installed version.
 
 ## Uninstall
 
-Uninstall **Slipstream host** under *Settings > Apps*. This removes the service, display driver, certificate and firewall rule. The host's certificate, keys and log remain in `C:\ProgramData\Slipstream`. Delete the folder if you no longer need them.
+Uninstall **Slipstream host** under *Settings > Apps*. This removes the service, display driver, certificate, and firewall rule. The host's certificate, keys, and log remain in `C:\ProgramData\Slipstream`. Delete the folder if you no longer need them.

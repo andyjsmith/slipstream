@@ -20,7 +20,7 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/5+devices` | `slip/5+motion` with microphone, printing and USB devices |
+| `slip/5+devices` | `slip/5+motion` with microphone, printing, and USB devices |
 | `slip/5+motion` | Protocol version 5 with `MouseMotion` support |
 | `slip/5` | Protocol version 5 |
 | `slip-version` | Fallback if there is no common version |
@@ -31,7 +31,7 @@ If `slip-version` is selected, the host closes the connection with code 6. The r
 
 Each message starts with its length as a 32-bit little-endian integer, at most 4 MiB. The message follows in [postcard format](https://postcard.jamesmunns.com/wire-format):
 
-- `u8`, `i8` and `bool` use one byte. Larger integers are LEB128 varints. Signed integers are zigzag-encoded first.
+- `u8`, `i8`, and `bool` use one byte. Larger integers are LEB128 varints. Signed integers are zigzag-encoded first.
 - Text and lists start with their length as a varint. Fixed-size arrays, such as 32-byte tokens, have no length.
 - Structures contain their fields in order.
 - Enumerations contain the variant number as a varint, counted from 0, followed by the variant's fields.
@@ -52,7 +52,7 @@ Each frame uses its own stream, so a lost packet does not delay other frames. Fr
 
 ## Login
 
-1. The client sends `ClientHello` with the protocol version, VM (or empty), credentials, supported codecs, settings and requested screens. The credentials are a user name and password, or the token from a pairing key.
+1. The client sends `ClientHello` with the protocol version, VM (or empty), credentials, supported codecs, settings, and requested screens. The credentials are a user name and password, or the token from a pairing key.
 2. The host responds with one of these messages. It can send any number of `Wait` messages first, with a status text such as "Starting the desktop".
    - `Welcome`: login succeeded.
    - `Rejected`: login failed. The kind `Login` means the client can try again with other credentials.
@@ -95,7 +95,7 @@ The client can send `Settings` and `Screens` at any time. The host does not conf
 
 `bitrate_mbps` in `Settings` is 0 for automatic bandwidth, 4294967295 for no limit, or a fixed limit. Hosts built before December 23, 2026 treat 0 as no limit.
 
-## Audio, cursor and clipboard
+## Audio, cursor, and clipboard
 
 - **Audio**: 48 kHz, 16-bit little-endian stereo. Each datagram has 964 bytes: a 32-bit little-endian counter and 240 interleaved samples per channel (5 ms). Lost datagrams are not retransmitted.
 - **Cursor**: a BGRA image with premultiplied alpha, or no image if the cursor is hidden. The position is not sent.

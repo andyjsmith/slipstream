@@ -52,7 +52,7 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--scale N` | Display scale in percent. 0 matches the local display, 1 keeps the remote setting |
 | `--fullscreen` | Start in full screen |
 | `--all-displays` | Use up to four monitors in full screen |
-| `--register` | Linux only: open connection files and `slip://` links with this program, and add it to the application menu |
+| `--register` | Linux only, for the AppImage: open connection files and `slip://` links with this program, and add it to the application menu |
 | `--unregister` | Linux only: undo `--register` |
 | `--stats` | Print statistics every second |
 

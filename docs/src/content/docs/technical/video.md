@@ -1,6 +1,6 @@
 ---
 title: Video and pacing
-description: Video encoding, lossless updates, frame pacing, bandwidth control and audio.
+description: Video encoding, lossless updates, frame pacing, bandwidth control, and audio.
 ---
 
 ## Encoder
@@ -72,7 +72,7 @@ Audio is uncompressed 48 kHz, 16-bit stereo, sent as QUIC datagrams of 5 ms each
 | System | Decoding | Rendering |
 | --- | --- | --- |
 | Windows | Media Foundation, hardware accelerated if available | Direct3D 11 |
-| Linux | FFmpeg with VA-API, CUDA, VDPAU or software decoding | Vulkan or OpenGL through wgpu |
+| Linux | FFmpeg with VA-API, CUDA, VDPAU, or software decoding | Vulkan or OpenGL through wgpu |
 | macOS | FFmpeg with VideoToolbox | Metal through wgpu |
 
 The cursor is not part of the video. The host sends its image when it changes, and the viewer uses it as the local window's cursor. Cursor movement is therefore not affected by network latency.

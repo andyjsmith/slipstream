@@ -10,19 +10,19 @@ const releases = 'https://github.com/andyjsmith/slipstream/releases';
 
 // From host/performance.md, where the setup and all other numbers are.
 const speeds = [
-  { where: 'Windows 11', rows: [{ what: 'Slipstream', fps: 105, own: true }, { what: 'RDP', fps: 32 }, { what: 'RDP, 60 FPS setting', fps: 63 }, { what: 'VNC (TightVNC)', fps: 21 }] },
-  { where: 'Fedora 44 with XFCE', rows: [{ what: 'Slipstream', fps: 105, own: true }, { what: 'RDP (xrdp)', fps: 58 }, { what: 'VNC (TigerVNC)', fps: 60 }, { what: 'VNC, 240 FPS limit', fps: 104 }] },
+  { where: 'Windows 11', rows: [{ what: 'Slipstream', fps: 105, own: true }, { what: 'RDP', fps: 63 }, { what: 'VNC (TightVNC)', fps: 21 }] },
+  { where: 'Fedora 44 with XFCE', rows: [{ what: 'Slipstream', fps: 101, own: true }, { what: 'RDP (xrdp)', fps: 58 }, { what: 'VNC (TigerVNC)', fps: 103 }] },
 ];
 const hosts = [
   {
     name: 'Linux',
-    text: 'Fedora, Ubuntu and Debian packages. Supports GNOME, KDE, XFCE, Cinnamon, COSMIC, Sway and others, on Wayland and X11. Each user gets their own session.',
+    text: 'Fedora, Ubuntu, and Debian packages. Supports GNOME, KDE, XFCE, Cinnamon, COSMIC, Sway, and others, on Wayland and X11. Each user gets their own session.',
     link: '/host/linux/',
     more: 'Linux host setup',
   },
   {
     name: 'Windows 10 and 11',
-    text: 'Shares the console session, including the login screen, lock screen and UAC prompts. Includes a virtual display driver for any resolution.',
+    text: 'Shares the console session, including the login screen, lock screen, and UAC prompts. Includes a virtual display driver for any resolution.',
     link: '/host/windows/',
     more: 'Windows host setup',
   },
@@ -38,8 +38,8 @@ const features = [
   ['Up to 4 monitors', 'Each local monitor can show a separate remote screen.'],
   ['Automatic bandwidth', 'The host measures the network and adjusts bitrate and frame rate. You can also set a fixed limit.'],
   ['Relative mouse for games', 'The viewer locks the mouse and sends relative movement when an application hides the pointer.'],
-  ['System accounts', 'Users log in with their existing Linux, Windows or Proxmox account.'],
-  ['Encrypted, one port', 'Video, audio, input and clipboard use one QUIC connection (TLS 1.3) on UDP port 47800.'],
+  ['System accounts', 'Users log in with their existing Linux, Windows, or Proxmox account.'],
+  ['Encrypted, one port', 'Video, audio, input, and clipboard use one QUIC connection (TLS 1.3) on UDP port 47800.'],
 ];
 ---
 
@@ -78,9 +78,10 @@ const features = [
       <h2>Frame rate compared with RDP and VNC</h2>
       <p>
         Frames per second on the viewer's screen while dragging a window at 1080p. All protocols ran on the same VM with
-        4 CPUs (Intel i7-12700K) and no GPU. On Linux, VNC needs a raised limit and 231 Mbps to keep up. Slipstream uses 6 Mbps.
+        4 CPUs (Intel i7-12700K) and no GPU. RDP on Windows and TigerVNC need extra configuration for these results. On Linux,
+        TigerVNC uses 229 Mbps and Slipstream 6 Mbps.
       </p>
-      <p><a href={`${base}/host/performance/#comparison-with-rdp-and-vnc`}>Test setup, bandwidth, latency and video results</a></p>
+      <p><a href={`${base}/host/performance/#comparison-with-rdp-and-vnc`}>Test setup, bandwidth, latency, and video results</a></p>
     </div>
     <table>
       <thead class="sr-only"><tr><th>Protocol</th><th>FPS</th></tr></thead>
@@ -109,7 +110,7 @@ const features = [
         </div>
       ))}
     </div>
-    <p class="from">The viewer runs on <strong>Windows</strong>, <strong>Linux</strong> and <strong>macOS</strong>.</p>
+    <p class="from">The viewer runs on <strong>Windows</strong>, <strong>Linux</strong>, and <strong>macOS</strong>.</p>
   </section>
 
   <section>
@@ -135,7 +136,7 @@ const features = [
     <h2>Documentation</h2>
     <ul>
       <li><a href={`${base}/start/quick-start/`}>Quick start</a>: install a host and connect to it</li>
-      <li><a href={`${base}/viewer/connecting/`}>Viewer guide</a>: connecting, settings and shortcuts</li>
+      <li><a href={`${base}/viewer/connecting/`}>Viewer guide</a>: connecting, settings, and shortcuts</li>
       <li><a href={`${base}/host/linux-desktops/`}>Linux desktops</a>: requirements and known issues for each desktop environment</li>
       <li><a href={`${base}/technical/architecture/`}>Architecture</a> and <a href={`${base}/technical/protocol/`}>protocol</a> reference</li>
       <li><a href={`${base}/technical/library/`}>libslipstream</a>: embed a remote desktop in another application</li>

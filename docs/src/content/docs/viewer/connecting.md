@@ -1,6 +1,6 @@
 ---
 title: Connecting
-description: Address formats, login, host verification and disconnects.
+description: Address formats, login, host verification, and disconnects.
 ---
 
 ## Addresses
@@ -9,7 +9,7 @@ description: Address formats, login, host verification and disconnects.
 | --- | --- |
 | `myserver` | A host by name, on the default port 47800 |
 | `192.168.1.20` | A host by IP address |
-| `myserver:5000` | A host on another port |
+| `myserver:5000` | A host on [another port](/slipstream/host/options/#change-the-port) |
 | `ann@myserver` | A host with the user name filled in (command line and links only) |
 | `node/101` | Virtual machine 101 on a Proxmox node |
 
@@ -46,7 +46,7 @@ To delete a saved password, clear **Save password** and connect. Passwords from 
 
 ## Connection files
 
-A connection file contains an address, a user name and [settings](/slipstream/viewer/settings/), such as quality and monitors. It never contains a password.
+A connection file contains an address, a user name, and [settings](/slipstream/viewer/settings/), such as quality and monitors. It never contains a password.
 
 - **Save**: select **Save as file...** on the connect page, or in the settings while connected.
 - **Connect**: double-click the file, or pass it on the [command line](/slipstream/viewer/command-line/). If the password is saved on this computer, the viewer connects without asking.
@@ -68,12 +68,12 @@ all_displays = true
 The other names are the same as in `settings.txt`, see [Configuration files](/slipstream/viewer/settings/#configuration-files).
 
 :::caution
-Only open connection files from people you trust. A file can turn on the microphone, clipboard and printing. The viewer lists these before the first connection to an unknown host.
+Only open connection files from people you trust. A file can turn on the microphone, clipboard, and printing. The viewer lists these before the first connection to an unknown host.
 :::
 
 ### Open files and links
 
-The Windows installer and the macOS app register the viewer for connection files and `slip://` links. On Linux, run the AppImage once with `--register`:
+The Windows installer, the macOS app, and the Linux packages register the viewer for connection files and `slip://` links. If you use the AppImage, run it once with `--register`:
 
 ```bash
 ./slip-viewer-*.AppImage --register
