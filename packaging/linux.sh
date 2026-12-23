@@ -25,7 +25,8 @@ case ${1:?deb or rpm} in
     # On its own it would build every library here, with all that the viewer needs.
     cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl
     cargo deb -q -p slip-host --no-build -o dist/
-    cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
+    # Proxmox VE only exists for x86-64.
+    [ "$(uname -m)" != x86_64 ] || cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
   rpm)
     # Some mirrors nearly stand still. Slow ones are left, and what hangs all the same is started again.
     for n in 1 2 3; do

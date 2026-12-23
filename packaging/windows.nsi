@@ -9,7 +9,13 @@ SetCompressor /SOLID lzma
 !define NAME "Slipstream ${PART}"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\slip-${PART}"
 Name "${NAME}"
-OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-setup.exe"
+!ifdef ARM64
+  !define FROM "${ROOT}/dist/arm64"
+  OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-arm64-setup.exe"
+!else
+  !define FROM "${ROOT}/dist"
+  OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-setup.exe"
+!endif
 InstallDir "$PROGRAMFILES64\Slipstream\${PART}"
 RequestExecutionLevel admin
 !ifdef HOST
@@ -31,6 +37,12 @@ Function .onInit
     MessageBox MB_ICONSTOP "Slipstream needs 64-bit Windows."
     Abort
   ${EndIf}
+!ifdef ARM64
+  ${IfNot} ${IsNativeARM64}
+    MessageBox MB_ICONSTOP "This installer is for Windows on Arm."
+    Abort
+  ${EndIf}
+!endif
   SetRegView 64
 FunctionEnd
 Function un.onInit
@@ -48,7 +60,7 @@ Section "Slipstream ${PART}"
     Pop $0
   ${EndIf}
 !endif
-  File "${ROOT}/dist/slip-${PART}.exe"
+  File "${FROM}/slip-${PART}.exe"
   File /oname=LICENSE.txt "${LICENSE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME}"

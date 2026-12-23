@@ -32,18 +32,22 @@ static inline __attribute__((always_inline)) void rows(const uint8_t *bgra, int 
 	{                                                                                                      \
 		rows(b, s, yp, uvp, p, x, y, w, h);                                                            \
 	}
+#ifdef __x86_64__
 VERSION(rows_avx2, __attribute__((target("avx2"))))
 VERSION(rows_sse4, __attribute__((target("sse4.2"))))
+#endif
 VERSION(rows_any, )
 
 void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *yp, uint8_t *uvp, int pitch,
 		     int x, int y, int w, int h)
 {
+#ifdef __x86_64__
 	if (__builtin_cpu_supports("avx2"))
 		rows_avx2(bgra, stride, yp, uvp, pitch, x, y, w, h);
 	else if (__builtin_cpu_supports("sse4.2"))
 		rows_sse4(bgra, stride, yp, uvp, pitch, x, y, w, h);
 	else
+#endif
 		rows_any(bgra, stride, yp, uvp, pitch, x, y, w, h);
 }
 

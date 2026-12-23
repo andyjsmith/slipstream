@@ -10,7 +10,8 @@ command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -
 docker/ffmpeg.sh /opt/ffmpeg
 export PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig SLIP_STATIC_FFMPEG=1
 cargo build --release --locked -p slip-viewer -p slip-capi
-packaging/library.sh linux-x86_64 "$CARGO_TARGET_DIR/release/libslipstream.so"
+CPU=$(uname -m)
+packaging/library.sh "linux-$CPU" "$CARGO_TARGET_DIR/release/libslipstream.so"
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/app; mkdir -p "$A/usr/bin" "$A/spare"
 cp "$CARGO_TARGET_DIR/release/slip-viewer" "$A/usr/bin/"
 cp packaging/slip-viewer.desktop "$A/"; cp packaging/icon.png "$A/slip-viewer.png"; cp LICENSE-MIT "$A/"; cp /opt/ffmpeg/COPYING.LGPLv2.1 "$A/LICENSE-FFMPEG"
@@ -31,8 +32,8 @@ trap 'rm -rf "$own"' EXIT
 LD_LIBRARY_PATH=$own${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$here/usr/bin/slip-viewer" "$@"
 R
 chmod +x "$A/AppRun"
-curl -fsSL -o "$D/tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+curl -fsSL -o "$D/tool" https://github.com/AppImage/appimagetool/releases/download/continuous/"appimagetool-$CPU.AppImage"
 chmod +x "$D/tool"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-ARCH=x86_64 "$D/tool" --appimage-extract-and-run -n "$A" "dist/slip-viewer-$V-x86_64.AppImage" 2>&1 | tail -3
+ARCH=$CPU "$D/tool" --appimage-extract-and-run -n "$A" "dist/slip-viewer-$V-$CPU.AppImage" 2>&1 | tail -3
 ls -l dist/*.AppImage

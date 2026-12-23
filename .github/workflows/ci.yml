@@ -6,34 +6,43 @@ on:
 permissions: { contents: read }
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
+    strategy:
+      matrix: { on: [ubuntu-latest, ubuntu-24.04-arm] }
     steps:
       - uses: actions/checkout@v7
       - run: docker build -q -t slip-dev -f docker/dev.Dockerfile docker
       - run: scripts/dev.sh cargo test --locked --workspace
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
     strategy:
       matrix:
         include:
-          - { kind: deb, image: "debian:12" }
-          - { kind: rpm, image: "fedora:44" }
+          - { kind: deb, image: "debian:12", on: ubuntu-latest }
+          - { kind: rpm, image: "fedora:44", on: ubuntu-latest }
+          - { kind: deb, image: "debian:12", on: ubuntu-24.04-arm, cpu: -arm64 }
+          - { kind: rpm, image: "fedora:44", on: ubuntu-24.04-arm, cpu: -arm64 }
     steps:
       - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} packaging/linux.sh ${{ matrix.kind }}
       - uses: actions/upload-artifact@v7
-        with: { name: "host-${{ matrix.kind }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
+        with: { name: "host-${{ matrix.kind }}${{ matrix.cpu }}", path: "dist/*.${{ matrix.kind }}", if-no-files-found: error }
   viewer-linux:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - { on: ubuntu-latest }
+          - { on: ubuntu-24.04-arm, cpu: -arm64 }
     steps:
       - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 packaging/appimage.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: viewer-linux
+          name: "viewer-linux${{ matrix.cpu }}"
           path: |
             dist/*.AppImage
             dist/*.tar.gz
@@ -61,8 +70,21 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: display, path: dist/display, if-no-files-found: error }
       - run: cargo test --locked -p slip-viewer -p slip-client -p slip-capi
+  # Only the viewer: the host would also need its display driver for this processor.
+  windows-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --release --locked -p slip-viewer -p slip-client -p slip-capi
+      - run: cargo build --release --locked -p slip-viewer -p slip-capi
+      - run: target/release/slip-viewer.exe --version
+      - run: mkdir out; cp target/release/slip-viewer.exe, target/release/slipstream.dll, target/release/slipstream.dll.lib out
+      - uses: actions/upload-artifact@v7
+        with: { name: arm64, path: out, if-no-files-found: error }
   windows:
-    needs: display
+    needs: [display, windows-arm]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -71,6 +93,8 @@ jobs:
       - run: mkdir -p dist && scripts/windows.sh && sudo chown -R "$USER" dist
       - uses: actions/download-artifact@v8
         with: { name: display, path: dist/display }
+      - uses: actions/download-artifact@v8
+        with: { name: arm64, path: dist/arm64 }
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y nsis && packaging/windows.sh
       - uses: actions/upload-artifact@v7
         with:
