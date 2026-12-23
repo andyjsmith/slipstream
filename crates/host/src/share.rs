@@ -480,7 +480,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     return give_back(&host, "Somebody at the computer took it back, or the service was stopped.").await;
                 }
                 // A viewer that came back by itself would get a new desktop right after its user logged out of this one.
-                let (code, why) = if host.args.inner.is_some() { (slip_net::close::STOPPED, "You logged out, or the host was stopped.") } else { (slip_net::close::DONE, "host stopped") };
+                let (code, why) = if host.args.is_served() { (slip_net::close::STOPPED, "You logged out, or the host was stopped.") } else { (slip_net::close::DONE, "host stopped") };
                 if let Some(v) = host.viewer().as_ref() {
                     v.conn.close(code.into(), why.as_bytes());
                 }

@@ -154,6 +154,14 @@ impl Args {
         false
     }
 
+    /// Whether the service started this for a user's desktop or a virtual machine.
+    fn is_served(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.inner.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     /// Whether the service started this for a virtual machine, and would do so again.
     fn is_served_machine(&self) -> bool {
         #[cfg(target_os = "linux")]
