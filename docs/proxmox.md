@@ -67,7 +67,7 @@ QEMU has a built-in "D-Bus display" that hands its screen, input, clipboard and 
 
 ## Limits
 
-- Live migration ends the picture. Connect to the new node afterwards; that has not been tested, and neither have clusters of several nodes.
+- Live migration ends the picture. Connect to the new node afterward; that has not been tested, and neither have clusters of several nodes.
 - No USB devices, shared folders or file transfer. SPICE has those.
 - One screen.
 - Tested on Proxmox VE 9.3 with a Fedora machine. The package should also install on Proxmox VE 8.

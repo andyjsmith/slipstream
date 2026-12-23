@@ -6,7 +6,7 @@
 use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{ensure, Context, Result};
 use egui_wgpu::{Renderer, ScreenDescriptor};
-use slip_client::{canvas::{merge_rows, Colour}, decoder::Decoder};
+use slip_client::{canvas::{merge_rows, Chroma}, decoder::Decoder};
 use slip_proto::tiles::Tile;
 use std::sync::Arc;
 use wgpu::*;
@@ -21,7 +21,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
     let uv = vec2f(f32((i << 1) & 2), f32(i & 2));
     return V(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
 }
-// BT.709 video levels to full-range colour.
+// BT.709 video levels to full-range color.
 @fragment fn video(v: V) -> @location(0) vec4f {
     let y = (textureLoad(tex0, vec2i(v.pos.xy), 0).r - 16.0 / 255.0) * (255.0 / 219.0);
     let c = (textureSampleLevel(tex1, smooth_, v.uv, 0).rg - 128.0 / 255.0) * (255.0 / 224.0);
@@ -94,7 +94,7 @@ impl Video {
             ..Default::default()
         }))?;
         let caps = surface.get_capabilities(&adapter);
-        // Colours are passed on as they are, so the plain formats are the right ones.
+        // Colors are passed on as they are, so the plain formats are the right ones.
         let format = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba8Unorm].into_iter().find(|f| caps.formats.contains(f));
         let format = format.or(caps.formats.first().copied()).context("the window takes no pictures")?;
         let mode = [PresentMode::Mailbox, PresentMode::Immediate].into_iter().find(|m| caps.present_modes.contains(m));
@@ -220,9 +220,9 @@ impl Video {
         let Some(p) = self.decoder.decode(data, c.size)? else { return Ok(false) };
         let half = (c.size.0.div_ceil(2), c.size.1.div_ceil(2));
         Self::write(&self.queue, &c.luma, (0, 0), c.size, p.luma.0, p.luma.1 as u32);
-        match p.colour {
-            Colour::Pairs(uv, stride) => Self::write(&self.queue, &c.chroma, (0, 0), half, uv, stride as u32),
-            Colour::Apart([(u, su), (v, sv)]) => {
+        match p.color {
+            Chroma::Pairs(uv, stride) => Self::write(&self.queue, &c.chroma, (0, 0), half, uv, stride as u32),
+            Chroma::Apart([(u, su), (v, sv)]) => {
                 self.chroma.resize((half.0 * half.1 * 2) as usize, 0);
                 let rows = u.chunks(su).zip(v.chunks(sv));
                 for (out, (u, v)) in self.chroma.chunks_exact_mut(half.0 as usize * 2).zip(rows) {

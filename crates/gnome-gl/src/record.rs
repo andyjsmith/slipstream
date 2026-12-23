@@ -26,7 +26,7 @@ struct List {
 /// CLUTTER_PAINT_FLAG_NO_CURSORS and CLUTTER_PAINT_FLAG_CLEAR
 const RECORDING: u32 = 1 | 4;
 
-/// Since GNOME 50 a colour space comes before the flags, and is left out for recordings. Older versions have the flags in
+/// Since GNOME 50 a color space comes before the flags, and is left out for recordings. Older versions have the flags in
 /// its place, and after them the pointer for errors.
 fn recording(sixth: usize, seventh: usize) -> bool {
     sixth as u32 == RECORDING || (sixth == 0 && seventh as u32 == RECORDING)
@@ -91,7 +91,7 @@ mod tests {
         let error = 0x7ffd_1234_5678;
         assert!(recording(5, error));
         assert!(recording(0, 5));
-        // With the pointer, with a colour space of its own, and a screenshot.
+        // With the pointer, with a color space of its own, and a screenshot.
         assert!(!recording(6, error) && !recording(0, 6));
         assert!(!recording(0x5555_0000_1230, 5));
         assert!(!recording(0, 0));

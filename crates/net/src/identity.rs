@@ -78,7 +78,7 @@ impl Identity {
     }
 
     /// The same with a certificate that this computer already has, given as PEM texts. Clients that know that one
-    /// recognise this host by it.
+    /// recognize this host by it.
     pub fn with_certificate(&self, cert: &[u8], key: &[u8]) -> Result<Self> {
         let cert = CertificateDer::from_pem_slice(cert).context("the certificate cannot be read")?.to_vec();
         let key = PrivateKeyDer::from_pem_slice(key).context("the certificate's key cannot be read")?;

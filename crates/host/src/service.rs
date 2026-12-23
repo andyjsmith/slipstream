@@ -427,7 +427,7 @@ fn groups(user: &CStr, gid: u32) -> Vec<libc::gid_t> {
     all
 }
 
-/// The helper: opens a login session, runs the desktop in it as the user, and closes it afterwards. A process of its
+/// The helper: opens a login session, runs the desktop in it as the user, and closes it afterward. A process of its
 /// own, because the system books a session on whoever opens it.
 pub fn open_session(name: &str, path: &Path) -> Result<()> {
     let mut password = String::new();

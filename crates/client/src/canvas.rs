@@ -4,14 +4,14 @@ use crate::decoder::Decoder;
 use anyhow::{ensure, Context, Result};
 use slip_proto::tiles::Tile;
 
-/// A decoded picture: BT.709 at video levels, with colour at half the size. Every part comes with its bytes per row.
+/// A decoded picture: BT.709 at video levels, with color at half the size. Every part comes with its bytes per row.
 pub struct Planes<'a> {
     pub size: (u32, u32),
     pub luma: (&'a [u8], usize),
-    pub colour: Colour<'a>,
+    pub color: Chroma<'a>,
 }
 
-pub enum Colour<'a> {
+pub enum Chroma<'a> {
     /// Both values next to each other.
     Pairs(&'a [u8], usize),
     /// Each in a plane of its own.
@@ -116,12 +116,12 @@ fn paint(to: &mut [u8], p: &Planes, t: Tile) {
     for y in t.y as usize..(t.y + t.h) as usize {
         let luma = &p.luma.0[y * p.luma.1 + x..][..w];
         let out = &mut to[(y * width + x) * 4..][..w * 4];
-        match &p.colour {
-            Colour::Pairs(c, stride) => {
+        match &p.color {
+            Chroma::Pairs(c, stride) => {
                 let c = &c[y / 2 * stride..];
                 row(out, luma, x, |i| (c[i * 2], c[i * 2 + 1]));
             }
-            Colour::Apart([(u, su), (v, sv)]) => {
+            Chroma::Apart([(u, su), (v, sv)]) => {
                 let (u, v) = (&u[y / 2 * su..], &v[y / 2 * sv..]);
                 row(out, luma, x, |i| (u[i], v[i]));
             }
@@ -130,15 +130,15 @@ fn paint(to: &mut [u8], p: &Planes, t: Tile) {
 }
 
 #[inline(always)]
-fn row(out: &mut [u8], luma: &[u8], x: usize, colour: impl Fn(usize) -> (u8, u8)) {
-    // BT.709 video levels to full-range colour, in 65536ths.
+fn row(out: &mut [u8], luma: &[u8], x: usize, color: impl Fn(usize) -> (u8, u8)) {
+    // BT.709 video levels to full-range color, in 65536ths.
     let put = |o: &mut [u8], y: u8, r: i32, g: i32, b: i32| {
         let y = (i32::from(y) - 16) * 76309 + 32768;
         let c = |v: i32| (v >> 16).clamp(0, 255) as u8;
         o.copy_from_slice(&[c(y + b), c(y + g), c(y + r), 255]);
     };
     let at = |i: usize| {
-        let (u, v) = colour(i);
+        let (u, v) = color(i);
         let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
         (v * 117489, u * -13975 - v * 34925, u * 138438)
     };
@@ -163,13 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn colours_come_out_right_and_only_inside_the_area() {
+    fn colors_come_out_right_and_only_inside_the_area() {
         // Red in BT.709 at video levels is 63, 102, 240.
         let (luma, u, v) = (vec![63; 32 * 32], vec![102; 16 * 16], vec![240; 16 * 16]);
         let pairs: Vec<u8> = u.iter().zip(&v).flat_map(|(u, v)| [*u, *v]).collect();
-        for colour in [Colour::Pairs(&pairs, 32), Colour::Apart([(&u, 16), (&v, 16)])] {
+        for color in [Chroma::Pairs(&pairs, 32), Chroma::Apart([(&u, 16), (&v, 16)])] {
             let mut px = vec![7; 32 * 32 * 4];
-            paint(&mut px, &Planes { size: (32, 32), luma: (&luma, 32), colour }, Tile { x: 16, y: 16, w: 16, h: 16 });
+            paint(&mut px, &Planes { size: (32, 32), luma: (&luma, 32), color }, Tile { x: 16, y: 16, w: 16, h: 16 });
             let at = |x: usize, y: usize| &px[(y * 32 + x) * 4..][..4];
             assert_eq!(at(15, 16), [7; 4]);
             assert_eq!(at(16, 15), [7; 4]);

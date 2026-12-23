@@ -33,7 +33,7 @@ V vs(uint i : SV_VertexID) {
     o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return o;
 }
-// BT.709 video levels to full-range colour.
+// BT.709 video levels to full-range color.
 float4 video(V v) : SV_Target {
     float y = (tex0.Load(int3(v.pos.xy, 0)).r - 16.0 / 255.0) * (255.0 / 219.0);
     float2 c = (tex1.SampleLevel(smooth, v.uv, 0) - 128.0 / 255.0) * (255.0 / 224.0);
@@ -50,7 +50,7 @@ U ui_vs(float2 pos : POSITION, float2 uv : TEXCOORD, float4 color : COLOR) {
 float4 ui_ps(U u) : SV_Target { return u.color * tex0.Sample(smooth, u.uv); }
 ";
 
-/// Where decoded pictures are read from: one NV12 texture, or separate brightness and colour ones.
+/// Where decoded pictures are read from: one NV12 texture, or separate brightness and color ones.
 struct Planes {
     on_gpu: bool,
     size: (u32, u32),
@@ -507,7 +507,7 @@ impl Ui {
             element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, offset_of!(egui::epaint::Vertex, uv)),
             element(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, offset_of!(egui::epaint::Vertex, color)),
         ];
-        // Colours come multiplied with their opacity already.
+        // Colors come multiplied with their opacity already.
         let mut blend = D3D11_BLEND_DESC::default();
         blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
             BlendEnable: true.into(), SrcBlend: D3D11_BLEND_ONE, DestBlend: D3D11_BLEND_INV_SRC_ALPHA, BlendOp: D3D11_BLEND_OP_ADD,

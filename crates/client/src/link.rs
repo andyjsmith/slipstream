@@ -17,9 +17,9 @@ pub struct Target {
     pub address: String,
     pub user: String,
     pub password: String,
-    /// Takes the place of an account, and tells how to recognise the host.
+    /// Takes the place of an account, and tells how to recognize the host.
     pub key: Option<PairingKey>,
-    /// How to recognise the host, if that is known from elsewhere.
+    /// How to recognize the host, if that is known from elsewhere.
     pub fingerprint: Option<[u8; 32]>,
     /// Do not ask about hosts never seen before.
     pub accept_new: bool,
@@ -255,7 +255,7 @@ impl Run {
                     continue;
                 }
             };
-            // Whenever someone has to be asked the host may stop waiting meanwhile, so it is called again afterwards.
+            // Whenever someone has to be asked the host may stop waiting meanwhile, so it is called again afterward.
             if self.known.is_none() {
                 let fingerprint = dialed.fingerprint;
                 if self.changed || !self.target.accept_new {

@@ -9,7 +9,7 @@ Most programs do not need this. [The library](library.md) does all of it.
 - QUIC (RFC 9000) with datagrams (RFC 9221), on UDP port 47800. TLS 1.3, with the ALPN name `slip/5`.
 - Both sides offer `slip/5+motion` before it if they know `MouseMotion`. Everything else is the same, so either side can be older.
 - Both sides also offer the ALPN name `slip-version`, after the others. They end up with it when they have no version in common. Then the host only closes the connection, with code 6 and its protocol and release as the reason, such as `5 0.1.0`. This stays the same in all versions. Hosts from before December 22, 2026 do not have it, and end the handshake with the TLS alert `no_application_protocol`.
-- The host's certificate is usually self-signed. A client recognises it by the SHA-256 of the certificate in DER form, and asks a person, or fails, when that is new or different. It must also check the handshake's signature. On Proxmox it is the node's own certificate, whose fingerprint Proxmox's API tells under `/nodes/NODE/certificates/info`.
+- The host's certificate is usually self-signed. A client recognizes it by the SHA-256 of the certificate in DER form, and asks a person, or fails, when that is new or different. It must also check the handshake's signature. On Proxmox it is the node's own certificate, whose fingerprint Proxmox's API tells under `/nodes/NODE/certificates/info`.
 - Both sides send something at least once a second, and give up after 5 seconds of silence.
 
 An address is `slip://HOST[:PORT][/MACHINE]`, where the last part is a virtual machine, by its number on Proxmox.
@@ -50,7 +50,7 @@ On Proxmox, the password may be a login ticket (`PVE:…`), or an API token's se
 - **Video** is H.264, the only codec so far. `ClientHello` lists what the client can decode, and `Welcome` says what the host sends, so there is room for others.
 - The profile is High, 4:2:0, BT.709 with limited range, as an Annex B byte stream. Keyframes bring their SPS and PPS. There are no B-frames, so every picture can be shown as soon as it is decoded. A picture without video only has exact areas.
 - **Changed blocks**: the picture is divided into blocks of 16×16 pixels, row by row. `changed` holds lengths of runs as LEB128 numbers, alternating between unchanged and changed, starting with unchanged. Only copy changed blocks out of the decoded picture. The others may already show exact pixels, which the video would make blurry again.
-- **Exact pixels**: for all areas in `tiles`, one after the other and row by row, BGRA with 8 bits each. In each row, a pixel is stored as the difference (modulo 256) from its left neighbour, byte by byte, and the first as it is. All of it is compressed with zstd. The host sends these for parts of the picture that have come to rest.
+- **Exact pixels**: for all areas in `tiles`, one after the other and row by row, BGRA with 8 bits each. In each row, a pixel is stored as the difference (modulo 256) from its left neighbor, byte by byte, and the first as it is. All of it is compressed with zstd. The host sends these for parts of the picture that have come to rest.
 - After a new size, the first picture is a keyframe.
 
 The client answers each picture with `Ack` when it has been decoded and shown. The host keeps only a few pictures on the way, so this is what sets the pace on a slow line or a slow client. A client that cannot go on, for example after an error of its decoder, sends `RequestKeyframe`.

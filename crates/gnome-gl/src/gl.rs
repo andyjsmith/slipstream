@@ -32,7 +32,7 @@ const ACTIVE_ATTRIBUTES: c_uint = 0x8B89;
 const UNSIGNED_BYTE: c_uint = 0x1401;
 const UNSIGNED_SHORT: c_uint = 0x1403;
 const FLOAT: c_uint = 0x1406;
-/// With more corners than this, finding out about their colours costs more than it may save.
+/// With more corners than this, finding out about their colors costs more than it may save.
 const MAX_CORNERS: usize = 4096;
 
 #[derive(Default)]
@@ -60,10 +60,10 @@ struct Program {
 
 struct Twin {
     program: c_uint,
-    /// Where the twin takes its colour, and where the original does.
+    /// Where the twin takes its color, and where the original does.
     setting: c_int,
     input: c_uint,
-    colour: [f32; 4],
+    color: [f32; 4],
     /// The same settings have other numbers in the twin.
     settings: HashMap<c_int, c_int>,
 }
@@ -394,7 +394,7 @@ unsafe extern "C" fn shader_source(shader: c_uint, n: c_int, parts: *const *cons
     }
     let whole = std::str::from_utf8(&whole).unwrap_or_default();
     let text = crate::rewrite(whole);
-    match crate::one_colour(text.as_deref().unwrap_or(whole)) {
+    match crate::one_color(text.as_deref().unwrap_or(whole)) {
         Some(twin) => state().as_mut().unwrap_unchecked().shaders.insert(shader, twin),
         None => state().as_mut().unwrap_unchecked().shaders.remove(&shader),
     };
@@ -460,7 +460,7 @@ unsafe fn make_twin(program: c_uint, shaders: &[c_uint], twins: &HashMap<c_uint,
         glDeleteProgram()(twin);
         return None;
     }
-    Some(Twin { program: twin, setting, input, colour: [0.0; 4], settings: HashMap::new() })
+    Some(Twin { program: twin, setting, input, color: [0.0; 4], settings: HashMap::new() })
 }
 
 unsafe extern "C" fn use_program(program: c_uint) {
@@ -554,7 +554,7 @@ unsafe fn input(at: c_uint, change: impl FnOnce(&mut Input)) {
 unsafe extern "C" fn attrib_pointer(at: c_uint, size: c_int, kind: c_uint, unit: u8, stride: c_int, from: *const c_void) {
     glVertexAttribPointer()(at, size, kind, unit, stride, from);
     let buffer = state().as_mut().unwrap_unchecked().vertices;
-    // Only colours of these two forms are of interest, and those are never packed without a stride.
+    // Only colors of these two forms are of interest, and those are never packed without a stride.
     let known = stride > 0 && size == 4 && ((kind == UNSIGNED_BYTE && unit != 0) || kind == FLOAT);
     input(at, |i| *i = Input { buffer, size: if known { size } else { 0 }, kind, stride: stride.max(0) as usize, at: from as usize, ..*i });
 }
@@ -586,8 +586,8 @@ unsafe fn read(target: c_uint, at: usize, len: usize) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The one colour of all these corners, if it is one.
-unsafe fn colour(i: Input, first: usize, count: usize) -> Option<[f32; 4]> {
+/// The one color of all these corners, if it is one.
+unsafe fn color(i: Input, first: usize, count: usize) -> Option<[f32; 4]> {
     if !i.from_buffer {
         return Some(i.same);
     }
@@ -616,10 +616,10 @@ unsafe fn choose(corners: impl FnOnce() -> Option<(usize, usize)>) {
     let mut wanted = s.program;
     if let Some(t) = s.programs.get_mut(&s.program).and_then(|p| p.twin.as_mut()) {
         let from = s.inputs.get(&t.input).copied().unwrap_or_default();
-        if let Some(c) = corners().and_then(|(first, count)| colour(from, first, count)) {
+        if let Some(c) = corners().and_then(|(first, count)| color(from, first, count)) {
             wanted = t.program;
-            if t.colour != c {
-                t.colour = c;
+            if t.color != c {
+                t.color = c;
                 glProgramUniform4f()(t.program, t.setting, c[0], c[1], c[2], c[3]);
             }
         }

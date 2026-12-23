@@ -210,7 +210,7 @@ impl Duplication {
         let kind = match DXGI_OUTDUPL_POINTER_SHAPE_TYPE(i.Type as i32) {
             DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME => Kind::Mono,
             DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR => Kind::Masked,
-            _ => Kind::Colour,
+            _ => Kind::Color,
         };
         Ok(to_bgra(kind, i.Width as usize, i.Height as usize, i.Pitch as usize, &data).map(|(w, h, bgra)| CursorImage {
             width: w as u32,

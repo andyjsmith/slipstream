@@ -11,8 +11,9 @@
   does not adapt.
 - **Scaling for high-DPI viewers** on X11 desktops. GNOME, KDE and Windows scale.
 - File transfer, microphone, printers, USB, touch and pen.
-- Encoding on a GPU, newer codecs, and full colour detail while things move. In a first comparison at 1080p on 4 cores, AV1 (libaom)
+- Encoding on a GPU, newer codecs, and full color detail while things move. In a first comparison at 1080p on 4 cores, AV1 (libaom)
   needed a half to a fifth of x264's bandwidth and VP9 about 60-80%, but took 7-9 and 5-7 ms for a picture instead of 2.
+  Their faster settings do not get below about 7 and 5 ms, and allowing them as much bandwidth as x264 does not help either.
 - **Two versions at once.** Host and viewer must have the same protocol version, and say so with both versions if not. This should be settled before version 1.0.
 - Signed programs for Windows and macOS.
 - **Proxmox**: live migration, and VirGL displays.

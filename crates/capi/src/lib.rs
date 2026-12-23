@@ -356,6 +356,13 @@ pub unsafe extern "C" fn slip_mouse_motion(client: *mut SlipClient, dx: i32, dy:
 /// # Safety
 /// `client` is open or NULL.
 #[no_mangle]
+pub unsafe extern "C" fn slip_takes_motion(client: *mut SlipClient) -> bool {
+    client.as_ref().is_some_and(|c| c.shared.motion.load(Relaxed))
+}
+
+/// # Safety
+/// `client` is open or NULL.
+#[no_mangle]
 pub unsafe extern "C" fn slip_mouse_button(client: *mut SlipClient, button: c_int, pressed: bool) {
     let button = match button {
         0 => MouseButton::Left,

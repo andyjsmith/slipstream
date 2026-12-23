@@ -1,4 +1,4 @@
-//! The encoder side shared by all systems: captured pictures, colour conversion and x264.
+//! The encoder side shared by all systems: captured pictures, color conversion and x264.
 
 use anyhow::{ensure, Context, Result};
 use std::{ffi::c_int, ptr::NonNull};

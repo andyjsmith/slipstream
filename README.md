@@ -88,7 +88,7 @@ makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windo
 
 | Path | What it is |
 | --- | --- |
-| `crates/proto`, `crates/net` | The messages, and QUIC with recognising hosts and logging in. See [the protocol](docs/protocol.md) |
+| `crates/proto`, `crates/net` | The messages, and QUIC with recognizing hosts and logging in. See [the protocol](docs/protocol.md) |
 | `crates/host` | The host: one backend per kind of desktop, capture, x264, exact pixels, sound, the services |
 | `crates/client` | What every client needs: reconnecting, decoding, sound |
 | `crates/viewer` | The viewer |
@@ -99,10 +99,10 @@ makes the driver on Windows with Visual Studio's C++ tools, and `packaging/windo
 
 [docs/roadmap.md](docs/roadmap.md) says what is missing.
 
-## Licence
+## License
 
 - The host is under [GPL-2.0-or-later](LICENSE-GPL), because it contains x264: `crates/host`, `crates/gnome-gl`,
   `crates/smithay-gl`, `driver` and `packaging/kwin-shaders`, which is adapted from KWin.
-- Everything else is under the [MIT licence](LICENSE-MIT): the protocol, the viewer, and the library for other programs.
+- Everything else is under the [MIT license](LICENSE-MIT): the protocol, the viewer, and the library for other programs.
 - On Linux and macOS, the viewer and the library contain FFmpeg's H.264 decoder, which is under the LGPL 2.1 or later.
   `docker/ffmpeg.sh` gets its source and builds it, so that anyone can put in another one.

@@ -12,7 +12,7 @@ struct slip_decoder {
     AVFrame *frame, *copy;
 };
 
-// A decoded picture in ordinary memory: brightness, then colour interleaved (nv12) or as two planes.
+// A decoded picture in ordinary memory: brightness, then color interleaved (nv12) or as two planes.
 struct slip_picture {
     const uint8_t *plane[3];
     int stride[3];

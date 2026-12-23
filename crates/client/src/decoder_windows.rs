@@ -1,7 +1,7 @@
 //! Windows: H.264 decoding through Media Foundation. The viewer has its own way with pictures that stay on the GPU;
 //! here they end up in ordinary memory, for which decoding on the CPU is the shortest way.
 
-use crate::canvas::{Colour, Planes};
+use crate::canvas::{Chroma, Planes};
 use anyhow::{bail, ensure, Context, Result};
 use windows::{
     core::Interface,
@@ -67,8 +67,8 @@ impl Decoder {
             }
         }
         Ok(shape.map(|(pitch, height)| {
-            let (luma, colour) = self.picture.split_at(pitch * height);
-            Planes { size, luma: (luma, pitch), colour: Colour::Pairs(colour, pitch) }
+            let (luma, color) = self.picture.split_at(pitch * height);
+            Planes { size, luma: (luma, pitch), color: Chroma::Pairs(color, pitch) }
         }))
     }
 

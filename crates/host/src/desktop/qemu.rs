@@ -181,7 +181,7 @@ impl Qmp {
 /// mouse is the second choice, as Linux ignores that one while it knows VMware's kind of mouse, which QEMU also has.
 struct GameMouse {
     control: PathBuf,
-    /// The tablet, which gets its place back afterwards.
+    /// The tablet, which gets its place back afterward.
     tablet: Option<u64>,
     plugged: bool,
 }
@@ -884,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_bit_colours_reach_the_ends() {
+    fn sixteen_bit_colors_reach_the_ends() {
         let mut out = [0; 12];
         copy(&[0xff, 0xff, 0, 0, 0x1f, 0], 6, RGB565, &mut out, 12, 3, 1).unwrap();
         assert_eq!(out, [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]);

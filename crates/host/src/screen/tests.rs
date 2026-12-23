@@ -187,7 +187,7 @@ fn encodes_a_keyframe_then_a_small_update() {
 }
 
 #[test]
-fn colours_match_bt709() {
+fn colors_match_bt709() {
     let mut p = Picture::black(16, 16);
     for (bgr, want) in [([255, 255, 255], [235, 128, 128]), ([0, 0, 0], [16, 128, 128]), ([0, 0, 255], [63, 102, 240]), ([255, 0, 0], [32, 240, 118])] {
         p.convert(&[bgr[0], bgr[1], bgr[2], 255].repeat(256), (0, 1), 0);

@@ -110,7 +110,7 @@ impl Screen {
 
     /// Takes in a captured picture. A new size starts over with a keyframe.
     pub fn update(&self, f: &Captured<'_>) {
-        // H.264 with 4:2:0 colour needs even sizes.
+        // H.264 with 4:2:0 color needs even sizes.
         let (w, h) = (f.width & !1, f.height & !1);
         if w == 0 || h == 0 {
             return;
@@ -344,7 +344,7 @@ fn copy_if_different(to: &mut [u8], w: usize, h: usize, f: &Captured<'_>, bx: us
     let (x, len) = (bx * BLOCK * 4, BLOCK.min(w - bx * BLOCK) * 4);
     let (y0, y1) = ((by * BLOCK).max(f.first_row), (by * BLOCK + BLOCK).min(h));
     let row = |y: usize| (y - f.first_row) * f.stride + x;
-    // Only colour counts: the fourth byte is padding, and some desktops leave junk there.
+    // Only color counts: the fourth byte is padding, and some desktops leave junk there.
     let same = |y: usize, to: &[u8]| {
         let (a, b) = (&to[y * w * 4 + x..][..len], &f.bgra[row(y)..][..len]);
         a.chunks_exact(4).zip(b.chunks_exact(4)).fold(0u32, |d, (a, b)| {

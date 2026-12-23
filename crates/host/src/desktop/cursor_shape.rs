@@ -4,7 +4,7 @@ pub enum Kind {
     /// One bit per pixel: a mask of what to keep above a mask of what to invert.
     Mono,
     /// BGRA with straight alpha.
-    Colour,
+    Color,
     /// BGR, and a mask in place of alpha: 0 replaces the screen, anything else inverts it.
     Masked,
 }
@@ -35,7 +35,7 @@ pub fn to_bgra(kind: Kind, width: usize, height: usize, pitch: usize, data: &[u8
                         }
                     }
                 }
-                Kind::Colour | Kind::Masked => {
+                Kind::Color | Kind::Masked => {
                     let p = &data[y * pitch + x * 4..][..4];
                     match kind {
                         Kind::Masked if p[3] == 0 => [p[0], p[1], p[2], 255],
@@ -76,8 +76,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colour_is_premultiplied() {
-        let (w, h, px) = to_bgra(Kind::Colour, 1, 1, 4, &[200, 100, 50, 128]).unwrap();
+    fn color_is_premultiplied() {
+        let (w, h, px) = to_bgra(Kind::Color, 1, 1, 4, &[200, 100, 50, 128]).unwrap();
         assert_eq!((w, h, px), (1, 1, vec![100, 50, 25, 128]));
     }
 
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn short_data_is_refused() {
-        assert!(to_bgra(Kind::Colour, 32, 32, 128, &[0; 100]).is_none());
+        assert!(to_bgra(Kind::Color, 32, 32, 128, &[0; 100]).is_none());
         assert!(to_bgra(Kind::Mono, 32, 64, 4, &[0; 255]).is_none());
     }
 }

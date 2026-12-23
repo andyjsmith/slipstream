@@ -10,7 +10,7 @@ pub struct Area {
     pub h: i32,
 }
 
-/// Largest centred area with the picture's shape. A picture that nearly fills the window is shown
+/// Largest centered area with the picture's shape. A picture that nearly fills the window is shown
 /// pixel for pixel instead, because stretching it by a few pixels would only blur it.
 pub fn fit(window: (i32, i32), picture: (i32, i32)) -> Area {
     let ((ww, wh), (pw, ph)) = (window, picture);
@@ -89,7 +89,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picture_is_fitted_and_centred() {
+    fn picture_is_fitted_and_centered() {
         assert_eq!(fit((1920, 1080), (1920, 1080)), Area { x: 0, y: 0, w: 1920, h: 1080 });
         assert_eq!(fit((2560, 1600), (1920, 1080)), Area { x: 0, y: 80, w: 2560, h: 1440 });
         assert_eq!(fit((3440, 1440), (1920, 1080)), Area { x: 440, y: 0, w: 2560, h: 1440 });

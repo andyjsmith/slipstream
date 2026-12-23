@@ -185,7 +185,7 @@ fn part([x1, y1, x2, y2, s1, t1, s2, t2]: [f32; 8], [left, top, right, bottom]: 
     (a < b && c < d).then(|| [a, c, b, d, s(a), t(c), s(b), t(d)])
 }
 
-/// Muffin has one place that replaces the colour by the picture's own: where it draws the opaque parts of windows.
+/// Muffin has one place that replaces the color by the picture's own: where it draws the opaque parts of windows.
 ///
 /// # Safety
 /// As in Cogl.

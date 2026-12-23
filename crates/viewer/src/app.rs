@@ -208,7 +208,7 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     app.failed.map_or(Ok(()), Err)
 }
 
-/// The dirty work of a remote cursor: straight colours, which is what winit wants.
+/// The dirty work of a remote cursor: straight colors, which is what winit wants.
 fn cursor(el: &ActiveEventLoop, c: &CursorImage) -> Option<Cursor> {
     let mut rgba = Vec::with_capacity(c.bgra.len());
     for p in c.bgra.chunks_exact(4) {

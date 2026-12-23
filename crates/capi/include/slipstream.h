@@ -67,7 +67,7 @@ typedef enum {
 
 typedef struct {
     uint32_t width, height, hot_x, hot_y;
-    const uint8_t *pixels;  /* blue, green, red, alpha; colours are multiplied by alpha already. No space between rows */
+    const uint8_t *pixels;  /* blue, green, red, alpha; colors are multiplied by alpha already. No space between rows */
 } slip_cursor;
 
 typedef struct {
@@ -127,6 +127,8 @@ void slip_mouse_move(slip_client *client, uint32_t screen, double x, double y);
 /* Moves the mouse by an amount instead, for games that hide the pointer and turn the view. Meant for a program that has
  * locked its own pointer. Older hosts ignore it. */
 void slip_mouse_motion(slip_client *client, int32_t dx, int32_t dy);
+/* Whether the host does that. Known once connected; ask before locking the pointer, which would be stuck otherwise. */
+bool slip_takes_motion(slip_client *client);
 typedef enum { SLIP_LEFT, SLIP_RIGHT, SLIP_MIDDLE, SLIP_BACK, SLIP_FORWARD } slip_button;
 void slip_mouse_button(slip_client *client, slip_button button, bool pressed);
 /* 120 is one notch of a wheel. Positive is down and to the right. */

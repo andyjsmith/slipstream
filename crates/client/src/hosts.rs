@@ -1,4 +1,4 @@
-//! Hosts this computer has been connected to: how to recognise each, and who logged in there last.
+//! Hosts this computer has been connected to: how to recognize each, and who logged in there last.
 
 use crate::files;
 
@@ -66,7 +66,7 @@ impl Hosts {
         self.0.iter().find(|k| k.address == a)
     }
 
-    /// How to recognise a host. All virtual machines on it share its identity.
+    /// How to recognize a host. All virtual machines on it share its identity.
     pub fn fingerprint(&self, address: &str) -> Option<[u8; 32]> {
         let host = |a: &str| plain(slip_proto::split_machine(a).0);
         let a = host(address);
@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn machines_are_recognised_by_their_host() {
+    fn machines_are_recognized_by_their_host() {
         let h = Hosts(vec![Known { address: "node/101".into(), fingerprint: [7; 32], user: "ann".into() }]);
         assert_eq!(h.fingerprint("NODE/102"), Some([7; 32]));
         assert_eq!(h.fingerprint("node:1/101"), None);

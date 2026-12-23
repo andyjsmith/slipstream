@@ -87,7 +87,7 @@ mod tests {
         let mut p = Prefs { auto_resize: false, clipboard: false, games: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
         assert_eq!(Prefs::parse(&p.text()), p);
-        assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolour = red"), Prefs::default());
+        assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolor = red"), Prefs::default());
         assert_eq!(Prefs::parse("quality = 0").settings.quality, 1);
     }
 }

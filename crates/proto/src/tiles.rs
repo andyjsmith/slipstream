@@ -83,7 +83,7 @@ impl Packer {
     pub fn pack<'a>(&mut self, rows: impl Iterator<Item = &'a [u8]>) -> Result<Vec<u8>> {
         self.1.clear();
         for row in rows {
-            // Storing each pixel's difference from its left neighbour makes smooth areas compress well.
+            // Storing each pixel's difference from its left neighbor makes smooth areas compress well.
             self.1.extend_from_slice(&row[..row.len().min(4)]);
             self.1.extend(row.iter().skip(4).zip(row).map(|(p, left)| p.wrapping_sub(*left)));
         }

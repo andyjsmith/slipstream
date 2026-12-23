@@ -6,7 +6,7 @@
 //! - Its window has a depth and stencil buffer that nothing uses. Here it gets one without.
 //! - Its shaders use texture coordinates just as they come, which Mesa overlooks. Here they are handed over in reverse
 //!   order and turned around again, which counts.
-//! - They write their colour to what stands for all eight outputs OpenGL ES may have. Here it goes to the first only.
+//! - They write their color to what stands for all eight outputs OpenGL ES may have. Here it goes to the first only.
 
 #[cfg(target_os = "linux")]
 mod egl;

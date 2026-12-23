@@ -1,6 +1,6 @@
 //! Linux and macOS: H.264 decoding through FFmpeg, on the GPU where possible.
 
-use crate::canvas::{Colour, Planes};
+use crate::canvas::{Chroma, Planes};
 use anyhow::{ensure, Context, Result};
 use std::ffi::{c_char, c_int, CStr};
 
@@ -101,11 +101,11 @@ impl Decoder {
             // The last row may end where the picture does.
             anyhow::Ok(unsafe { std::slice::from_raw_parts(start.as_ptr(), stride * (rows as usize - 1) + bytes as usize) })
         };
-        let colour = if p.nv12 != 0 {
-            Colour::Pairs(plane(1, half.0 * 2, half.1)?, p.stride[1] as usize)
+        let color = if p.nv12 != 0 {
+            Chroma::Pairs(plane(1, half.0 * 2, half.1)?, p.stride[1] as usize)
         } else {
-            Colour::Apart([(plane(1, half.0, half.1)?, p.stride[1] as usize), (plane(2, half.0, half.1)?, p.stride[2] as usize)])
+            Chroma::Apart([(plane(1, half.0, half.1)?, p.stride[1] as usize), (plane(2, half.0, half.1)?, p.stride[2] as usize)])
         };
-        Ok(Some(Planes { size, luma: (plane(0, size.0, size.1)?, p.stride[0] as usize), colour }))
+        Ok(Some(Planes { size, luma: (plane(0, size.0, size.1)?, p.stride[0] as usize), color }))
     }
 }

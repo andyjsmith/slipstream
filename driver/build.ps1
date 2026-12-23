@@ -1,7 +1,7 @@
 # Builds and signs the virtual display driver. Needs Visual Studio's C++ tools and a Windows 10 SDK; Microsoft's driver
 # kit is fetched as a package.
 #   build.ps1 [-Out FOLDER] [-Work FOLDER]
-# The certificate is made for this one build and its private key is thrown away afterwards, so nothing else can ever
+# The certificate is made for this one build and its private key is thrown away afterward, so nothing else can ever
 # be signed with what the installer asks Windows to trust.
 param([string]$Out = "$PSScriptRoot\out", [string]$Work = "$env:TEMP\slip-driver")
 $ErrorActionPreference = 'Stop'

@@ -34,7 +34,7 @@ use x11rb::{
 pub fn open(nested: bool) -> Result<Desktop> {
     let (conn, screen) = x11rb::connect(None).context("cannot reach the X server")?;
     let root = &conn.setup().roots[screen];
-    ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit colour");
+    ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit color");
     // The server starts at the largest size it can ever have. SLIP_SIZE says what to begin with.
     if let Some((w, h)) = std::env::var("SLIP_SIZE").ok().as_deref().and_then(|s| s.split_once('x')) {
         set_screens(&one_screen(w.parse()?, h.parse()?), 60)?;

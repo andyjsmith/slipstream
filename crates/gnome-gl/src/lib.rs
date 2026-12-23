@@ -8,8 +8,8 @@
 //!   only while depth or stencil testing is on.
 //! - Mesa looks for texture coordinates that a shader puts together from single values, and overlooks those it uses
 //!   just as they come. Here they are handed over in reverse order and turned around again, which counts.
-//! - Every pixel is multiplied by a colour that comes with the corners of what is drawn, and is nearly always the same
-//!   at all of them. Each of GNOME's programs gets a twin here that takes one colour for everything, for such cases.
+//! - Every pixel is multiplied by a color that comes with the corners of what is drawn, and is nearly always the same
+//!   at all of them. Each of GNOME's programs gets a twin here that takes one color for everything, for such cases.
 
 #[cfg(target_os = "linux")]
 mod gl;
@@ -63,9 +63,9 @@ fn fragment(source: &str) -> bool {
     ["#define varying in", "#define cogl_color_out gl_Frag"].iter().any(|s| source.contains(s))
 }
 
-/// The twin of a fragment shader: its colour is a setting instead of coming with every pixel.
+/// The twin of a fragment shader: its color is a setting instead of coming with every pixel.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-fn one_colour(source: &str) -> Option<String> {
+fn one_color(source: &str) -> Option<String> {
     const COMES: &str = "varying vec4 _cogl_color;\n";
     (fragment(source) && source.contains(COMES))
         .then(|| source.replacen(COMES, "uniform vec4 slip_color;\n#define _cogl_color slip_color\n", 1))
@@ -73,13 +73,13 @@ fn one_colour(source: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{one_colour, rewrite};
+    use super::{one_color, rewrite};
 
     #[test]
     fn a_twin_only_for_fragments() {
         let text = "#define varying in\nvarying vec4 _cogl_color;\nvoid main () {}\n";
-        assert!(one_colour(text).unwrap().contains("uniform vec4 slip_color;"));
-        assert_eq!(one_colour(&text.replace("varying in", "varying out")), None);
+        assert!(one_color(text).unwrap().contains("uniform vec4 slip_color;"));
+        assert_eq!(one_color(&text.replace("varying in", "varying out")), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-env-changed=X264_DIR");
     let mut build = cc::Build::new();
-    // The colour conversion relies on the compiler to vectorise it, which GCC does fully only at level 3.
+    // The color conversion relies on the compiler to vectorize it, which GCC does fully only at level 3.
     build.file("csrc/encode.c").opt_level(3).flag_if_supported("-Wno-missing-field-initializers").flag_if_supported("-Wno-unused-parameter");
     let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
     let find = |build: &mut cc::Build, lib: &str| {
