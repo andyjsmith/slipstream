@@ -12,8 +12,8 @@ export default defineConfig({
     starlight({
       title: 'Slipstream',
       description: 'Remote desktop for Linux and Windows machines without a GPU',
-      logo: { src: './src/assets/logo.png', alt: '' },
-      favicon: '/favicon.png',
+      logo: { light: '../brand/logo.svg', dark: '../brand/logo-on-dark.svg', alt: 'Slipstream', replacesTitle: true },
+      favicon: '/favicon.svg',
       social: [{ icon: 'github', label: 'GitHub', href: repo }],
       editLink: { baseUrl: `${repo}/edit/main/docs/` },
       lastUpdated: true,

@@ -1,4 +1,4 @@
-# Slipstream
+# <picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-on-dark.svg"><img alt="Slipstream" src="brand/logo.svg" height="72"></picture>
 
 Slipstream is a remote desktop for Linux and Windows machines without a GPU, made for virtual machines and fast local
 networks. Sixty frames a second at 1080p is the least it aims for. This is an alpha: it works, and it still changes.

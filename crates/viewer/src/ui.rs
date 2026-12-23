@@ -543,29 +543,23 @@ impl Screen {
     }
 }
 
-/// Three lines rushing past each other.
+/// The icon, 64 by 64 pixels as RGBA. `packaging/icon.mjs` makes it, and the next one.
+pub const ICON: &[u8; 64 * 64 * 4] = include_bytes!("icon.rgba");
+/// A simpler one for small sizes, 32 by 32 pixels.
+const ICON_SMALL: &[u8; 32 * 32 * 4] = include_bytes!("icon-small.rgba");
+
+/// The icon inside the window.
 fn logo(ui: &mut Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, size * 0.24, ACCENT);
-    for (y, a, b) in [(0.3, 0.2, 0.62), (0.5, 0.38, 0.82), (0.7, 0.2, 0.62)] {
-        p.line_segment(
-            [r.lerp_inside(vec2(a, y)), r.lerp_inside(vec2(b, y))], Stroke::new(size * 0.1, Color32::WHITE),
-        );
-    }
-}
-
-/// The same picture for the window, as RGBA.
-pub fn icon(n: usize) -> Vec<u8> {
-    let at = |v: usize| (v as f32 + 0.5) / n as f32;
-    let corner = |x: f32, y: f32| {
-        let d = |v: f32| (0.24 - v).max(v - 0.76).max(0.0);
-        (d(x).powi(2) + d(y).powi(2)).sqrt() < 0.24
-    };
-    let line = |x: f32, y: f32| [(0.3, 0.2, 0.62), (0.5, 0.38, 0.82), (0.7, 0.2, 0.62)].iter().any(|(l, a, b)| (y - l).abs() < 0.055 && (*a..=*b).contains(&x));
-    (0..n * n).flat_map(|i| match (at(i % n), at(i / n)) {
-        (x, y) if line(x, y) => [255; 4],
-        (x, y) if corner(x, y) => [ACCENT.r(), ACCENT.g(), ACCENT.b(), 255],
-        _ => [0; 4],
-    }).collect()
+    let id = egui::Id::unique("logo");
+    let all: [egui::TextureHandle; 2] = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
+        let load = |n, rgba: &[u8]| {
+            ui.ctx().load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([n, n], rgba), egui::TextureOptions::LINEAR)
+        };
+        let all = [load(32, ICON_SMALL), load(64, ICON)];
+        ui.data_mut(|d| d.insert_temp(id, all.clone()));
+        all
+    });
+    let texture = &all[usize::from(size * ui.ctx().pixels_per_point() > 40.0)];
+    ui.painter().image(texture.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }

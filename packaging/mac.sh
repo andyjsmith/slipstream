@@ -17,7 +17,7 @@ packaging/library.sh "mac-$CPU" $OUT/libslipstream.dylib
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; A=$D/dmg/Slipstream.app/Contents; mkdir -p "$A/MacOS" "$A/Resources" "$D/icon.iconset"
 cp $OUT/slip-viewer "$A/MacOS/"; cp LICENSE-MIT "$A/Resources/"; cp "$F/COPYING.LGPLv2.1" "$A/Resources/LICENSE-FFMPEG"
-for n in 16 32 128 256 512; do sips -z $n $n packaging/icon.png --out "$D/icon.iconset/icon_${n}x$n.png" >/dev/null; done
+for n in 16 32 128 256 512; do sips -z $n $n packaging/icon-mac.png --out "$D/icon.iconset/icon_${n}x$n.png" >/dev/null; done
 iconutil -c icns "$D/icon.iconset" -o "$A/Resources/icon.icns"
 cat > "$A/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

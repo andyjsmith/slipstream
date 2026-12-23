@@ -819,7 +819,7 @@ impl App {
 }
 
 fn icon() -> Option<Icon> {
-    Icon::from_rgba(ui::icon(64), 64, 64).ok()
+    Icon::from_rgba(ui::ICON.to_vec(), 64, 64).ok()
 }
 
 impl ApplicationHandler<AppEvent> for App {
