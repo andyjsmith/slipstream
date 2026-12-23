@@ -5,7 +5,7 @@ mod framing;
 mod identity;
 mod server;
 
-pub use client::{Client, Dialed, FrameReceiver, Refused, WrongHost};
+pub use client::{Client, Dialed, FrameReceiver, OtherVersion, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
 pub use identity::{Identity, PairingKey};
 pub use quinn;
@@ -24,6 +24,8 @@ pub mod close {
     pub const STOPPED: u32 = 4;
     /// The viewer may not see this desktop any longer; the reason says why.
     pub const NOT_ALLOWED: u32 = 5;
+    /// The two sides have no version in common; the reason is the host's, see [`slip_proto::about`].
+    pub const VERSION: u32 = 6;
 }
 
 /// A decoded frame envelope as it arrived from the host.
@@ -57,6 +59,12 @@ fn transport() -> Arc<quinn::TransportConfig> {
     cc.initial_window(1 << 20);
     t.congestion_controller_factory(Arc::new(cc));
     Arc::new(t)
+}
+
+/// Whether the two sides have no version in common, and only met to say so.
+fn only_versions(conn: &quinn::Connection) -> bool {
+    let data = conn.handshake_data().and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok());
+    data.and_then(|d| d.protocol).is_some_and(|p| p == slip_proto::ALPN_VERSION)
 }
 
 #[cfg(test)]

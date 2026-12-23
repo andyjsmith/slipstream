@@ -1,12 +1,13 @@
 # The protocol
 
-What goes over the network, for people who write another client or host. It is version 5 and still changes: both sides must have the same version. The definitions are in [slip-proto](../crates/proto/src/lib.rs), and the code there decides if this page and it disagree.
+What goes over the network, for people who write another client or host. It is version 5 and still changes: both sides must have the same protocol version, whatever release they are. The number goes up whenever a change would make the two sides misread each other. The definitions are in [slip-proto](../crates/proto/src/lib.rs), and the code there decides if this page and it disagree.
 
 Most programs do not need this. [The library](library.md) does all of it.
 
 ## Connection
 
 - QUIC (RFC 9000) with datagrams (RFC 9221), on UDP port 47800. TLS 1.3, with the ALPN name `slip/5`.
+- Both sides also offer the ALPN name `slip-version`, after the other one. They end up with it when they have no version in common. Then the host only closes the connection, with code 6 and its protocol and release as the reason, such as `5 0.1.0`. This stays the same in all versions. Hosts from before December 22, 2026 do not have it, and end the handshake with the TLS alert `no_application_protocol`.
 - The host's certificate is usually self-signed. A client recognises it by the SHA-256 of the certificate in DER form, and asks a person, or fails, when that is new or different. It must also check the handshake's signature. On Proxmox it is the node's own certificate, whose fingerprint Proxmox's API tells under `/nodes/NODE/certificates/info`.
 - Both sides send something at least once a second, and give up after 5 seconds of silence.
 

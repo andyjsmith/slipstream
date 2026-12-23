@@ -13,7 +13,7 @@
 - **Locked mouse** for games and 3D programs.
 - File transfer, microphone, printers, USB, touch and pen.
 - Encoding on a GPU, newer codecs, and full colour detail while things move.
-- **Two versions at once.** Host and viewer must have the same protocol version. This should be settled before version 1.0.
+- **Two versions at once.** Host and viewer must have the same protocol version, and say so with both versions if not. This should be settled before version 1.0.
 - Signed programs for Windows and macOS.
 - **Proxmox**: live migration, and VirGL displays.
 

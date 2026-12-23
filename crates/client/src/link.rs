@@ -2,7 +2,7 @@
 
 use crate::{hosts::{self, Hosts}, sound};
 use anyhow::{bail, Context, Result};
-use slip_net::{Frame, quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, PairingKey, Refused, WrongHost};
+use slip_net::{Frame, quinn::{Connection, ConnectionError}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
 use slip_proto::{Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, MAX_SCREENS};
 use std::{
     net::SocketAddr,
@@ -246,7 +246,7 @@ impl Run {
                     (self.known, self.changed) = (None, true);
                     continue;
                 }
-                Err(e) if first || e.is::<WrongHost>() => return Err(e),
+                Err(e) if first || e.is::<WrongHost>() || e.is::<OtherVersion>() => return Err(e),
                 Err(_) => {
                     pause().await;
                     continue;
@@ -296,7 +296,7 @@ impl Run {
                         self.ask_login(Some(why)).await?;
                     }
                     Some(r) => bail!("{}", r.why),
-                    None if first => return Err(e),
+                    None if first || e.is::<OtherVersion>() => return Err(e),
                     None => pause().await,
                 },
             }

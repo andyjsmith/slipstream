@@ -2,7 +2,8 @@ use crate::{framing::{read_msg, write_msg}, identity::fingerprint, Frame, Pairin
 use anyhow::{bail, ensure, Context, Result};
 use quinn::{crypto::rustls::QuicClientConfig, Connection, ConnectionError, Endpoint, RecvStream};
 use slip_proto::{
-    Auth, ClientHello, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, MAX_FRAME, MAX_SCREENS,
+    Auth, ClientHello, FrameHeader, RejectKind, ScreenMode, ServerMsg, Settings, StreamInfo, ALPN, ALPN_VERSION, MAX_FRAME, MAX_SCREENS,
+    PROTOCOL_VERSION, RELEASE,
 };
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -70,6 +71,32 @@ impl std::fmt::Display for WrongHost {
 }
 impl std::error::Error for WrongHost {}
 
+/// The host has another version of the protocol. Only an update helps.
+#[derive(Debug, PartialEq)]
+pub struct OtherVersion {
+    /// Its protocol and release. Hosts from before they could tell do not say.
+    pub host: Option<(u32, String)>,
+    /// The desktop that was already running has it, not the service that let us in.
+    pub desktop: bool,
+}
+
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let who = if self.desktop { "The desktop running on the host" } else { "The host" };
+        match &self.host {
+            Some((protocol, release)) => write!(f, "{who} has version {release} (protocol {protocol})")?,
+            None => write!(f, "{who} has an older version")?,
+        }
+        write!(f, ", and this program has {RELEASE} (protocol {PROTOCOL_VERSION}). ")?;
+        f.write_str(match &self.host {
+            Some((protocol, _)) if *protocol > PROTOCOL_VERSION => "Update this program.",
+            _ if self.desktop => "Log out of that desktop or restart the host, so that it starts with the new version.",
+            _ => "Update the host.",
+        })
+    }
+}
+impl std::error::Error for OtherVersion {}
+
 const MOMENT: Duration = Duration::from_millis(30);
 
 /// A host that has answered. Nothing was sent to it yet.
@@ -92,13 +119,17 @@ pub struct Client {
 }
 
 fn config(known: Option<[u8; 32]>) -> Result<quinn::ClientConfig> {
+    config_for(known, &[ALPN, ALPN_VERSION])
+}
+
+pub(crate) fn config_for(known: Option<[u8; 32]>, protocols: &[&[u8]]) -> Result<quinn::ClientConfig> {
     let provider = crate::crypto();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Pinned { fingerprint: known, provider }))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = protocols.iter().map(|p| p.to_vec()).collect();
     let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(crate::transport());
     Ok(cfg)
@@ -122,11 +153,20 @@ async fn dial(endpoint: Endpoint, addr: SocketAddr, known: Option<[u8; 32]>) -> 
         Err(e) => match tls_alert(&e) {
             // access_denied is what a failed verification above becomes.
             Some(42..=49) if known.is_some() => return Err(WrongHost.into()),
-            Some(120) => bail!("the host and this program are of different versions; update the older one"),
+            // Every host since version 5 tells its version, so this one is from before.
+            Some(120) => return Err(OtherVersion { host: None, desktop: false }.into()),
             _ if matches!(e, ConnectionError::TimedOut) => bail!("no answer from {addr}"),
             _ => return Err(e).with_context(|| format!("connect to {addr}")),
         },
     };
+    if crate::only_versions(&conn) {
+        let host = match tokio::time::timeout(Duration::from_secs(3), conn.closed()).await {
+            Ok(ConnectionError::ApplicationClosed(c)) => slip_proto::read_about(&String::from_utf8_lossy(&c.reason)),
+            _ => None,
+        };
+        ensure!(host.is_some(), "the host has another version than this program, {RELEASE}, but did not say which");
+        return Err(OtherVersion { host, desktop: false }.into());
+    }
     let certs = conn.peer_identity().and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok());
     let fingerprint = fingerprint(certs.as_ref().and_then(|c| c.first()).context("the host showed no certificate")?);
     Ok(Dialed { conn, endpoint, addr, fingerprint })
@@ -158,7 +198,11 @@ impl Dialed {
                 tokio::time::sleep(pause).await;
                 match dial(endpoint.clone(), addr, Some(next.1)).await {
                     Err(e) if e.is::<WrongHost>() && tries < 30 => tries += 1,
-                    r => break r.context("the desktop did not answer")?,
+                    Err(e) => match e.downcast::<OtherVersion>() {
+                        Ok(v) => return Err(OtherVersion { desktop: true, ..v }.into()),
+                        Err(e) => return Err(e.context("the desktop did not answer")),
+                    },
+                    Ok(d) => break d,
                 }
             };
             hello.auth = Auth::Token(next.0);

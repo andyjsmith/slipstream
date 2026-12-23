@@ -25,7 +25,8 @@ there is no release.
 
 The host installs a service that starts with the computer. Open the viewer, enter the computer's name, and log in with an
 account of that computer. The first time it shows the host's identity; `slip-host --show-key` on the host prints a key that
-ends with the same digits. Host and viewer should have the same version.
+ends with the same digits. Host and viewer need not have the same version, only the same protocol;
+if they do not, the viewer says which of the two to update.
 
 ## The viewer
 

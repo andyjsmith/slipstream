@@ -97,6 +97,11 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     fi
     export SLIP_CPU_DRAWS
   fi
+  if [ "$DESKTOP" = kde ] && ! ls /dev/dri/renderD* >/dev/null 2>&1; then
+    # One line, as the viewer shows only the last.
+    echo "KDE cannot share its screen with this graphics card (no /dev/dri/renderD*). In a virtual machine, set the display to VirtIO-GPU. Elsewhere, 'sudo modprobe vgem' may help, but is slower." >&2
+    exit 1
+  fi
   swap=()
   for node in /dev/dri/renderD*; do
     [ "$DESKTOP" = kde ] && [ -e "$node" ] || break

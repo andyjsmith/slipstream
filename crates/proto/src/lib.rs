@@ -18,6 +18,11 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u32 = 5;
 /// Changes with the version, so that the two sides never misread each other.
 pub const ALPN: &[u8] = b"slip/5";
+/// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
+/// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
+pub const ALPN_VERSION: &[u8] = b"slip-version";
+/// The version of the whole program. Those with the same [`PROTOCOL_VERSION`] work together whatever this is.
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_SCREENS: usize = 4;
 /// Addresses may be written as slip://host or slip://host:port, followed by /machine for a virtual machine there.
 pub const SCHEME: &str = "slip://";
@@ -209,6 +214,19 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// This program's protocol and release, for one that has another protocol.
+pub fn about() -> String {
+    format!("{PROTOCOL_VERSION} {RELEASE}")
+}
+
+/// Reads [`about`] from any version. More words may follow one day.
+pub fn read_about(text: &str) -> Option<(u32, String)> {
+    let mut words = text.split_whitespace();
+    let (protocol, release) = (words.next()?.parse().ok()?, words.next()?);
+    let plain = release.len() <= 40 && release.chars().all(|c| c.is_ascii_alphanumeric() || ".-+~".contains(c));
+    plain.then(|| (protocol, release.to_string()))
+}
+
 /// The host and optional port in an address, with or without [`SCHEME`] in front.
 pub fn strip_scheme(address: &str) -> &str {
     let a = address.trim();
@@ -263,6 +281,16 @@ mod tests {
     fn passwords_stay_out_of_logs() {
         let a = Auth::Password { user: "ann".into(), password: "secret".into() };
         assert_eq!(format!("{a:?}"), "Password(\"ann\", ..)");
+    }
+
+    #[test]
+    fn versions_are_told_and_read() {
+        assert!(ALPN.ends_with(format!("/{PROTOCOL_VERSION}").as_bytes()));
+        assert_eq!(read_about(&about()), Some((PROTOCOL_VERSION, RELEASE.into())));
+        assert_eq!(read_about("12 3.4.5-rc1 and more"), Some((12, "3.4.5-rc1".into())));
+        for junk in ["", "5", "x 1.0", "5 <b>"] {
+            assert_eq!(read_about(junk), None);
+        }
     }
 
     #[test]

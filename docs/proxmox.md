@@ -45,6 +45,16 @@ qm set 101 --vga virtio,clipboard=vnc
 
 For the smoothest desktop and up to four screens, install the host *inside* the machine instead. The console is for everything else: installing, rescuing, and systems where nothing can be installed.
 
+VirtIO-GPU is the display to choose for that too. Dragging a window at 1080p with a limit of 165 FPS, in Fedora 44 with 4 CPUs:
+
+| Desktop | VirtIO-GPU | SPICE (`qxl`) |
+| --- | --- | --- |
+| KDE | 167 to 174 FPS | does not work: KWin needs `/dev/dri/renderD*`, which this card does not have. With `modprobe vgem` 74 |
+| GNOME | 170 to 172 | 167 to 171 |
+| XFCE | 157 | 153 |
+
+KDE does not work with Standard VGA either, for the same reason. In Windows, the host's own display driver takes the place of the card's.
+
 ## How it works
 
 QEMU has a built-in "D-Bus display" that hands its screen, input, clipboard and sound to another program on the same computer. Proxmox's own QEMU includes it, so nothing is patched. `slip-proxmox on` adds this to `args` in the machine's configuration, where only root may write:

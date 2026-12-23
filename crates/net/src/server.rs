@@ -1,16 +1,21 @@
 use crate::{framing::{read_msg, write_msg}, Identity};
 use anyhow::{anyhow, Context, Result};
 use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, SendStream};
-use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, PROTOCOL_VERSION};
+use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, ALPN_VERSION, PROTOCOL_VERSION};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 pub(crate) fn config(id: &Identity) -> Result<quinn::ServerConfig> {
+    config_for(id, &[ALPN, ALPN_VERSION])
+}
+
+/// The first of these protocols that the client offers too is taken.
+pub(crate) fn config_for(id: &Identity, protocols: &[&[u8]]) -> Result<quinn::ServerConfig> {
     let (cert, key) = id.tls();
     let mut tls = rustls::ServerConfig::builder_with_provider(crate::crypto())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = protocols.iter().map(|p| p.to_vec()).collect();
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(crate::transport());
     Ok(cfg)
@@ -49,6 +54,12 @@ pub struct Accepted {
 /// Completes the handshake and reads the greeting. The caller must check [`ClientHello::auth`] before anything else.
 pub async fn greet(incoming: Incoming, codec: Codec) -> Result<Knock> {
     let conn = tokio::time::timeout(Duration::from_secs(5), incoming).await.context("handshake timed out")??;
+    if crate::only_versions(&conn) {
+        conn.close(crate::close::VERSION.into(), slip_proto::about().as_bytes());
+        // The endpoint may be dropped next, but this still has to go out.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        return Err(anyhow!("a viewer of another version; this host has {}, protocol {PROTOCOL_VERSION}", slip_proto::RELEASE));
+    }
     let hello = async {
         let (control, mut rx) = conn.accept_bi().await?;
         let hello: ClientHello = read_msg(&mut rx).await?.context("client sent no hello")?;

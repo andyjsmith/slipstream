@@ -175,3 +175,33 @@ async fn a_certificate_of_the_computer_can_take_the_place_of_ours() {
     assert!(id.with_certificate(b"junk", b"junk").is_err());
     host.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_versions_are_told_apart() {
+    let id = Identity::generate().unwrap();
+    let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let dial = || async move { Client::dial(addr, None).await.err().unwrap().downcast::<OtherVersion>().unwrap() };
+    // A host of the future, which closes with its own version.
+    ep.set_server_config(Some(server::config_for(&id, &[b"slip/99", slip_proto::ALPN_VERSION]).unwrap()));
+    let e = ep.clone();
+    tokio::spawn(async move { e.accept().await.unwrap().await.unwrap().close(close::VERSION.into(), b"99 7.8.9 or so") });
+    let v = dial().await;
+    assert_eq!(v.host, Some((99, "7.8.9".into())));
+    assert!(v.to_string().contains("7.8.9 (protocol 99)") && v.to_string().ends_with("Update this program."), "{v}");
+    // One from before hosts could tell.
+    ep.set_server_config(Some(server::config_for(&id, &[b"slip/4"]).unwrap()));
+    let e = ep.clone();
+    tokio::spawn(async move { drop(e.accept().await.unwrap().await) });
+    let v = dial().await;
+    assert!(v.host.is_none() && v.to_string().ends_with("Update the host."), "{v}");
+    // Our host, and a viewer that only shares the way to ask.
+    renew(&ep, &id).unwrap();
+    let e = ep.clone();
+    let host = tokio::spawn(async move { greet(e.accept().await.unwrap(), Codec::H264).await.err().unwrap().to_string() });
+    let cfg = client::config_for(None, &[b"slip/99", slip_proto::ALPN_VERSION]).unwrap();
+    let conn = quinn::Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap().connect_with(cfg, addr, "slip-host").unwrap().await.unwrap();
+    let quinn::ConnectionError::ApplicationClosed(c) = conn.closed().await else { panic!() };
+    assert_eq!(slip_proto::read_about(std::str::from_utf8(&c.reason).unwrap()).unwrap().0, slip_proto::PROTOCOL_VERSION);
+    assert!(host.await.unwrap().contains("another version"));
+}
