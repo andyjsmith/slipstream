@@ -2,7 +2,7 @@
 
 use crate::{
     keys,
-    layout::{desktop_size, fit_below, to_remote, window_under, Area},
+    layout::{desktop_size, fit_below, nearer_step, chosen, to_pixels, to_remote, window_under, Area},
     prefs::Prefs,
     screen::{self, Job, Options, Overlay, Report},
     system,
@@ -67,6 +67,11 @@ fn belonging_to(main: &Window, a: winit::window::WindowAttributes) -> winit::win
     }
 }
 
+fn area(m: &MonitorHandle) -> Area {
+    let (p, s) = (m.position(), m.size());
+    Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
+}
+
 impl Pane {
     fn new(el: &ActiveEventLoop, attributes: winit::window::WindowAttributes, i: usize, app: &App) -> Result<Self> {
         let window = Arc::new(el.create_window(attributes).context("cannot open a window")?);
@@ -86,6 +91,12 @@ impl Pane {
     /// Where its upper left corner is among all displays.
     fn corner(&self) -> (i32, i32) {
         self.window.inner_position().ok().or(self.place).map(|p| (p.x, p.y)).unwrap_or_default()
+    }
+
+    /// Pixels for one step of [`Pane::corner`]. Wayland, which does not tell where a window is, counts places
+    /// in units that are as large as the display's scale; the others count pixels.
+    fn step(&self, scale: f64) -> f64 {
+        if self.window.inner_position().is_err() { scale } else { 1.0 }
     }
 
     fn close(self) {
@@ -153,9 +164,14 @@ pub fn run(args: Args, target: Option<Target>) -> Result<()> {
     shared.clipboard.store(prefs.clipboard, Relaxed);
     let ctx = egui::Context::default();
     ui::style(&ctx);
+    let mut ui = Screen::new(prefs, Hosts::load());
+    // An account without a host is for the page that asks for one.
+    if let Some(u) = &args.user {
+        ui.user.clone_from(u);
+    }
     let mut app = App {
         options: Options { no_gpu: args.no_gpu, stats: args.stats, snapshot: args.snapshot.clone() },
-        args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui: Screen::new(prefs, Hosts::load()), panes: vec![], link: None,
+        args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui, panes: vec![], link: None,
         link_number: 0, target, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
         buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None,
         controls_cursor: egui::CursorIcon::Default, copied: None, repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
@@ -191,7 +207,28 @@ impl App {
     fn view(&self) -> View {
         let w = self.main();
         let hz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(0);
-        View { full: self.full, displays: displays(w).len(), display_hz: (hz + 500) / 1000 }
+        let (all, here) = self.displays();
+        let areas: Vec<_> = all.iter().map(area).collect();
+        let steps = all.iter().enumerate().map(|(i, m)| nearer_step(&areas, i, self.panes[0].step(m.scale_factor()))).collect();
+        View { full: self.full, displays: areas, steps, here: here.unwrap_or(0), display_hz: (hz + 500) / 1000 }
+    }
+
+    /// All displays, and which of them the main window is on, if that is known.
+    fn displays(&self) -> (Vec<MonitorHandle>, Option<usize>) {
+        let all = displays(self.main());
+        let here = self.main().current_monitor().and_then(|m| all.iter().position(|a| (a.position(), a.name()) == (m.position(), m.name())));
+        (all, here)
+    }
+
+    /// The displays for full screen, the main window's first. Empty if it just stays where it is.
+    fn chosen(&self) -> Vec<MonitorHandle> {
+        let most = self.ui.info.as_ref().map_or(1, |i| i.max_screens as usize).min(MAX_SCREENS);
+        if !self.ui.prefs.all_displays || most < 2 {
+            return vec![];
+        }
+        let (all, here) = self.displays();
+        let places: Vec<Area> = all.iter().map(area).collect();
+        chosen(&places, &self.ui.prefs.skip_displays, here.unwrap_or(0), most).into_iter().map(|i| all[i].clone()).collect()
     }
 
     /// Pixels at the top of a window which the picture leaves free.
@@ -247,7 +284,7 @@ impl App {
                 self.ui.address = address;
                 self.ui.user = user.unwrap_or(std::mem::take(&mut self.ui.user));
                 let password = std::mem::take(&mut self.ui.password);
-                self.connect(Target { address: self.ui.address.clone(), user: self.ui.user.clone(), password, ..Default::default() });
+                self.connect(Target { address: self.ui.address.clone(), user: self.ui.user.clone(), password, remember: true, ..Default::default() });
             }
             Act::Cancel => {
                 self.link = None;
@@ -334,7 +371,7 @@ impl App {
         self.full = on;
         self.ui.bar = false;
         let w = self.main();
-        w.set_fullscreen(on.then(|| Fullscreen::Borderless(w.current_monitor())));
+        w.set_fullscreen(on.then(|| Fullscreen::Borderless(self.chosen().into_iter().next().or(w.current_monitor()))));
     }
 
     fn full_screen(&mut self, el: &ActiveEventLoop, on: bool) {
@@ -349,25 +386,21 @@ impl App {
     /// Opens or closes the windows on the other displays.
     fn arrange(&mut self, el: &ActiveEventLoop) {
         self.resize_at = Some(Instant::now() + Duration::from_millis(150));
-        let most = self.ui.info.as_ref().map_or(1, |i| i.max_screens as usize).min(MAX_SCREENS);
-        if !self.full || !self.ui.prefs.all_displays || most < 2 {
+        let mut others = if self.full { self.chosen() } else { vec![] };
+        if others.is_empty() {
             return self.close_others();
         }
-        let mut others = displays(self.main());
-        let same = |a: &MonitorHandle, b: &MonitorHandle| (a.position(), a.name()) == (b.position(), b.name());
-        let here = match self.main().current_monitor().and_then(|here| others.iter().position(|m| same(m, &here))) {
-            Some(i) => others.remove(i),
-            None if others.is_empty() => return,
-            // It is not known, so this window is told where to go.
-            None => {
-                let m = others.remove(0);
-                self.main().set_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))));
-                m
+        let main = others.remove(0);
+        // It may have been on a display that is now left out, or it is not known where it is.
+        if self.panes[0].place != Some(main.position()) || self.displays().1.is_none() {
+            // Some Wayland desktops only look at the display when a window becomes full screen.
+            if !cfg!(windows) && self.panes[0].place.is_some() {
+                self.main().set_fullscreen(None);
             }
-        };
-        self.panes[0].place = Some(here.position());
-        others.truncate(most - 1);
-        if self.panes.len() == others.len() + 1 {
+            self.main().set_fullscreen(Some(Fullscreen::Borderless(Some(main.clone()))));
+        }
+        self.panes[0].place = Some(main.position());
+        if self.panes[1..].iter().map(|p| p.place).eq(others.iter().map(|m| Some(m.position()))) {
             return;
         }
         self.close_others();
@@ -392,7 +425,7 @@ impl App {
             return vec![];
         }
         let (x0, y0) = self.panes[0].corner();
-        self.panes.iter().enumerate().map(|(i, pane)| {
+        let mut modes: Vec<_> = self.panes.iter().enumerate().map(|(i, pane)| {
             let w = &pane.window;
             // Full screen comes later, but the bar is known to be there or not.
             let soon = connecting && i == 0 && p.full_screen;
@@ -408,7 +441,12 @@ impl App {
                 s => s,
             };
             ScreenMode { x, y, width, height, scale }
-        }).collect()
+        }).collect();
+        let steps: Vec<f64> = self.panes.iter().map(|p| p.step(p.window.scale_factor())).collect();
+        if steps.iter().any(|s| *s != 1.0) {
+            to_pixels(&mut modes, &steps);
+        }
+        modes
     }
 
     fn ask_for_screens(&mut self) {
@@ -530,11 +568,15 @@ impl App {
         }
         let (mut pane, mut at) = (pane, at);
         if self.buttons != 0 && self.panes.len() > 1 {
+            let step = |p: &Pane| p.step(p.window.scale_factor());
             let windows: Vec<_> = self.panes.iter().map(|p| {
-                let ((x, y), size) = (p.corner(), p.window.inner_size());
-                Area { x, y, w: size.width as i32, h: size.height as i32 }
+                let ((x, y), size) = (p.corner(), p.window.inner_size().to_logical::<f64>(step(p)));
+                Area { x, y, w: size.width.round() as i32, h: size.height.round() as i32 }
             }).collect();
-            (pane, (at.x, at.y)) = window_under(&windows, pane, (at.x, at.y));
+            let k = step(&self.panes[pane]);
+            let (to, (x, y)) = window_under(&windows, pane, (at.x / k, at.y / k));
+            let k = step(&self.panes[to]);
+            (pane, at) = (to, PhysicalPosition::new(x * k, y * k));
         }
         let p = &self.panes[pane];
         let size = p.window.inner_size();

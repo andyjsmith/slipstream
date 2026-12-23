@@ -3,7 +3,7 @@
 use slip_client::files::{read, write};
 use slip_proto::Settings;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
     pub settings: Settings,
     /// Change the remote desktop's size along with the window.
@@ -12,15 +12,17 @@ pub struct Prefs {
     pub clipboard: bool,
     /// How large the desktop draws things, in percent. 0 follows this computer's display.
     pub scale: u32,
-    /// Use every display in full screen.
+    /// Use several displays in full screen: all but those below.
     pub all_displays: bool,
+    /// Displays to leave alone, as [`crate::layout::name`] calls them. New ones are not in here, and so get used.
+    pub skip_displays: Vec<String>,
     /// Go to full screen once connected.
     pub full_screen: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, full_screen: false }
+        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false }
     }
 }
 
@@ -44,6 +46,7 @@ impl Prefs {
                 "auto_resize" => set(&mut p.auto_resize, value),
                 "scale" => set(&mut p.scale, value),
                 "all_displays" => set(&mut p.all_displays, value),
+                "skip_displays" => p.skip_displays = value.split_whitespace().map(str::to_string).collect(),
                 "full_screen" => set(&mut p.full_screen, value),
                 "clipboard" => set(&mut p.clipboard, value),
                 _ => {}
@@ -56,8 +59,8 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nfull_screen = {}\n",
-            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.full_screen
+            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\n",
+            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen
         )
     }
 
@@ -78,7 +81,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { auto_resize: false, clipboard: false, scale: 150, all_displays: true, ..Default::default() };
+        let mut p = Prefs { auto_resize: false, clipboard: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolour = red"), Prefs::default());

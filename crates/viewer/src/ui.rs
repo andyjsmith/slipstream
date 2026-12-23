@@ -1,6 +1,6 @@
 //! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
 
-use crate::prefs::Prefs;
+use crate::{layout::{self, Area as Place}, prefs::Prefs};
 use slip_client::{hosts::{readable, Hosts}, link::Answer};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
 use slip_proto::StreamInfo;
@@ -43,7 +43,11 @@ pub enum Page {
 /// What the window is like at the moment.
 pub struct View {
     pub full: bool,
-    pub displays: usize,
+    /// Every display's place, and the one the main window is on.
+    pub displays: Vec<Place>,
+    /// How many pixels each has for one step of its place.
+    pub steps: Vec<f64>,
+    pub here: usize,
     pub display_hz: u32,
 }
 
@@ -122,10 +126,59 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, secret: bool) 
     r
 }
 
+/// A small map of the displays. A click takes one in or leaves it out.
+fn display_map(ui: &mut Ui, view: &View, most: usize, skip: &mut Vec<String>) {
+    let all = &view.displays;
+    let used = layout::chosen(all, skip, view.here, most);
+    let size = |i: usize| (all[i].w as f32 / view.steps[i] as f32, all[i].h as f32 / view.steps[i] as f32);
+    let (x0, y0) = (all.iter().map(|d| d.x).min().unwrap_or(0), all.iter().map(|d| d.y).min().unwrap_or(0));
+    let far = |i: usize| vec2((all[i].x - x0) as f32 + size(i).0, (all[i].y - y0) as f32 + size(i).1);
+    let end = (0..all.len()).map(far).fold(vec2(1.0, 1.0), |a, b| a.max(b));
+    let (wide, high) = (end.x, end.y);
+    let k = ((ui.available_width() - 16.0) / wide).min(110.0 / high);
+    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), high * k + 16.0), egui::Sense::hover());
+    ui.painter().rect_filled(space, 6.0, FIELD);
+    let corner = space.center() - vec2(wide, high) * k / 2.0;
+    for (i, d) in all.iter().enumerate() {
+        let at = Rect::from_min_size(corner + vec2((d.x - x0) as f32, (d.y - y0) as f32) * k, vec2(size(i).0, size(i).1) * k).shrink(2.0);
+        let on = used.contains(&i);
+        let r = ui.interact(at, ui.scope_id().with(("display", i)), egui::Sense::click());
+        let fill = match (on, r.hovered()) {
+            (true, false) => ACCENT,
+            (true, true) => Color32::from_rgb(84, 152, 255),
+            (false, false) => CARD,
+            (false, true) => Color32::from_rgb(42, 47, 61),
+        };
+        ui.painter().rect(at, 4.0, fill, Stroke::new(1.0, if on { ACCENT } else { EDGE }), egui::StrokeKind::Inside);
+        let ink = if on { Color32::WHITE } else { DIM };
+        let text = |up: f32, t: String, size: f32| ui.painter().with_clip_rect(at).text(at.center() + vec2(0.0, up), Align2::CENTER_CENTER, t, egui::FontId::proportional(size), ink);
+        if at.height() > 34.0 {
+            text(-6.0, format!("{}", i + 1), 16.0);
+            text(10.0, format!("{}×{}", d.w, d.h), 9.5);
+        } else {
+            text(0.0, format!("{}", i + 1), 14.0);
+        }
+        let name = layout::name(d);
+        let full = !on && used.len() >= most;
+        let r = r.on_hover_text(match on {
+            _ if full => format!("This desktop can have {most} screens; leave another display out first"),
+            true if used.len() == 1 => "At least one display is needed".into(),
+            true => "Used in full screen. Click to leave it out".into(),
+            false => "Left out. Click to use it in full screen".into(),
+        });
+        if r.clicked() && on && used.len() > 1 {
+            skip.push(name);
+        } else if r.clicked() && !on && !full {
+            skip.retain(|s| *s != name);
+        }
+    }
+}
+
 /// Buttons at the right end of a card. The first one is the one Enter means.
 fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(8.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), add);
+    // Without a height of its own, the row would take all there is and push away what follows.
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), add);
 }
 
 impl Screen {
@@ -298,7 +351,7 @@ impl Screen {
                 ui.separator();
                 ui.label(RichText::new("Recent").size(12.0).color(DIM));
                 let mut taken = None;
-                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(150.0).min_scrolled_height(150.0).show(ui, |ui| {
                     for k in &self.hosts.0 {
                         ui.horizontal(|ui| {
                             let wide = ui.available_width() - 34.0;
@@ -391,7 +444,7 @@ impl Screen {
             if view.full && tool(ui, "🗕", false, "Minimize") {
                 acts.push(Act::Minimize);
             }
-            if view.displays > 1 && screens > 1 && tool(ui, "🖵", self.prefs.all_displays, "Use all displays in full screen") {
+            if view.displays.len() > 1 && screens > 1 && tool(ui, "🖵", self.prefs.all_displays, "Use several displays in full screen; the settings say which") {
                 acts.push(Act::AllDisplays);
             }
             if tool(ui, "⚙", self.settings, "Settings (Ctrl+Alt+M)") {
@@ -410,7 +463,7 @@ impl Screen {
     }
 
     fn settings_page(&mut self, ui: &mut Ui, view: &View, acts: &mut Vec<Act>) {
-        let before = self.prefs;
+        let before = self.prefs.clone();
         let max = self.info.as_ref().map_or(0, |i| i.max_fps);
         let s = &mut self.prefs.settings;
         egui::Grid::new("settings").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
@@ -463,14 +516,17 @@ impl Screen {
         ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
         let why_not = if self.info.as_ref().is_some_and(|i| i.max_screens < 2) {
             Some("This desktop can only have one screen")
-        } else if view.displays < 2 {
+        } else if view.displays.len() < 2 {
             Some("This computer has only one display")
         } else {
             None
         };
-        ui.add_enabled(why_not.is_none(), egui::Checkbox::new(&mut self.prefs.all_displays, "Use all displays in full screen"));
+        ui.add_enabled(why_not.is_none(), egui::Checkbox::new(&mut self.prefs.all_displays, "Use several displays in full screen"));
         if let Some(why) = why_not {
             ui.label(RichText::new(why).size(12.0).color(DIM));
+        } else if self.prefs.all_displays {
+            let most = self.info.as_ref().map_or(slip_proto::MAX_SCREENS, |i| i.max_screens as usize).min(slip_proto::MAX_SCREENS);
+            display_map(ui, view, most, &mut self.prefs.skip_displays);
         }
         ui.separator();
         let i = self.info.as_ref();

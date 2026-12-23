@@ -67,7 +67,7 @@ pub struct Args {
     /// Start in full screen. Ctrl+Alt+Enter switches at any time, Ctrl+Alt+M opens the settings
     #[arg(long)]
     fullscreen: bool,
-    /// Use all displays in full screen, up to four
+    /// Use several displays in full screen, up to four: all but those left out in the settings
     #[arg(long)]
     all_displays: bool,
     /// Print speed and timing once a second
