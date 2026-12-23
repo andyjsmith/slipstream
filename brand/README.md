@@ -11,4 +11,6 @@ The name is set in [Sora](https://github.com/sora-xor/sora-font) SemiBold (weigh
 
 The colors go from `#22c3f3` over `#2b7bff` to `#3b3fe0`, and on dark backgrounds from `#3fe0ff` over `#4c97ff` to `#7d84ff`. The text is `#10131c` or white.
 
+The icons have a taller screen than the logo, as they have to fill a square.
+
 After changing an icon, run `node packaging/icon.mjs`, which makes the pictures that the programs use.

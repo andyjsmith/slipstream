@@ -18,7 +18,7 @@ writeFileSync(join(root, 'crates/viewer/src/icon.rgba'), await icon(64).ensureAl
 writeFileSync(join(root, 'crates/viewer/src/icon-small.rgba'), await icon(32).ensureAlpha().raw().toBuffer());
 copyFileSync(join(root, 'brand/icon-small.svg'), join(root, 'docs/public/favicon.svg'));
 
-const sizes = [16, 20, 24, 32, 48, 64, 256];
+const sizes = [16, 20, 24, 30, 32, 36, 40, 48, 64, 256];
 const pngs = await Promise.all(sizes.map((n) => icon(n).png().toBuffer()));
 const head = Buffer.alloc(6 + 16 * sizes.length);
 head.writeUInt16LE(1, 2);

@@ -25,7 +25,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     monitor::MonitorHandle,
-    window::{Cursor, CursorGrabMode, CustomCursor, Fullscreen, Icon, Window, WindowId},
+    window::{Cursor, CursorGrabMode, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId},
 };
 
 #[derive(Debug)]
@@ -61,7 +61,7 @@ fn displays(w: &Window) -> Vec<MonitorHandle> {
 /// Makes a new window part of the main one: one button in the taskbar, and both are minimized, restored and
 /// brought to the front together.
 #[cfg(windows)]
-fn belonging_to(main: &Window, a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn belonging_to(main: &Window, a: WindowAttributes) -> WindowAttributes {
     use winit::{platform::windows::WindowAttributesExtWindows, raw_window_handle::{HasWindowHandle, RawWindowHandle}};
     match main.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => a.with_owner_window(h.hwnd.get()).with_skip_taskbar(true),
@@ -75,7 +75,7 @@ fn area(m: &MonitorHandle) -> Area {
 }
 
 impl Pane {
-    fn new(el: &ActiveEventLoop, attributes: winit::window::WindowAttributes, i: usize, app: &App) -> Result<Self> {
+    fn new(el: &ActiveEventLoop, attributes: WindowAttributes, i: usize, app: &App) -> Result<Self> {
         let window = Arc::new(el.create_window(attributes).context("cannot open a window")?);
         #[cfg(windows)]
         let surface = Surface::new(&window)?;
@@ -496,7 +496,7 @@ impl App {
         self.close_others();
         for m in others {
             let at = m.position();
-            let a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon())
+            let a = with_icon(Window::default_attributes().with_title("Slipstream"))
                 .with_position(m.position()).with_fullscreen(Some(Fullscreen::Borderless(Some(m))));
             #[cfg(windows)]
             let a = belonging_to(self.main(), a);
@@ -818,8 +818,18 @@ impl App {
     }
 }
 
-fn icon() -> Option<Icon> {
-    Icon::from_rgba(ui::ICON.to_vec(), 64, 64).ok()
+#[cfg(not(windows))]
+fn with_icon(a: WindowAttributes) -> WindowAttributes {
+    a.with_window_icon(Icon::from_rgba(ui::ICON.to_vec(), 64, 64).ok())
+}
+
+/// Windows wants one for the title bar and one for the taskbar. Both come from the program's own icon, at twice the
+/// size they have on an ordinary display.
+#[cfg(windows)]
+fn with_icon(a: WindowAttributes) -> WindowAttributes {
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    let icon = |n: u32| Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok();
+    a.with_window_icon(icon(32)).with_taskbar_icon(icon(48))
 }
 
 impl ApplicationHandler<AppEvent> for App {
@@ -829,7 +839,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // As large as fits, up to a full HD desktop.
         let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
-        let mut a = Window::default_attributes().with_title("Slipstream").with_window_icon(icon()).with_min_inner_size(LogicalSize::new(480.0, 360.0));
+        let mut a = with_icon(Window::default_attributes().with_title("Slipstream")).with_min_inner_size(LogicalSize::new(480.0, 360.0));
         a = match monitor {
             Some(m) if m.size().width > 0 => {
                 let (s, f) = (m.size(), m.scale_factor());
