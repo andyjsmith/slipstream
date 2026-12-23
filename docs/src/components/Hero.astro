@@ -8,11 +8,10 @@ import logoOnDark from '../../../brand/logo-on-dark.svg';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const releases = 'https://github.com/andyjsmith/slipstream/releases';
 
+// From host/performance.md, where the setup and all other numbers are.
 const speeds = [
-  { what: 'Windows 10', fps: 236 },
-  { what: 'KDE Plasma', fps: 170 },
-  { what: 'GNOME', fps: 161 },
-  { what: 'XFCE', fps: 157 },
+  { where: 'Windows 10', rows: [{ what: 'Slipstream', fps: 110, own: true }, { what: 'RDP', fps: 32 }, { what: 'RDP, 60 FPS setting', fps: 45 }, { what: 'VNC (TightVNC)', fps: 27 }] },
+  { where: 'Fedora 44 with XFCE', rows: [{ what: 'Slipstream', fps: 105, own: true }, { what: 'RDP (xrdp)', fps: 58 }, { what: 'VNC (TigerVNC)', fps: 60 }, { what: 'VNC, 240 FPS limit', fps: 104 }] },
 ];
 const hosts = [
   {
@@ -76,23 +75,26 @@ const features = [
 
   <section class="speed">
     <div>
-      <h2>Frame rate on a VM with 4 CPUs and no GPU</h2>
+      <h2>Frame rate compared with RDP and VNC</h2>
       <p>
-        Measured at 1080p while dragging a window, with the viewer's limit set to 165 FPS for Linux and 240 FPS for
-        Windows. The host encodes on the CPU and only sends the parts of the screen that changed.
+        Frames per second on the viewer's screen while dragging a window at 1080p. All protocols ran on the same VM with
+        4 CPUs (Intel i7-12700K) and no GPU. On Linux, VNC needs a raised limit and 231 Mbps to keep up. Slipstream uses 6 Mbps.
       </p>
-      <p><a href={`${base}/host/performance/`}>Performance details and recommended VM settings</a></p>
+      <p><a href={`${base}/host/performance/#comparison-with-rdp-and-vnc`}>Test setup, bandwidth, latency and video results</a></p>
     </div>
     <table>
-      <thead class="sr-only"><tr><th>Desktop</th><th>FPS</th></tr></thead>
-      <tbody>
-        {speeds.map((s) => (
-          <tr>
-            <th scope="row">{s.what}</th>
-            <td><span class="bar" style={`--part:${s.fps / 240}`}></span><span class="fps">{s.fps} FPS</span></td>
-          </tr>
-        ))}
-      </tbody>
+      <thead class="sr-only"><tr><th>Protocol</th><th>FPS</th></tr></thead>
+      {speeds.map((g) => (
+        <tbody>
+          <tr class="where"><th colspan="2" scope="rowgroup">{g.where}</th></tr>
+          {g.rows.map((s) => (
+            <tr class:list={{ own: s.own }}>
+              <th scope="row">{s.what}</th>
+              <td><span class="bar" style={`--part:${s.fps / 120}`}></span><span class="fps">{s.fps} FPS</span></td>
+            </tr>
+          ))}
+        </tbody>
+      ))}
     </table>
   </section>
 
@@ -117,6 +119,16 @@ const features = [
         <div><dt>{name}</dt><dd>{text}</dd></div>
       ))}
     </dl>
+  </section>
+
+  <section>
+    <h2>When to use something else</h2>
+    <p class="other">
+      Slipstream is made for virtual machines and servers. It does not use a GPU to encode video. For game streaming, or if
+      the host has a GPU, <a href="https://docs.lizardbyte.dev/projects/sunshine/latest/">Sunshine</a> with{' '}
+        <a href="https://moonlight-stream.org/">Moonlight</a>, or <a href="https://parsec.app/">Parsec</a>, is a better choice.
+    </p>
+    <p class="other"><a href={`${base}/start/overview/#when-to-use-slipstream`}>Suitable uses and limitations</a></p>
   </section>
 
   <section class="last">
@@ -184,14 +196,18 @@ const features = [
   .speed p { margin-top: 0.9rem; }
   table { width: 100%; border-collapse: collapse; }
   tr { border: 0; }
-  tbody th { width: 7.5rem; padding: 0.4rem 1rem 0.4rem 0; text-align: left; font-weight: 500; white-space: nowrap; color: var(--sl-color-white); }
+  tbody th { width: 11.5rem; padding: 0.4rem 1rem 0.4rem 0; text-align: left; font-weight: 500; white-space: nowrap; color: var(--sl-color-white); }
   td { display: flex; align-items: center; gap: 0.8rem; padding: 0.4rem 0; }
+  .where th { padding: 0 0 0.35rem; color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); }
+  tbody + tbody .where th { padding-top: 1.25rem; }
+  tr:not(.own) .bar { background: var(--sl-color-gray-4); }
   .bar { width: calc((100% - 5.5rem) * var(--part)); height: 1.5rem; border-radius: 0.5rem 0.15rem 0.15rem 0.5rem; background: linear-gradient(to right, var(--cyan), var(--blue)); }
   .fps { font-family: Sora, var(--__sl-font); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--sl-color-white); }
 
   .hosts, .features { display: grid; gap: 2rem 2.5rem; margin-top: 2rem; }
   .hosts p { margin-top: 0.6rem; }
   .from { margin-top: 2.25rem; }
+  .other { margin-top: 0.9rem; max-width: 46rem; }
   .from strong { color: var(--sl-color-white); }
   dt { font-weight: 650; color: var(--sl-color-white); }
   dd { margin-top: 0.25rem; }

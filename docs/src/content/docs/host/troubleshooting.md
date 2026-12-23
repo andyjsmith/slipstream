@@ -38,7 +38,7 @@ The viewer shows the last line of the session log. Common messages:
 | `no desktop is installed` | Install a desktop environment, such as XFCE |
 | `unknown desktop '…'` | Correct the name in `/etc/slip-host/desktop` or `~/.config/slip-host/desktop`. See [valid names](/slipstream/host/linux/#choose-the-desktop-environment) |
 | `Xvfb is needed for X11 desktops`, or the same for `xauth` | Install the [required packages](/slipstream/host/linux/#requirements) |
-| `KDE cannot share its screen with this graphics card` | Set the VM's display to VirtIO-GPU, or see [KDE Plasma](/slipstream/host/linux-desktops/#kde-plasma) |
+| `KDE cannot share its screen with this graphics card` | On Proxmox and other QEMU/KVM hypervisors, set the VM's display to VirtIO-GPU. Otherwise, see [KDE Plasma](/slipstream/host/linux-desktops/#kde-plasma) |
 | `KDE cannot share its screen, because … may not use the graphics device` | Run the command shown in the message, then log out and back in |
 | `it takes too long` | The desktop did not start within 60 seconds. Check that the host has enough memory |
 | `the session ended at once` | On Fedora, run `sudo semodule -l \| grep slip` to check that the SELinux module is loaded. If it is missing, reinstall the package |

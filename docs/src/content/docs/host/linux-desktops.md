@@ -39,7 +39,7 @@ Other desktops in `/usr/share/xsessions` or `/usr/share/wayland-sessions` may al
 
 **Requirements**: Plasma 6 on Wayland, PipeWire, the KDE portal, and a render node (`/dev/dri/renderD*`).
 
-KWin can only share its screen through a graphics device, even with software rendering. In a VM, set the display to **VirtIO-GPU**. QXL (SPICE) and standard VGA do not provide a render node, so the login fails with an error.
+KWin can only share its screen through a graphics device, even with software rendering. On Proxmox and other QEMU/KVM hypervisors, set the VM's display to **VirtIO-GPU**. QXL (SPICE) and standard VGA do not provide a render node, so the login fails with an error.
 
 If you cannot change the VM's display, load the `vgem` kernel module, which provides a virtual device:
 

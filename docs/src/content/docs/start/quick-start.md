@@ -26,7 +26,7 @@ Run `slip-host-…-setup.exe` and leave all components selected. The installer i
 The host runs as a service and starts automatically. For details, see [Linux hosts](/slipstream/host/linux/) and [Windows hosts](/slipstream/host/windows/).
 
 :::tip[Virtual machines]
-Set the virtual graphics card to **VirtIO-GPU**. KDE requires it. See [Performance](/slipstream/host/performance/).
+On Proxmox and other QEMU/KVM hypervisors, set the virtual graphics card to **VirtIO-GPU**. KDE requires it there. See [Performance](/slipstream/host/performance/).
 :::
 
 ## 2. Open the port

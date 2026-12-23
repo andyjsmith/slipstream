@@ -12,6 +12,11 @@ and targets at least 60 FPS at 1080p using only the CPU. This is an alpha releas
 - **Other features**: up to four monitors, uncompressed audio, shared text clipboard and automatic reconnect
 - **Network**: one UDP port (47800), encrypted with QUIC and TLS 1.3
 
+Slipstream is made for virtual machines and servers. For game streaming, or if the host has a GPU,
+[Sunshine](https://docs.lizardbyte.dev/projects/sunshine/latest/) with [Moonlight](https://moonlight-stream.org/), or
+[Parsec](https://parsec.app/), is a better choice. See
+[When to use Slipstream](https://andyjsmith.github.io/slipstream/start/overview/#when-to-use-slipstream).
+
 ## Install
 
 | | Host | Viewer |

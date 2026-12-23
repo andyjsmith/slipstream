@@ -10,6 +10,25 @@ Slipstream is a remote desktop. It has two parts:
 
 Slipstream is designed for virtual machines and local networks. Capture and video encoding run on the CPU, so the host does not need a GPU.
 
+## When to use Slipstream
+
+Slipstream is a good choice for:
+
+- Virtual machines and servers without a GPU
+- Linux servers where several users each need their own desktop
+- VM consoles on Proxmox VE
+
+Slipstream is not the best choice for:
+
+- **Computers with a GPU.** Slipstream does not use the GPU to encode video. Software that does needs less CPU time and handles high resolutions and frame rates better.
+- **Game streaming.** Slipstream has no gamepad support and no HDR, and encoding takes CPU time away from the game.
+- **Full-screen video and 3D applications at high resolutions.** Every frame changes the whole screen, which is the most expensive case for a CPU encoder.
+
+For these, use software that is made for game streaming:
+
+- [Sunshine](https://docs.lizardbyte.dev/projects/sunshine/latest/) as the host with [Moonlight](https://moonlight-stream.org/) as the viewer. Both are open source. Sunshine encodes on AMD, Intel and NVIDIA GPUs.
+- [Parsec](https://parsec.app/), which is a commercial product.
+
 ## Supported platforms
 
 | | Host | Viewer |
@@ -36,7 +55,8 @@ All packages are for x86-64. The macOS viewer is also available for Apple silico
 - File transfer, printers, USB devices, microphones, touch and pen input are not supported.
 - The clipboard supports text only, not images or files.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
-- Video encoding uses the CPU only, even if the host has a GPU.
+- Video encoding uses the CPU only, even if the host has a GPU. See [When to use Slipstream](#when-to-use-slipstream).
+- Gamepads and HDR are not supported.
 - There is no relay or gateway. The viewer must be able to reach the host's UDP port directly, over the local network or a VPN.
 
 See the [roadmap](/slipstream/project/roadmap/) for the full list.
