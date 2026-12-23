@@ -43,6 +43,8 @@ pub struct Desktop {
     pub clipboard: Clipboard,
     /// Changes the screens and their refresh rate. May take a moment.
     pub set_mode: Box<dyn FnMut(&[ScreenMode], u32) -> Result<()> + Send>,
+    /// The desktop has moved to screens of ours, and [`Desktop::set_mode`] turns the computer's own off.
+    pub alone: bool,
     /// Whatever must stay alive for as long as the desktop is shared.
     pub keep: Box<dyn Any + Send>,
 }
@@ -85,31 +87,35 @@ pub fn one_screen(width: u32, height: u32) -> Vec<ScreenMode> {
 }
 
 #[cfg(windows)]
-pub async fn open(fps: u32) -> Result<Desktop> {
+pub async fn open(fps: u32, _borrowed: bool) -> Result<Desktop> {
     windows::open(fps)
 }
 
 #[cfg(target_os = "linux")]
-pub async fn open(fps: u32) -> Result<Desktop> {
+pub use x11::{seems_locked as x11_seems_locked, show_screen as show_x11_screen};
+
+/// `borrowed`: the desktop is at the computer's own screen, where it must not be seen meanwhile.
+#[cfg(target_os = "linux")]
+pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     use anyhow::bail;
     let var = |n: &str| std::env::var(n).unwrap_or_default();
     let current = var("XDG_CURRENT_DESKTOP").to_uppercase();
     let is = |n: &str| current.split(':').any(|d| d == n);
     // Set by session.sh: a Wayland desktop that is the only window of an X11 screen.
     if !var("SLIP_NESTED").is_empty() {
-        return x11::open(true);
+        return x11::open(x11::Kind::Nested);
     }
     if !var("WAYLAND_DISPLAY").is_empty() || var("XDG_SESSION_TYPE") == "wayland" {
         if is("GNOME") {
-            return gnome::open(fps).await;
+            return gnome::open(fps, borrowed).await;
         }
         if is("KDE") {
-            return kde::open(fps).await;
+            return if borrowed { kde::borrow(fps).await } else { kde::open(fps).await };
         }
         bail!("sharing an open Wayland desktop works with KDE and GNOME, not with '{current}'; session.sh can start one to share");
     }
     if !var("DISPLAY").is_empty() {
-        return x11::open(false);
+        return x11::open(if borrowed { x11::Kind::Borrowed } else { x11::Kind::Own });
     }
     bail!("no desktop found: run this inside one, or start one with session.sh")
 }

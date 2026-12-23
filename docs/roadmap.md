@@ -3,7 +3,9 @@
 ## Missing, most useful first
 
 - **Clipboard** for pictures and files. Text works.
-- **Linux: the desktop of somebody who sits at the machine.** Every login gets a desktop of its own so far.
+- **Linux: taking over desktops** other than GNOME, KDE and those on X11 from the computer's own screen. Taking one over
+  shows it there for about a second first. Whoever logs in at the computer while their own remote desktop runs
+  gets a second one.
 - **Windows: real monitors** come back only when the service stops, not when the viewer leaves. The PC has to be locked at
   that moment, or whoever stands in front of it sees the open desktop. Until then the host suits virtual machines and PCs
   that nobody sits at.

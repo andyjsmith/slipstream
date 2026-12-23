@@ -1,4 +1,5 @@
-//! The system service on Linux. It runs as root, checks logins, and gives every user a desktop session of their own.
+//! The system service on Linux. It runs as root, checks logins, and gives every user a desktop session: the one
+//! they have open at the computer, or else one of their own.
 //!
 //! The service itself never touches a desktop. It starts `slip-session` as the user, the way a login screen would, and
 //! once someone is let in it passes that user's host an open socket. From then on the viewer talks to the user's own
@@ -7,7 +8,7 @@
 use crate::{
     login::Login,
     share::{Host, host_name},
-    Args,
+    seat, Args, LocalDesktop,
 };
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::{Accepted, Identity, Knock, PairingKey};
@@ -213,6 +214,7 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
     show_certificate(&endpoint, &id, &mut shown);
     eprintln!("slip-host service on {addr}: waiting for logins to {}", host_name());
     let sessions = Sessions::default();
+    let args = Arc::new(args);
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut look = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -221,9 +223,9 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
             _ = look.tick() => show_certificate(&endpoint, &id, &mut shown),
             incoming = endpoint.accept() => {
                 let incoming = incoming.context("network endpoint closed")?;
-                let (sessions, from) = (sessions.clone(), incoming.remote_address());
+                let (sessions, args, from) = (sessions.clone(), args.clone(), incoming.remote_address());
                 tokio::spawn(async move {
-                    if let Err(e) = welcome(incoming, addr, &sessions).await {
+                    if let Err(e) = welcome(incoming, addr, &sessions, &args).await {
                         eprintln!("{from}: {e:#}");
                     }
                 });
@@ -261,7 +263,7 @@ fn show_certificate(endpoint: &slip_net::quinn::Endpoint, id: &Identity, shown: 
     }
 }
 
-async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions: &Sessions) -> Result<()> {
+async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions: &Sessions, args: &Args) -> Result<()> {
     let knock = slip_net::greet(incoming, Codec::H264).await?;
     let from = knock.conn.remote_address();
     let Auth::Password { user: name, password } = knock.hello.auth.clone() else {
@@ -299,11 +301,21 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
     eprintln!("{from}: {} logged in", user.name);
     let dir = Path::new(RUN).join(user.uid.to_string());
     let (uid, path) = (user.uid, dir.clone());
+    let local = match args.local_desktop {
+        LocalDesktop::Ignore => None,
+        _ => tokio::task::spawn_blocking(move || seat::find(uid)).await?,
+    };
+    if local.is_none() && args.local_desktop == LocalDesktop::Only {
+        let why = "You have no desktop open at the computer that can be shared, and it is set not to start another.";
+        return Err(knock.reject(RejectKind::Other, why).await);
+    }
+    let busy = if local.is_some() { "Opening your desktop..." } else { "Starting your desktop..." };
+    let more = args.passed_on();
     let begin = move || {
         prepare(&path, user.uid, user.gid)?;
-        start(&user, &password, &path.join("host"))
+        start(&user, &password, local.map(|l| l.id), &path.join("host"), &more)
     };
-    bring(knock, addr, sessions, Place::Desktop(uid), &dir, uid, "Starting your desktop...", begin).await
+    bring(knock, addr, sessions, Place::Desktop(uid), &dir, uid, busy, begin).await
 }
 
 /// Brings a viewer to the process that shares what it wants to see, which is started with `begin` if there is none.
@@ -379,13 +391,16 @@ fn prepare(dir: &Path, uid: u32, gid: u32) -> Result<()> {
 }
 
 /// Starts the helper that opens the session. It gets the password on its input, never on its command line.
-fn start(user: &User, password: &str, path: &Path) -> Result<Child> {
+fn start(user: &User, password: &str, borrow: Option<String>, path: &Path, more: &[String]) -> Result<Child> {
     let mut child = Command::new(std::env::current_exe()?)
         .args(["--open-session", &user.name, "--inner"])
         .arg(path)
+        .args(borrow.map(|id| format!("--borrow={id}")))
+        .args(more)
         .stdin(Stdio::piped())
         .spawn()?;
-    child.stdin.take().context("no input")?.write_all(password.as_bytes())?;
+    // One that does not need it may be gone already.
+    let _ = child.stdin.take().context("no input")?.write_all(password.as_bytes());
     Ok(child)
 }
 
@@ -427,9 +442,61 @@ fn groups(user: &CStr, gid: u32) -> Vec<libc::gid_t> {
     all
 }
 
+/// What the desktop's programs and the host have to say goes here.
+fn log_file(path: &Path, user: &User) -> Result<std::fs::File> {
+    let p = path.with_file_name("log");
+    let _ = std::fs::remove_file(&p);
+    let f = std::fs::File::options().write(true).create_new(true).open(&p)?;
+    std::os::unix::fs::fchown(&f, Some(user.uid), Some(user.gid))?;
+    Ok(f)
+}
+
+/// Makes a command run with the user's rights.
+fn run_as(c: &mut Command, user: &User) -> Result<()> {
+    let (gid, uid) = (user.gid, user.uid);
+    let groups = groups(&CString::new(user.name.clone())?, gid);
+    // SAFETY: only system calls that are allowed between fork and exec, on data made before.
+    unsafe {
+        c.pre_exec(move || {
+            let ok = libc::setgroups(groups.len(), groups.as_ptr()) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0;
+            if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    Ok(())
+}
+
+/// The other helper: shares the desktop that the user has open at the computer. Nobody there can see or use it meanwhile,
+/// and it is locked afterward.
+pub fn borrow_session(name: &str, id: &str, path: &Path, more: &[String]) -> Result<()> {
+    let user = user(name).context("no such user")?;
+    let local = seat::find(user.uid).filter(|l| l.id == id).context("the desktop at the computer was closed")?;
+    let log = log_file(path, &user)?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    let told = stop.clone();
+    let _in = rt.enter();
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    rt.spawn(async move {
+        term.recv().await;
+        told.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let command = |log: std::fs::File| -> Result<Command> {
+        let mut c = Command::new(std::env::current_exe()?);
+        c.env_clear().envs(&local.env).current_dir("/").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        run_as(&mut c, &user)?;
+        Ok(c)
+    };
+    let ended = seat::lend(id, &stop, || Ok(command(log.try_clone()?)?.arg(format!("--borrow={id}")).arg("--inner").arg(path).args(more).spawn()?));
+    if local.env.get("XDG_SESSION_TYPE").is_some_and(|t| t == "x11") {
+        // The host does this itself, unless something went wrong with it.
+        let _ = command(log)?.arg("--show-screen").status();
+    }
+    ended
+}
+
 /// The helper: opens a login session, runs the desktop in it as the user, and closes it afterward. A process of its
 /// own, because the system books a session on whoever opens it.
-pub fn open_session(name: &str, path: &Path) -> Result<()> {
+pub fn open_session(name: &str, path: &Path, more: &[String]) -> Result<()> {
     let mut password = String::new();
     std::io::stdin().read_to_string(&mut password)?;
     let user = user(name).context("no such user")?;
@@ -444,17 +511,10 @@ pub fn open_session(name: &str, path: &Path) -> Result<()> {
     std::os::unix::process::CommandExt::gid(&mut ask, user.gid);
     let kind = if ask.output().is_ok_and(|o| o.stdout.starts_with(b"x11")) { "x11" } else { "wayland" };
     let env = login.open_session(&[("XDG_SESSION_CLASS", "user"), ("XDG_SESSION_TYPE", kind)]).map_err(anyhow::Error::msg)?;
-    let log = {
-        let p = path.with_file_name("log");
-        let _ = std::fs::remove_file(&p);
-        let f = std::fs::File::options().write(true).create_new(true).open(&p)?;
-        std::os::unix::fs::fchown(&f, Some(user.uid), Some(user.gid))?;
-        f
-    };
+    let log = log_file(path, &user)?;
     let locale = ["/etc/locale.conf", "/etc/default/locale"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
     let locale = locale.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()));
-    let script = format!("exec slip-session --inner '{}'", path.display());
-    let (gid, uid, cname) = (user.gid, user.uid, CString::new(user.name.clone())?);
+    let script = format!("exec slip-session --inner '{}' {}", path.display(), more.join(" "));
     let mut c = Command::new(&user.shell);
     c.args(["-l", "-c", &script])
         .env_clear()
@@ -468,14 +528,7 @@ pub fn open_session(name: &str, path: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    let groups = groups(&cname, gid);
-    // SAFETY: only system calls that are allowed between fork and exec, on data made before.
-    unsafe {
-        c.pre_exec(move || {
-            let ok = libc::setgroups(groups.len(), groups.as_ptr()) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0;
-            if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-        });
-    }
+    run_as(&mut c, &user)?;
     let mut child = c.spawn().with_context(|| format!("run {}", user.shell.display()))?;
     let pid = child.id() as i32;
     let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

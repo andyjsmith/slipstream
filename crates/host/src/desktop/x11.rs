@@ -30,8 +30,21 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-/// `nested`: the desktop is a Wayland one inside a window, which is kept as large as the screen.
-pub fn open(nested: bool) -> Result<Desktop> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// On a virtual screen that takes any size.
+    Own,
+    /// The same, but the desktop is a Wayland one inside a window, which is kept as large as the screen.
+    Nested,
+    /// At the computer's real screen, which was there before.
+    Borrowed,
+}
+
+pub fn open(kind: Kind) -> Result<Desktop> {
+    if kind == Kind::Borrowed {
+        return borrow();
+    }
+    let nested = kind == Kind::Nested;
     let (conn, screen) = x11rb::connect(None).context("cannot reach the X server")?;
     let root = &conn.setup().roots[screen];
     ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit color");
@@ -66,8 +79,175 @@ pub fn open(nested: bool) -> Result<Desktop> {
             }
             Ok(())
         }),
+        alone: false,
         keep: Box::new(()),
     })
+}
+
+/// The desktop on the real screen, whole. The screen stays black meanwhile and takes only the sizes it has by itself.
+fn borrow() -> Result<Desktop> {
+    let (conn, screen) = x11rb::connect(None).context("cannot reach the X server")?;
+    let root = &conn.setup().roots[screen];
+    ensure!(root.root_depth == 24 || root.root_depth == 32, "the X screen needs 24-bit color");
+    let g = conn.get_geometry(root.root)?.reply()?;
+    if !set_light(false)? || is_virtual_card() {
+        eprintln!("the computer's screen cannot be turned black, so the desktop can be seen there");
+    }
+    let screens = one_screen(g.width.into(), g.height.into());
+    let (fps, arranged) = (Arc::new(AtomicU32::new(60)), Arrangement::new(screens.clone()));
+    let (rate, for_capture, for_input) = (fps.clone(), arranged.clone(), arranged.clone());
+    let real = Real { before: only_output()? };
+    let on = Arc::new(());
+    let still = Arc::downgrade(&on);
+    // Programs that make the evening's colors warmer would make it visible again.
+    std::thread::spawn(move || {
+        while still.upgrade().is_some() {
+            std::thread::sleep(Duration::from_secs(1));
+            if still.upgrade().is_some() {
+                let _ = set_light(false);
+            }
+        }
+    });
+    Ok(Desktop {
+        name: "X11".into(),
+        screens,
+        max_screens: 1,
+        capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
+        input: Box::new(move |rx| input(rx, &for_input)),
+        clipboard: Box::new(slip_clipboard::x11::run),
+        set_mode: Box::new(move |want, hz| {
+            fps.store(hz, Relaxed);
+            if let Some(m) = want.first() {
+                arranged.set(one_of_its_sizes(m)?);
+            }
+            Ok(())
+        }),
+        alone: false,
+        keep: Box::new((on, real)),
+    })
+}
+
+/// Whether the graphics card is a virtual machine's. Those take color tables and do nothing with them.
+fn is_virtual_card() -> bool {
+    let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
+    let drivers = cards.filter_map(|c| std::fs::read_link(c.path().join("device/driver")).ok());
+    let names = drivers.filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
+    names.into_iter().any(|n| ["virtio", "bochs", "qxl", "vmwgfx", "vboxvideo", "simple", "cirrus", "hyperv"].iter().any(|v| n.starts_with(v)))
+}
+
+/// The real screen as it was. Dropping this brings it back.
+struct Real {
+    before: Option<Output>,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let back = || -> Result<()> {
+            if let (Some(b), Some(now)) = (&self.before, only_output()?) {
+                if now.mode != b.mode {
+                    use_mode(b, b.mode, b.size)?;
+                }
+            }
+            show_screen()
+        };
+        if let Err(e) = back() {
+            eprintln!("the screen is not as it was: {e:#}");
+        }
+    }
+}
+
+/// Whether a program keeps the keyboard to itself, as screen locks do. False on Wayland, where the desktop says it better.
+pub fn seems_locked() -> bool {
+    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t != "x11") {
+        return false;
+    }
+    let taken = || -> Result<bool> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let (root, mode) = (conn.setup().roots[screen].root, xproto::GrabMode::ASYNC);
+        let got = conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, mode, mode)?.reply()?.status;
+        // Closing the connection lets go of it again.
+        Ok(got == xproto::GrabStatus::ALREADY_GRABBED)
+    };
+    taken().unwrap_or(false)
+}
+
+/// Undoes [`set_light`], also after a host that could not do it itself.
+pub fn show_screen() -> Result<()> {
+    set_light(true).map(drop)
+}
+
+/// Makes the real screen show everything as black, or as it is. What programs draw stays the same. Returns whether
+/// all screens can do it.
+fn set_light(on: bool) -> Result<bool> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let all = conn.randr_get_screen_resources_current(conn.setup().roots[screen].root)?.reply()?.crtcs;
+    let mut able = true;
+    for crtc in all {
+        if conn.randr_get_crtc_info(crtc, 0)?.reply()?.mode == x11rb::NONE {
+            continue;
+        }
+        let now = conn.randr_get_crtc_gamma(crtc)?.reply()?;
+        let size = now.red.len();
+        let ramp: Vec<u16> = (0..size).map(|i| if on { (i * 65535 / (size - 1).max(1)) as u16 } else { 0 }).collect();
+        // Someone's own colors are left alone when there is nothing to undo.
+        let dark = [&now.red, &now.green, &now.blue].iter().all(|c| c.iter().all(|v| *v == 0));
+        if size > 0 && dark == on {
+            conn.randr_set_crtc_gamma(crtc, &ramp, &ramp, &ramp)?.check()?;
+        }
+        able &= size > 0;
+    }
+    Ok(able)
+}
+
+/// The output of a computer with a single screen.
+struct Output {
+    crtc: u32,
+    id: u32,
+    mode: u32,
+    size: (u16, u16),
+    rotation: randr::Rotation,
+}
+
+fn only_output() -> Result<Option<Output>> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let res = conn.randr_get_screen_resources_current(conn.setup().roots[screen].root)?.reply()?;
+    let mut found = vec![];
+    for crtc in res.crtcs {
+        let c = conn.randr_get_crtc_info(crtc, 0)?.reply()?;
+        found.extend(c.outputs.iter().map(|id| Output { crtc, id: *id, mode: c.mode, size: (c.width, c.height), rotation: c.rotation }));
+    }
+    Ok(if found.len() == 1 { found.pop() } else { None })
+}
+
+/// The best of these sizes for a viewer: its own, or else the largest that fits into it.
+fn best_size(have: &[(u16, u16)], want: (u32, u32)) -> Option<(u16, u16)> {
+    let fits = have.iter().filter(|s| u32::from(s.0) <= want.0 && u32::from(s.1) <= want.1);
+    fits.max_by_key(|s| u32::from(s.0) * u32::from(s.1)).copied()
+}
+
+fn one_of_its_sizes(want: &ScreenMode) -> Result<Vec<ScreenMode>> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    if let Some(o) = only_output()?.filter(|o| o.rotation == randr::Rotation::ROTATE0) {
+        let mine = conn.randr_get_output_info(o.id, 0)?.reply()?.modes;
+        let all = conn.randr_get_screen_resources_current(root)?.reply()?.modes;
+        let mut modes: Vec<_> = all.iter().filter(|m| mine.contains(&m.id)).collect();
+        // Fastest first.
+        modes.sort_by_key(|m| std::cmp::Reverse(u64::from(m.dot_clock) * 1000 / (u64::from(m.htotal) * u64::from(m.vtotal)).max(1)));
+        let sizes: Vec<_> = modes.iter().map(|m| (m.width, m.height)).collect();
+        if let Some(size) = best_size(&sizes, (want.width, want.height)).filter(|s| *s != o.size) {
+            let mode = modes.iter().find(|m| (m.width, m.height) == size).context("no such mode")?;
+            use_mode(&o, mode.id, size)?;
+            set_light(false)?;
+        }
+    }
+    let g = conn.get_geometry(root)?.reply()?;
+    Ok(one_screen(g.width.into(), g.height.into()))
+}
+
+fn use_mode(o: &Output, mode: u32, size: (u16, u16)) -> Result<()> {
+    let (conn, screen) = x11rb::connect(None)?;
+    change_crtc(&conn, conn.setup().roots[screen].root, o.crtc, o.id, mode, size, false)
 }
 
 /// Puts the size back when the desktop changes it. Some do so as they start, to the largest there is.
@@ -466,6 +646,10 @@ fn set_size(w: i32, h: i32, fps: u32) -> Result<(u16, u16)> {
     };
     // Harmless if the output has the mode already.
     let _ = conn.randr_add_output_mode(output, mode)?.check();
+    change_crtc(&conn, root, crtc, output, mode, (w, h), same_size).map(|()| (w, h))
+}
+
+fn change_crtc(conn: &RustConnection, root: u32, crtc: u32, output: u32, mode: u32, (w, h): (u16, u16), same_size: bool) -> Result<()> {
     let (mm_w, mm_h) = (u32::from(w) * 254 / 960, u32::from(h) * 254 / 960);
     conn.grab_server()?;
     let change = || -> Result<()> {
@@ -480,5 +664,18 @@ fn set_size(w: i32, h: i32, fps: u32) -> Result<(u16, u16)> {
     };
     let r = change();
     conn.ungrab_server()?.check()?;
-    r.map(|()| (w, h))
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_largest_size_that_fits() {
+        let have = [(1280, 800), (1920, 1080), (2560, 1440), (1024, 768)];
+        assert_eq!(best_size(&have, (1920, 1080)), Some((1920, 1080)));
+        assert_eq!(best_size(&have, (1900, 1000)), Some((1280, 800)));
+        assert_eq!(best_size(&have, (800, 600)), None);
+    }
 }

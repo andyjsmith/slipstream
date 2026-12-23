@@ -109,6 +109,7 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
                 r => r,
             }
         }),
+        alone: false,
         keep: Box::new(bus),
     })
 }

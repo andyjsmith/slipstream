@@ -226,6 +226,7 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
         })?;
         *host.paste.lock().unwrap_or_else(|e| e.into_inner()) = paste;
     }
+    let alone = desktop.alone;
     let (mode, mode_rx) = std::sync::mpsc::channel::<Wanted>();
     let mut set_mode = desktop.set_mode;
     std::thread::Builder::new().name("mode".into()).spawn(move || {
@@ -256,7 +257,7 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
                 }
             }
             tries = 0;
-            next = mode_rx.recv().ok();
+            next = if alone { wait_or_darken(&mode_rx, &last, &mut set_mode) } else { mode_rx.recv().ok() };
         }
     })?;
     if again {
@@ -266,6 +267,34 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     *host.input.lock().unwrap_or_else(|e| e.into_inner()) = input;
     *host.mode.lock().unwrap_or_else(|e| e.into_inner()) = mode;
     Ok(done)
+}
+
+/// Waits for the next wish. Meanwhile it sees to it that the computer's own screens stay off: a monitor that is plugged
+/// in, or that comes back after losing its signal, makes the desktop use it again.
+fn wait_or_darken(
+    wishes: &std::sync::mpsc::Receiver<Wanted>, last: &Option<Wanted>, set_mode: &mut dyn FnMut(&[ScreenMode], u32) -> Result<()>,
+) -> Option<Wanted> {
+    let mut tries = 0;
+    loop {
+        match wishes.recv_timeout(Duration::from_secs(1)) {
+            Ok(m) => return Some(m),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        #[cfg(target_os = "linux")]
+        if let (true, Some(m)) = (crate::seat::screens_on(), last) {
+            if tries < 5 {
+                let _ = set_mode(&m.screens, m.fps);
+            } else if tries == 5 {
+                eprintln!("a screen of the computer cannot be turned off, so the desktop may be seen there");
+            }
+            tries += 1;
+        } else {
+            tries = 0;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (last, &set_mode, &mut tries);
+    }
 }
 
 async fn open(args: &Args) -> Result<Desktop> {
@@ -278,7 +307,7 @@ async fn open(args: &Args) -> Result<Desktop> {
         }
         return Ok(desktop);
     }
-    desktop::open(args.fps).await
+    desktop::open(args.fps, args.borrowed().is_some()).await
 }
 
 /// Opens the desktop again after its sharing ended, for example with GNOME's stop button.
@@ -401,6 +430,9 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     Some(Err(e)) => eprintln!("{e:#}"),
                     _ => eprintln!("the desktop is no longer shared"),
                 }
+                if host.args.borrowed().is_some() {
+                    return give_back(&host, "The desktop was locked or closed.").await;
+                }
                 let why = if host.args.is_machine() { "The virtual machine was switched off." } else { "Sharing was stopped on the remote desktop." };
                 if let Some(v) = host.viewer().as_ref() {
                     v.conn.close(slip_net::close::STOPPED.into(), why.as_bytes());
@@ -421,6 +453,10 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 if alone > 30 && host.args.is_served_machine() {
                     return Ok(());
                 }
+                // A connection that breaks gets the time to come back.
+                if alone > 15 && host.args.borrowed().is_some() {
+                    return give_back(&host, "").await;
+                }
                 let captured = host.screens.iter().map(|s| s.captured()).sum::<u64>();
                 let drawn = captured - std::mem::replace(&mut last_captured, captured);
                 let mut s = std::mem::take(&mut *host.stats.lock().unwrap());
@@ -440,6 +476,9 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 }
             }
             () = told_to_stop(&host.args) => {
+                if host.args.borrowed().is_some() {
+                    return give_back(&host, "Somebody at the computer took it back, or the service was stopped.").await;
+                }
                 if let Some(v) = host.viewer().as_ref() {
                     v.conn.close(slip_net::close::DONE.into(), b"host stopped");
                 }
@@ -450,6 +489,24 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
             }
         }
     }
+}
+
+/// Ends sharing a desktop that was there before. It is locked while its screens still belong to the viewer, so that
+/// nobody at the computer sees it open.
+async fn give_back(host: &Host, why: &str) -> Result<()> {
+    if let Some(v) = host.viewer().as_ref() {
+        v.conn.close(slip_net::close::STOPPED.into(), why.as_bytes());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(id) = host.args.borrowed().map(String::from) {
+        let locked = tokio::task::spawn_blocking(move || crate::seat::lock(&id, desktop::x11_seems_locked)).await?;
+        if !locked {
+            eprintln!("the desktop could not be locked: it seems to have no screen lock");
+        }
+    }
+    // The goodbye has to get out.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    Ok(())
 }
 
 async fn told_to_stop(args: &Args) {

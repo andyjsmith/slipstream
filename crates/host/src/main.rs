@@ -8,6 +8,8 @@ mod machines;
 #[cfg_attr(windows, path = "native_windows.rs")]
 mod native;
 mod screen;
+#[cfg(target_os = "linux")]
+mod seat;
 #[cfg_attr(windows, path = "service_windows.rs")]
 mod service;
 mod share;
@@ -71,10 +73,22 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long, hide = true)]
     at_screen: bool,
-    /// Run as the system's service, which lets users log in and gives each a desktop of their own
+    /// Run as the system's service, which lets users log in and gives each a desktop: the one open here, or a new one
     #[cfg(target_os = "linux")]
     #[arg(long)]
     service: bool,
+    /// What to do when the user has a desktop open at the computer itself. Only for the service
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_enum, default_value_t = LocalDesktop::Use)]
+    local_desktop: LocalDesktop,
+    /// Share the desktop of this login session, which was there before, and leave it locked
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, requires = "inner")]
+    borrow: Option<String>,
+    /// Make the screen of an X11 desktop visible again
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true)]
+    show_screen: bool,
     /// Serve only viewers that the system's service passes on through this socket
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true)]
@@ -102,7 +116,36 @@ pub struct Args {
     stats: bool,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum LocalDesktop {
+    /// Take it over, and start a new one only if there is none
+    Use,
+    /// Always start a new one
+    Ignore,
+    /// Take it over, and never start a new one
+    Only,
+}
+
 impl Args {
+    /// The options that also apply to the hosts which the service starts.
+    #[cfg(target_os = "linux")]
+    fn passed_on(&self) -> Vec<String> {
+        let mut all = vec![format!("--fps={}", self.fps), format!("--bitrate-mbps={}", self.bitrate_mbps), format!("--max-in-flight={}", self.max_in_flight)];
+        all.extend(self.threads.map(|t| format!("--threads={t}")));
+        let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.stats, "--stats")];
+        all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
+        all
+    }
+
+    /// The login session whose desktop this shares without having started it.
+    fn borrowed(&self) -> Option<&str> {
+        #[cfg(target_os = "linux")]
+        return self.borrow.as_deref();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// Whether this shares a virtual machine rather than a desktop.
     fn is_machine(&self) -> bool {
         #[cfg(target_os = "linux")]
@@ -155,9 +198,16 @@ fn main() -> anyhow::Result<()> {
         return desktop::qemu::game_mouse(control);
     }
     #[cfg(target_os = "linux")]
+    if args.show_screen {
+        return desktop::show_x11_screen();
+    }
+    #[cfg(target_os = "linux")]
     if let Some(path) = args.inner.clone() {
         if let Some(user) = &args.open_session {
-            return service::open_session(user, &path);
+            return match &args.borrow {
+                Some(id) => service::borrow_session(user, id, &path, &args.passed_on()),
+                None => service::open_session(user, &path, &args.passed_on()),
+            };
         }
         let door = share::Door::Inner(service::inner_listener(&path)?);
         return tokio::runtime::Runtime::new()?.block_on(share::run(args, door));

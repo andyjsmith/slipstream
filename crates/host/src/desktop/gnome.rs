@@ -27,7 +27,8 @@ const CURSOR_METADATA: u32 = 2;
 
 type Options<'a> = HashMap<&'a str, Variant<'a>>;
 
-pub async fn open(fps: u32) -> Result<Desktop> {
+/// `borrowed`: the desktop is on real screens, which stay off as long as ours are there.
+pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let bus = Connection::session().await.context("no session bus")?;
     let remote = Proxy::new(&bus, REMOTE, "/org/gnome/Mutter/RemoteDesktop", REMOTE).await?;
     let path: OwnedObjectPath = remote.call("CreateSession", &()).await.context("GNOME refused remote control")?;
@@ -52,7 +53,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let (c, map) = (first.control.clone(), mapping.clone());
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, sinks: for_more, top_fps: fps, borrowed };
     let clip_rt = rt.clone();
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
@@ -62,6 +63,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         input: Box::new(move |rx| super::run_ei(eis, map, rx)),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
         set_mode: Box::new(move |want, fps| rt.block_on(screens.set(want, fps))),
+        alone: borrowed,
         keep: Box::new((bus, session, casting)),
     })
 }
@@ -99,6 +101,7 @@ struct Screens {
     sinks: Arc<OnceLock<Sinks>>,
     /// GNOME never changes the rate that a screen starts with.
     top_fps: u32,
+    borrowed: bool,
 }
 
 /// Name, width, height, rate, preferred scale, possible scales and more.
@@ -133,7 +136,16 @@ impl Screens {
             self.streams.push(s);
         }
         *self.mapping.lock().unwrap_or_else(|e| e.into_inner()) = self.streams.iter().map(|s| (s.mapping_id.clone(), (0, 0))).collect();
-        self.arrange(want).await
+        self.arrange(want).await?;
+        // With only virtual screens left, GNOME 50 forgets to tell the hardware, and the last picture stays on the monitor.
+        // Saving power switches everything off, and what is not in use stays off afterward.
+        if self.borrowed && crate::seat::screens_on() {
+            let display = self.state().await?.0;
+            display.set_property("PowerSaveMode", 3i32).await.context("GNOME kept the screen on")?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            display.set_property("PowerSaveMode", 0i32).await.context("GNOME did not come back")?;
+        }
+        Ok(())
     }
 
     async fn state(&self) -> Result<(Proxy<'static>, u32, Vec<Monitor>, Vec<Logical>)> {
@@ -173,7 +185,8 @@ impl Screens {
             }
             let scales: Vec<_> = modes.iter().zip(want).map(|(m, w)| nearest_scale(w.scale, &m.5, m.4)).collect();
             let at = scaled_places(want, &scales);
-            let same = monitors.iter().enumerate().all(|(i, m)| {
+            // Real screens are not in the arrangement, which turns them off for as long as ours are there.
+            let same = places.len() == want.len() && monitors.iter().enumerate().all(|(i, m)| {
                 places.iter().any(|p| (p.0, p.1) == at[i] && (p.2 - scales[i]).abs() < 0.01 && p.4 == (i == 0) && p.5.first() == Some(&m.0))
             });
             if same {

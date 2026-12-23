@@ -82,7 +82,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let sinks = Arc::new(OnceLock::new());
     let cast = Cast::open().map_err(|e| eprintln!("only one screen: {e:#}")).ok();
     let max_screens = if cast.is_some() { slip_proto::MAX_SCREENS } else { 1 };
-    let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], mapping: mapping.clone(), sinks: sinks.clone(), steady };
+    let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], borrowed: false, mapping: mapping.clone(), sinks: sinks.clone(), steady };
     Ok(Desktop {
         name: "KDE Plasma (Wayland)".into(),
         screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
@@ -91,6 +91,54 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
         set_mode: Box::new(move |want, fps| screens.set(want, fps)),
+        alone: false,
+        keep: Box::new((remote, session)),
+    })
+}
+
+/// Shares a desktop that is on a real screen. It moves to screens of ours, and the real ones stay off as long as those exist.
+pub async fn borrow(fps: u32) -> Result<Desktop> {
+    let steady = kwin_version().is_none_or(|v| v >= STEADY_SINCE);
+    // Whoever logged in with this account's password has agreed, so nobody has to click a dialog.
+    let bus = zbus::Connection::session().await.context("no session bus")?;
+    const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
+    let store = zbus::Proxy::new(&bus, STORE, "/org/freedesktop/impl/portal/PermissionStore", STORE).await?;
+    if let Err(e) = store.call::<_, _, ()>("SetPermission", &("kde-authorized", true, "remote-desktop", APP_ID, vec!["yes"])).await {
+        eprintln!("KDE may ask whether the desktop may be shared: {e}");
+    }
+    if let Err(e) = ashpd::register_host_app(AppID::try_from(APP_ID)?).await {
+        eprintln!("could not register {APP_ID} with the portal: {e}");
+    }
+    let remote = RemoteDesktop::new().await.context("no remote desktop portal")?;
+    let session = remote.create_session(Default::default()).await?;
+    remote
+        .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER))
+        .await?
+        .response()?;
+    remote.start(&session, None, StartOptions::default()).await?.response().context("access was not granted")?;
+    let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context("no input access")?;
+
+    let mut cast = Cast::open()?;
+    let size = (1920, 1080);
+    let mut screen = cast.add(&format!("{EXTRA}0"), size)?;
+    if let Err(e) = set_mode(&screen.name, Mode { width: size.0, height: size.1, fps }, steady) {
+        eprintln!("the screen stays at its own refresh rate: {e:#}");
+    }
+    let source = Source { fd: None, node: cast.picture(&mut screen)?, serial: None, max_fps: fps.max(240), size: None };
+    let mapping = Arc::new(Mutex::new(vec![(None, (0, 0))]));
+    let first = Shown { control: CaptureControl::default(), size: Default::default() };
+    let sinks = Arc::new(OnceLock::new());
+    let mut screens =
+        Screens { cast: Some(cast), shown: vec![first.clone()], extra: vec![screen], borrowed: true, mapping: mapping.clone(), sinks: sinks.clone(), steady };
+    Ok(Desktop {
+        name: "KDE Plasma (Wayland)".into(),
+        screens: one_screen(size.0, size.1),
+        max_screens: slip_proto::MAX_SCREENS,
+        capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
+        input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
+        clipboard: Box::new(slip_clipboard::wayland::run),
+        set_mode: Box::new(move |want, fps| screens.set(want, fps)),
+        alone: true,
         keep: Box::new((remote, session)),
     })
 }
@@ -114,6 +162,8 @@ struct Screens {
     cast: Option<Cast>,
     shown: Vec<Shown>,
     extra: Vec<Extra>,
+    /// The first screen is one of ours as well, and all others are kept off.
+    borrowed: bool,
     mapping: Mapping,
     sinks: Arc<OnceLock<Sinks>>,
     steady: bool,
@@ -123,15 +173,19 @@ impl Screens {
     fn set(&mut self, want: &[ScreenMode], fps: u32) -> Result<()> {
         let sinks = self.sinks.get().context("the capture is not running yet")?.clone();
         let want = &want[..if self.cast.is_some() { want.len() } else { 1 }];
-        self.extra.truncate(want.len() - 1);
+        // How many screens are not in `extra`.
+        let given = usize::from(!self.borrowed);
+        self.extra.truncate(want.len() - given);
         self.shown.truncate(want.len());
-        let first = outputs()?.into_iter().map(|o| o.name).find(|n| !n.contains(EXTRA)).context("no screen")?;
+        let mut others: Vec<_> = outputs()?.into_iter().map(|o| o.name).filter(|n| !n.contains(EXTRA)).collect();
+        others.truncate(if self.borrowed { others.len() } else { 1 });
         if let Some(cast) = &mut self.cast {
-            for (i, m) in want.iter().enumerate().skip(1 + self.extra.len()) {
+            for (i, m) in want.iter().enumerate().skip(given + self.extra.len()) {
                 self.extra.push(cast.add(&format!("{EXTRA}{i}"), (m.width, m.height))?);
             }
         }
-        let names: Vec<String> = std::iter::once(first).chain(self.extra.iter().map(|e| e.name.clone())).collect();
+        ensure!(self.borrowed || !others.is_empty(), "no screen");
+        let names: Vec<String> = others.iter().take(given).cloned().chain(self.extra.iter().map(|e| e.name.clone())).collect();
         let mut sizes = vec![];
         for (name, m) in names.iter().zip(want) {
             sizes.push(set_mode(name, Mode { width: m.width, height: m.height, fps }, self.steady)?);
@@ -152,7 +206,10 @@ impl Screens {
                 args.push(format!("output.{name}.scale.{}", scales[i]));
             }
         }
-        if names.len() > 1 || want[0].scale != 0 {
+        if self.borrowed {
+            args.extend(others.iter().map(|name| format!("output.{name}.disable")));
+        }
+        if names.len() > 1 || want[0].scale != 0 || self.borrowed {
             kscreen(&args)?;
         }
         {
@@ -164,7 +221,7 @@ impl Screens {
         // Only now, as KWin keeps a stream at the rate that the screen has when it starts.
         for i in self.shown.len()..want.len() {
             let cast = self.cast.as_mut().context("only one screen")?;
-            let node = cast.picture(&mut self.extra[i - 1])?;
+            let node = cast.picture(&mut self.extra[i - given])?;
             let source = Source { fd: None, node, serial: None, max_fps: fps.max(240), size: None };
             let new = Shown { control: CaptureControl::default(), size: Default::default() };
             let (it, sink) = (new.clone(), sinks.on(i));

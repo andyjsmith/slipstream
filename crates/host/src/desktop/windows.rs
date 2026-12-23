@@ -42,6 +42,7 @@ pub fn open(fps: u32) -> Result<Desktop> {
     let fps = Arc::new(AtomicU32::new(60));
     let rate = fps.clone();
     Ok(Desktop {
+        alone: false,
         name: "Windows".into(),
         max_screens: if ours { virtual_display::MAX_SCREENS } else { screens.len().min(slip_proto::MAX_SCREENS) },
         screens: screens[..1].to_vec(),

@@ -41,13 +41,25 @@ if they do not, the viewer says which of the two to update.
 
 ## Linux hosts
 
-Each user who logs in gets a desktop of their own, without a monitor. It keeps running when the viewer leaves.
+Whoever is logged in at the computer itself gets that desktop, with everything that is open in it. Anyone else gets a
+desktop of their own, without a monitor, which keeps running when the viewer leaves.
+
+A desktop taken over from the computer:
+
+- It is unlocked for the viewer, and locked again 15 seconds after the viewer leaves, before it shows on the computer.
+- Meanwhile the computer's screens are dark and its keyboards and mice do nothing. Ctrl+Alt+Del there takes it back, locked.
+- This works with GNOME and KDE on Wayland and with X11 desktops, which need a screen lock that is running. Others get a
+  desktop of their own as before. On X11 the size is one of those the monitor has, and a virtual machine's own console
+  still shows the desktop. KDE may need one login after the host was installed.
+- `SLIP_OPTIONS=--local-desktop=ignore` in `/etc/default/slip-host` always starts a new desktop, and `only` never does.
+
+More about Linux hosts:
 
 - GNOME, KDE, XFCE, MATE, Cinnamon, Budgie, LXDE, LXQt, COSMIC, Sway, labwc and niri have been tested. The host takes the
   user's usual desktop. `/etc/slip-host/desktop` or `~/.config/slip-host/desktop` with a name such as `kde` chooses another.
 - GNOME and KDE need Wayland's usual parts (PipeWire, the portal), the rest Xvfb and xauth. The packages ask for these.
 - Without the service, `slip-session --desktop kde` starts one desktop by hand, for the current user.
-- The host only sets upper limits: `--fps` (240) and `--bitrate-mbps` (500). Viewers choose within them.
+- The host only sets upper limits: `--fps` (240) and `--bitrate-mbps` (500), also in `SLIP_OPTIONS`. Viewers choose within them.
 
 Speed at 1080p on a VM with 4 CPUs and no GPU:
 
