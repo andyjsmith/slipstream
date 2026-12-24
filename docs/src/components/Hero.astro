@@ -11,7 +11,8 @@ const releases = 'https://github.com/andyjsmith/slipstream/releases';
 // From host/performance.md, where the setup and all other numbers are.
 const speeds = [
   { where: 'Windows 11', rows: [{ what: 'Slipstream', fps: 105, own: true }, { what: 'RDP', fps: 63 }, { what: 'VNC (TightVNC)', fps: 21 }] },
-  { where: 'Fedora 44 with XFCE', rows: [{ what: 'Slipstream', fps: 101, own: true }, { what: 'RDP (xrdp)', fps: 58 }, { what: 'VNC (TigerVNC)', fps: 103 }] },
+  { where: 'Fedora 44 with GNOME', rows: [{ what: 'Slipstream', fps: 100, own: true }, { what: "RDP (GNOME's own)", fps: 56 }, { what: 'VNC (TigerVNC)', fps: 43 }] },
+  { where: 'Fedora 44 with KDE Plasma', rows: [{ what: 'Slipstream', fps: 103, own: true }, { what: "RDP (KDE's own)", fps: 39 }, { what: 'VNC (TigerVNC)', fps: 34 }] },
 ];
 const hosts = [
   {
@@ -77,9 +78,8 @@ const features = [
     <div>
       <h2>Frame rate compared with RDP and VNC</h2>
       <p>
-        Frames per second on the viewer's screen while dragging a window at 1080p. All protocols ran on the same VM with
-        4 CPUs (Intel i7-12700K) and no GPU. RDP on Windows and TigerVNC need extra configuration for these results. On Linux,
-        TigerVNC uses 229 Mbps and Slipstream 6 Mbps.
+        Frames per second on the viewer's screen while dragging a window at 1080p. All VMs had
+        4 CPUs (Intel i7-12700K) and no GPU. RDP on Windows and TigerVNC need extra configuration for these results.
       </p>
       <p><a href={`${base}/host/performance/#comparison-with-rdp-and-vnc`}>Test setup, bandwidth, latency, and video results</a></p>
     </div>

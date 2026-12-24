@@ -25,7 +25,7 @@ Slipstream does not use a GPU for video encoding. For game streaming, [other sof
 
 ## Comparison with RDP and VNC
 
-All protocols shared the same session on the same VM, at 1920×1080, without a GPU. The numbers are frames that appeared on the viewer's screen, not frames that the host sent.
+For each host, all protocols ran on the same VM with the same desktop, at 1920×1080, without a GPU. The numbers are frames that appeared on the viewer's screen, not frames that the host sent.
 
 **Dragging a window.** Higher is better for FPS, lower is better for everything else.
 
@@ -34,9 +34,16 @@ All protocols shared the same session on the same VM, at 1920×1080, without a G
 | Windows 11 | **Slipstream** | **105** | 32 ms | 31 Mbps | 81 % |
 | | RDP | 63 | 17 ms | 14 Mbps | 52 % |
 | | VNC (TightVNC) | 21 | 67 ms | 34 Mbps | 64 % |
+| Fedora 44, GNOME | **Slipstream** | **100** | 25 ms | 10 Mbps | 50 % |
+| | RDP (GNOME Remote Desktop) | 56 | 23 ms | 91 Mbps | 56 % |
+| | VNC (TigerVNC) | 43 | 28 ms | 99 Mbps | 62 % |
+| Fedora 44, KDE Plasma | **Slipstream** | **103** | 29 ms | 10 Mbps | 79 % |
+| | RDP (KRDP) | 39 | 41 ms | 7 Mbps | 66 % |
+| | VNC (TigerVNC) | 34 | 38 ms | 81 Mbps | 70 % |
 | Fedora 44, XFCE | **Slipstream** | **101** | 31 ms | 6 Mbps | 49 % |
 | | RDP (xrdp) | 58 | 34 ms | 4 Mbps | 23 % |
 | | VNC (TigerVNC) | 103 | 22 ms | 229 Mbps | 28 % |
+| | VNC (TightVNC) | 463 | 3 ms | 9 Mbps | 33 % |
 
 **Full-screen video**, 1080p at 60 FPS. Every pixel changes in every frame. The video player also uses the VM's CPUs.
 
@@ -45,18 +52,28 @@ All protocols shared the same session on the same VM, at 1920×1080, without a G
 | Windows 11 | **Slipstream** | **45** | 4 Mbps | 99 % |
 | | RDP | 34 | 31 Mbps | 96 % |
 | | VNC (TightVNC) | 9 | 33 Mbps | 94 % |
+| Fedora 44, GNOME | **Slipstream** | **60** | 5 Mbps | 44 % |
+| | RDP (GNOME Remote Desktop) | 54 | 110 Mbps | 73 % |
+| | VNC (TigerVNC) | 46 | 150 Mbps | 57 % |
+| Fedora 44, KDE Plasma | **Slipstream** | **59** | 5 Mbps | 61 % |
+| | RDP (KRDP) | 39 | 20 Mbps | 64 % |
+| | VNC (TigerVNC) | 56 | 181 Mbps | 64 % |
 | Fedora 44, XFCE | **Slipstream** | **60** | 4 Mbps | 36 % |
 | | RDP (xrdp) | 56 | 21 Mbps | 40 % |
 | | VNC (TigerVNC) | 55 | 176 Mbps | 31 % |
+| | VNC (TightVNC) | 32 | 152 Mbps | 35 % |
 
-RDP on Windows and TigerVNC need extra configuration to reach these frame rates, see [Test setup](#test-setup). TigerVNC also needs a network that is fast enough for its bandwidth.
+RDP on Windows and both VNC servers on Linux need extra configuration to reach these frame rates, see [Test setup](#test-setup). VNC also needs a network that is fast enough for its bandwidth.
+
+xrdp and TightVNC need X11, which GNOME 50 and KDE Plasma 6.8 on Fedora 44 no longer offer.
 
 What the numbers show:
 
-- Slipstream has the highest frame rate for video. For dragging windows on Windows, it is 1.7 times as fast as RDP.
-- TigerVNC drags windows as fast as Slipstream on Linux and with less delay, but needs almost 40 times the bandwidth.
-- Slipstream uses more CPU time than RDP and VNC while dragging, and more bandwidth than RDP.
-- Windows RDP has the lowest delay behind the mouse, about half of Slipstream's.
+- On GNOME and KDE, Slipstream has the highest frame rate, both for dragging windows and for video.
+- For dragging windows on Windows, Slipstream is 1.7 times as fast as RDP.
+- On XFCE, VNC drags windows as fast as Slipstream or faster, and with less delay. TigerVNC needs almost 40 times the bandwidth for it. TightVNC runs XFCE without shadows and transparency, so it only tells the viewer to move the window. Its video is much slower.
+- Slipstream uses more CPU time than RDP and VNC while dragging in most of these tests.
+- Windows RDP has about half of Slipstream's delay behind the mouse. GNOME's RDP server is about equal to Slipstream.
 - Results depend on the CPU. Compare the protocols with each other rather than with other computers.
 
 ### Test setup
@@ -68,12 +85,15 @@ What the numbers show:
 | **Viewer** | On the same computer, on 8 other hardware threads. X11 screen of 1920×1080 without a GPU, so decoding and drawing also used the CPU |
 | **Network** | Virtual network between VM and viewer (VirtIO with vhost), not limited, less than 1 ms |
 | **Windows** | Windows 11 Enterprise 24H2 (26100), standard desktop effects. Windows Update and the search index were off |
-| **Linux** | Fedora 44, XFCE 4.20 on X11, compositing on |
-| **Slipstream** | 0.2.0, except for the video on Fedora, which was measured with 0.1.0. Quality 75, viewer limit 240 FPS, automatic bandwidth |
+| **Linux** | Fedora 44: GNOME 50 and KDE Plasma 6.8.4 on Wayland, XFCE 4.20 on X11 with compositing on (TightVNC: off, not supported by the server) |
+| **Slipstream** | 0.2.0, except for the video on XFCE, which was measured with 0.1.0. Quality 75, viewer limit 240 FPS, automatic bandwidth |
 | **Windows RDP** | Built-in server, FreeRDP 3.34 client, H.264 (AVC420), LAN profile, all visual effects on. `DWMFRAMEINTERVAL=15` in the registry of the VM raises the limit from 30 to 60 FPS |
 | **xrdp** | 0.10.7 with H.264 (x264), same client and settings as Windows RDP. A shorter `h264_frame_interval` made no clear difference |
-| **TightVNC** | 2.8.87 server with standard settings |
-| **TigerVNC** | 1.16.2 server and viewer. The server option `-FrameRate 240` raises the limit from 60 to 240 FPS. The viewer option `-PointerEventInterval=0` sends every mouse movement at once |
+| **GNOME Remote Desktop** | 50.2, headless session, same client and settings as Windows RDP. Without a GPU, it chose RemoteFX Progressive instead of H.264 |
+| **KRDP** | 6.8.4 with Fedora's OpenH264, standard quality, same client and settings as Windows RDP |
+| **TightVNC on Windows** | 2.8.87 server with standard settings |
+| **TightVNC on Linux** | 1.3.10 server, the last one for Linux. The server option `-deferupdate 1` raises the frame rate from 24 to 463 FPS for dragging, and from 14 to 32 FPS for video |
+| **TigerVNC** | 1.16.2 server and viewer. `Xvnc` on XFCE, `w0vncserver` on GNOME and KDE. The server option `-FrameRate 240` raises the limit from 60 to 240 FPS. The viewer option `-PointerEventInterval=0` sends every mouse movement at once. This viewer also connected to TightVNC |
 
 How it was measured:
 
@@ -81,7 +101,7 @@ How it was measured:
 - *Delay behind the mouse* is the median time between the mouse being at a position and the window appearing there.
 - On Windows, the session was disconnected from the computer's own screen before each RDP run, because RDP stops at the *Welcome* screen of this Windows version otherwise. Three RDP runs stopped there all the same and were repeated.
 - In the video, a dark bar moves across the picture. Each new position counts as one frame.
-- Each value is the median of 5 runs of 10 seconds. The protocols took turns.
+- Each value is the median of 5 runs of 10 seconds. The protocols took turns, except for TightVNC on Linux and TigerVNC on GNOME, which ran after the others.
 
 Other protocols and clients were not measured. Microsoft's own RDP client may give different results than FreeRDP.
 
@@ -90,7 +110,6 @@ Other protocols and clients were not measured. Microsoft's own RDP client may gi
 Frames per second that reach the viewer, at 1080p on a VM with 4 CPUs and no GPU.
 
 These numbers are higher than those in the comparison above and cannot be compared with them. This test counts the frames that the host delivers to a test client, which does not show them. The comparison counts the frames that appear on a viewer's screen, with the viewer also decoding and drawing on the CPU. The windows were also moved in a different way.
-
 
 | Desktop | Session type | Scrolling text | Dragging a window |
 | --- | --- | --- | --- |
