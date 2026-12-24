@@ -4,10 +4,10 @@
 //! - one bidirectional control stream opened by the client: [`ClientHello`], then [`ServerMsg`]s back. The first is
 //!   [`ServerMsg::Welcome`], [`ServerMsg::Rejected`] or [`ServerMsg::Handoff`], after any number of [`ServerMsg::Wait`]
 //! - unidirectional client streams carrying [`ClientMsg`]s (input and feedback travel separately)
-//! - one unidirectional server stream per picture update: [`FrameHeader`], video bytes, exact pixels.
+//! - one unidirectional server stream per picture update: [`FrameHeader`] with moved areas, video bytes, exact pixels.
 //!   Every screen has its own sequence of updates
 //! - datagrams carry sound, see [`audio`]: what the desktop plays from the server, and the microphone from the client
-//! - for sides that settled on [`ALPN_DEVICES`], more bidirectional streams: the server opens one for each [`PrintJob`],
+//! - more bidirectional streams for devices: the server opens one for each [`PrintJob`],
 //!   and the client one for each [`UsbDevice`]
 
 use anyhow::{ensure, Context, Result};
@@ -18,13 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/5";
-/// Preferred over [`ALPN`] by sides that also know [`ClientMsg::MouseMotion`]. The rest is the same, so older ones still fit.
-pub const ALPN_MOTION: &[u8] = b"slip/5+motion";
-/// Preferred over [`ALPN_MOTION`] by sides that also know [`ClientMsg::Offer`] and what follows from it.
-pub const ALPN_DEVICES: &[u8] = b"slip/5+devices";
+pub const ALPN: &[u8] = b"slip/6";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -229,9 +225,9 @@ pub enum ServerMsg {
     /// New text on the desktop's clipboard.
     Clipboard(String),
     /// Whether a program on the desktop records from the viewer's microphone right now. The client sends sound only
-    /// meanwhile. Only for clients that settled on [`ALPN_DEVICES`].
+    /// meanwhile.
     Microphone(bool),
-    /// Which devices this host can use. Comes first after the greeting, for clients that settled on [`ALPN_DEVICES`].
+    /// Which devices this host can use. Comes first after the greeting.
     Accepts(Accepts),
 }
 
@@ -270,10 +266,9 @@ pub enum ClientMsg {
     Screens(Vec<ScreenMode>),
     /// New text on the viewer's clipboard.
     Clipboard(String),
-    /// The mouse moved by this much, wherever the pointer is: for games, which want movement and not a place. Only for
-    /// hosts that settled on [`ALPN_MOTION`].
+    /// The mouse moved by this much, wherever the pointer is: for games, which want movement and not a place.
     MouseMotion { dx: i32, dy: i32 },
-    /// Which of its devices the viewer shares. Nothing until this comes. Only for hosts that settled on [`ALPN_DEVICES`].
+    /// Which of its devices the viewer shares. Nothing until this comes.
     Offer(Offer),
 }
 
@@ -315,6 +310,9 @@ pub struct FrameHeader {
     pub host_us: u32,
     pub width: u32,
     pub height: u32,
+    /// Areas to copy within the picture shown now, before anything else in this update is drawn. All of them read what was
+    /// there before the first is written.
+    pub moves: Vec<tiles::Move>,
     /// Bytes of video at the start of the body. The rest is compressed exact pixels for `tiles`.
     pub video_len: u32,
     /// Blocks this video frame changes, see [`tiles::pack_blocks`]. Others keep what they show now.

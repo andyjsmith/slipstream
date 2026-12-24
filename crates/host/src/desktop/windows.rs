@@ -26,13 +26,16 @@ use windows::{
     },
 };
 
-pub fn open(fps: u32) -> Result<Desktop> {
+/// Windows refuses to go from here to a lower rate. For fewer frames than that, only capture slows down.
+const LEAST_HZ: u32 = 60;
+
+pub fn open() -> Result<Desktop> {
     let keep = Box::new(Restore(Layout::current()?));
     let ours = virtual_display::installed();
     let mut scales = Scales::default();
     if ours {
         // Tried again as soon as a viewer says which size it wants.
-        if let Err(e) = virtual_display::set(&one_screen(1920, 1080), fps.min(60), &mut scales) {
+        if let Err(e) = virtual_display::set(&one_screen(1920, 1080), LEAST_HZ, &mut scales) {
             eprintln!("cannot use the virtual display: {e:#}");
         }
     }
@@ -51,6 +54,7 @@ pub fn open(fps: u32) -> Result<Desktop> {
         input: Box::new(move |rx| input(rx, &for_input)),
         set_mode: Box::new(move |want, hz| {
             fps.store(hz, Relaxed);
+            let hz = hz.max(LEAST_HZ);
             if virtual_display::installed() {
                 virtual_display::set(want, hz, &mut scales)?;
             } else if let [one] = want {
@@ -314,13 +318,23 @@ fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut 
             }
         }
         drop(frame);
-        // SAFETY: the frame acquired above.
-        unsafe { d.dup.ReleaseFrame()? };
+        let fps = fps.load(Relaxed).max(1);
+        // Windows copies every new frame once the last one is released. With a limit below the screen's rate, most of these
+        // would be for nothing, and old by the time they are fetched. At the full rate, releasing late misses some instead.
+        let hold = drew && fps < LEAST_HZ;
+        if !hold {
+            // SAFETY: the frame acquired above.
+            unsafe { d.dup.ReleaseFrame()? };
+        }
         if drew {
             // Changes made during the wait add up in the next frame.
-            let (now, interval) = (Instant::now(), Duration::from_secs(1).mul_f32(0.93) / fps.load(Relaxed).max(1));
+            let (now, interval) = (Instant::now(), Duration::from_secs(1).mul_f32(0.93) / fps);
             next = if next + interval < now { now } else { next + interval };
             std::thread::sleep(next.saturating_duration_since(now));
+        }
+        if hold {
+            // SAFETY: as above.
+            unsafe { d.dup.ReleaseFrame()? };
         }
     }
 }

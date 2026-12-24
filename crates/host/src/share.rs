@@ -580,7 +580,7 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
         let work = source.next(&mut enc);
         let (width, height) = (enc.picture.width as u32, enc.picture.height as u32);
         match work {
-            Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, settings } => {
+            Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, mut moves, settings } => {
                 let t = Instant::now();
                 let (size, wanted) = ((enc.picture.width, enc.picture.height), host.encoder_settings(&settings, threads));
                 let (new, pace) = host.allowance(viewer, index, &settings, width * height);
@@ -596,24 +596,28 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
                     drop(encoder.take());
                     encoder = Some((Encoder::new(size.0, size.1, &wanted, limit)?, size, wanted));
                     if !keyframe {
-                        keyframe = true;
-                        changed = slip_proto::tiles::pack_blocks(enc.unchanged.iter().map(|_| true));
+                        (keyframe, changed, moves) = (true, enc.whole(), vec![]);
                     }
                 }
                 let (x, ..) = encoder.as_mut().expect("just made");
                 x.limit(limit)?;
-                let (data, keyframe) = x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?;
+                // Often nothing is left to encode after a move.
+                let (data, keyframe) = if keyframe || enc.unchanged.contains(&0) {
+                    x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?
+                } else {
+                    (vec![], false)
+                };
                 {
                     let mut s = host.stats.lock().unwrap();
                     s.frames += 1;
                     s.bytes += data.len();
-                    s.encode_ms.push(t.elapsed().as_secs_f32() * 1e3);
+                    s.encode_ms.push((enc.prepared + t.elapsed()).as_secs_f32() * 1e3);
                 }
                 automatic = settings.bitrate_mbps == 0;
                 source.sent(viewer, false, Duration::from_micros(data.len() as u64 * 1_000_000 / bytes_per_second.max(1)), automatic);
                 let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
                 let video_len = data.len() as u32;
-                send(viewer, FrameHeader { screen, seq, keyframe, host_us, width, height, video_len, changed, tiles: vec![] }, data);
+                send(viewer, FrameHeader { screen, seq, keyframe, host_us, width, height, video_len, changed, moves, tiles: vec![] }, data);
             }
             Work::Exact { viewer, seq, mut tiles } => {
                 let per_second = if bytes_per_second == 0 { 12_500_000 } else { bytes_per_second };
@@ -763,14 +767,11 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut cursor = host.cursor.clone();
     // Only what is copied from now on: connecting must not replace the viewer's clipboard.
     let mut copied = host.copied.subscribe();
-    let devices = slip_net::has_devices(&conn);
     let mut recording = host.microphone.recording.subscribe();
     // It may have begun with the viewer before.
     recording.mark_changed();
     let shapes = async {
-        if devices {
-            slip_net::write_msg(&mut control, &ServerMsg::Accepts(accepts(&host.args))).await?;
-        }
+        slip_net::write_msg(&mut control, &ServerMsg::Accepts(accepts(&host.args))).await?;
         cursor.mark_changed();
         loop {
             tokio::select! {
@@ -786,7 +787,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     let text = copied.borrow_and_update().to_string();
                     slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?;
                 }
-                r = recording.changed(), if devices => {
+                r = recording.changed() => {
                     r?;
                     let on = *recording.borrow_and_update();
                     slip_net::write_msg(&mut control, &ServerMsg::Microphone(on)).await?;

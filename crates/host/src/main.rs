@@ -6,6 +6,7 @@ mod devices;
 mod login;
 #[cfg(target_os = "linux")]
 mod machines;
+mod moves;
 #[cfg_attr(windows, path = "native_windows.rs")]
 mod native;
 #[cfg(target_os = "linux")]

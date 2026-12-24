@@ -15,6 +15,31 @@ pub struct Tile {
     pub h: u32,
 }
 
+/// An area that shows what was elsewhere in the picture before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub to: Tile,
+    /// Where it comes from.
+    pub x: u32,
+    pub y: u32,
+}
+
+impl Move {
+    pub fn from(&self) -> Tile {
+        Tile { x: self.x, y: self.y, ..self.to }
+    }
+}
+
+/// Makes sure that everything moved lies inside the picture, before and after.
+pub fn check_moves(moves: &[Move], width: u32, height: u32) -> Result<()> {
+    let fits = |t: Tile| t.x.checked_add(t.w).is_some_and(|e| e <= width) && t.y.checked_add(t.h).is_some_and(|e| e <= height);
+    ensure!(moves.iter().all(|m| m.to.w > 0 && m.to.h > 0 && fits(m.to) && fits(m.from())), "move outside the picture");
+    // They never overlap, so more would be an attempt to keep the viewer busy.
+    let area: u64 = moves.iter().map(|m| u64::from(m.to.w) * u64::from(m.to.h)).sum();
+    ensure!(area <= u64::from(width) * u64::from(height), "more moves than picture");
+    Ok(())
+}
+
 pub fn blocks_for(width: u32, height: u32) -> (usize, usize) {
     (width.div_ceil(BLOCK) as usize, height.div_ceil(BLOCK) as usize)
 }
@@ -133,6 +158,16 @@ mod tests {
         let all = pack_blocks((0..8160).map(|_| true));
         assert!(all.len() <= 3);
         assert_eq!(unpack_blocks(&all, 1920, 1080).unwrap().len(), 68);
+    }
+
+    #[test]
+    fn moves_stay_inside() {
+        let m = |x, y, fx, fy| Move { to: Tile { x, y, w: 16, h: 16 }, x: fx, y: fy };
+        assert!(check_moves(&[m(0, 0, 84, 24), m(84, 24, 0, 0)], 100, 40).is_ok());
+        for bad in [m(85, 0, 0, 0), m(0, 0, 0, 25), m(0, 0, u32::MAX, 0)] {
+            assert!(check_moves(&[bad], 100, 40).is_err());
+        }
+        assert!(check_moves(&[m(0, 0, 1, 1); 16], 100, 40).is_err());
     }
 
     #[test]

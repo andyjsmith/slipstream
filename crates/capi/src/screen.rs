@@ -70,6 +70,11 @@ fn run(screen: u8, shared: &Shared, program: Program, gpu: bool, state: &State, 
                             changed = vec![Tile { x: 0, y: 0, w: h.width, h: h.height }];
                         }
                         let (data, pixels) = f.data.split_at(h.video_len as usize);
+                        if !waiting_for_key {
+                            tiles::check_moves(&h.moves, h.width, h.height)?;
+                            canvas.shift(&h.moves);
+                            changed.extend(h.moves.iter().map(|m| m.to));
+                        }
                         if !data.is_empty() && (!waiting_for_key || h.keyframe) {
                             let blocks = tiles::unpack_blocks(&h.changed, h.width, h.height)?;
                             changed.extend(canvas.decode(data, blocks)?);

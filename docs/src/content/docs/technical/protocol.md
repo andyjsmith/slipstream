@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 5. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 6. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/), which implements the protocol.
 
@@ -20,12 +20,10 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/5+devices` | `slip/5+motion` with microphone, printing, and USB devices |
-| `slip/5+motion` | Protocol version 5 with `MouseMotion` support |
-| `slip/5` | Protocol version 5 |
+| `slip/6` | Protocol version 6 |
 | `slip-version` | Fallback if there is no common version |
 
-If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `5 0.2.0`. This mechanism stays the same in all protocol versions.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `6 0.3.0`. This mechanism stays the same in all protocol versions.
 
 ## Message encoding
 
@@ -43,7 +41,7 @@ Each message starts with its length as a 32-bit little-endian integer, at most 4
 | --- | --- | --- |
 | One bidirectional stream | Client | `ClientHello`, followed by `ServerMsg` messages from the host |
 | Any number of unidirectional streams | Client | `ClientMsg` messages. The viewer uses one for input and one for feedback |
-| One unidirectional stream per frame | Host | `FrameHeader`, video data, lossless pixels |
+| One unidirectional stream per frame | Host | `FrameHeader` with moved areas, video data, lossless pixels |
 | One bidirectional stream per document | Host | `PrintJob`, a PDF file. See [Devices](#devices) |
 | One bidirectional stream per USB device | Client | `UsbDevice`, USB/IP traffic. See [Devices](#devices) |
 | Datagrams | Both | Audio, and the microphone from the client |
@@ -67,9 +65,11 @@ On Proxmox, the password can also be a login ticket (`PVE:…`), or an API token
 
 Each frame stream contains a `FrameHeader`, `video_len` bytes of video, and compressed lossless pixels. The maximum total size is 64 MiB.
 
-**Video.** H.264 High profile, 4:2:0, BT.709 limited range, as an Annex B byte stream. Keyframes include SPS and PPS. There are no B-frames, so each frame can be displayed as soon as it is decoded. Frames without video contain only lossless pixels. H.264 is currently the only codec. `ClientHello` and `Welcome` contain codec fields so that others can be added.
+**Video.** H.264 High profile, 4:2:0, BT.709 limited range, as an Annex B byte stream. Keyframes include SPS and PPS. There are no B-frames, so each frame can be displayed as soon as it is decoded. A frame can also contain only moved areas or lossless pixels. H.264 is currently the only codec. `ClientHello` and `Welcome` contain codec fields so that others can be added.
 
-**Changed blocks.** The frame is divided into 16×16 pixel blocks, in row order. `changed` contains run lengths as LEB128 integers, alternating between unchanged and changed blocks and starting with unchanged. The client must copy only the changed blocks from the decoded video. Other blocks may already contain lossless pixels.
+**Moved areas.** `moves` lists areas to copy within the displayed picture, for example when a window is dragged or a page is scrolled. The client must do this before it draws the rest of the frame. All areas are read from the picture as it was before the frame, so read all of them before writing any. An area can overlap its own source.
+
+**Changed blocks.** The frame is divided into 16×16 pixel blocks, in row order. `changed` contains run lengths as LEB128 integers, alternating between unchanged and changed blocks and starting with unchanged. The client must copy only the changed blocks from the decoded video. Other blocks may already contain lossless pixels, and after a move the video still shows their old content. Do not draw them from the video.
 
 **Lossless pixels.** Contains the pixels of all areas in `tiles`, in order, row by row, as 8-bit BGRA. In each row, the first pixel is stored unchanged. Each following pixel is stored as the bytewise difference (modulo 256) from its left neighbor. The data for all areas is compressed together with zstd.
 
@@ -84,7 +84,7 @@ The host sends no frames while the screen is unchanged.
 | Message | Description |
 | --- | --- |
 | `MouseMove` | Absolute position on a screen, from 0 to 65535 on each axis |
-| `MouseMotion` | Relative movement, for applications that hide the pointer. Only allowed if `slip/5+motion` was negotiated |
+| `MouseMotion` | Relative movement, for applications that hide the pointer. |
 | `Wheel` | 120 units per notch. Positive values scroll down and right |
 | `Key` | [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h) for the physical key. The remote desktop applies its keyboard layout |
 | `ReleaseAll` | Releases all keys and buttons. Send it when the window loses focus |
@@ -93,7 +93,7 @@ The host sends no frames while the screen is unchanged.
 
 The client can send `Settings` and `Screens` at any time. The host does not confirm changes. The frames show the resulting size.
 
-`bitrate_mbps` in `Settings` is 0 for automatic bandwidth, 4294967295 for no limit, or a fixed limit. Hosts built before December 23, 2026 treat 0 as no limit.
+`bitrate_mbps` in `Settings` is 0 for automatic bandwidth, 4294967295 for no limit, or a fixed limit.
 
 ## Audio, cursor, and clipboard
 
@@ -103,7 +103,7 @@ The client can send `Settings` and `Screens` at any time. The host does not conf
 
 ## Devices
 
-Only allowed if `slip/5+devices` was negotiated. The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
+The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
 
 - **Microphone**: the host sends `Microphone` when a program starts or stops recording. The client sends audio datagrams in the same format as the host, only while recording.
 - **Printing**: for each document, the host opens a bidirectional stream and sends `PrintJob`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result: 0 for success, or 1 followed by a text.
@@ -119,7 +119,7 @@ Only allowed if `slip/5+devices` was negotiated. The host sends `Accepts` after 
 | 3 | Error | Reconnect |
 | 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
 | 5 | Access is no longer allowed | Show the reason and stop |
-| 6 | No common protocol version. The reason contains the host's version, such as `5 0.2.0` | Show which side to update |
+| 6 | No common protocol version. The reason contains the host's version, such as `6 0.3.0` | Show which side to update |
 
 If the connection is lost without a close code, reconnect with the same credentials.
 
@@ -131,7 +131,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | u32 | 5 |
+| `version` | u32 | 6 |
 | `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
@@ -148,8 +148,8 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 3 | `Handoff` | `token` 32 bytes, `fingerprint` 32 bytes |
 | 4 | `Cursor` | Optional: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
 | 5 | `Clipboard` | text |
-| 6 | `Microphone` | bool, whether a program records. Only with `slip/5+devices` |
-| 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool. Only with `slip/5+devices` |
+| 6 | `Microphone` | bool, whether a program records. |
+| 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool. |
 
 ### ClientMsg (client)
 
@@ -165,8 +165,8 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 7 | `Settings` | See `ClientHello` |
 | 8 | `Screens` | [`ScreenMode`] |
 | 9 | `Clipboard` | text |
-| 10 | `MouseMotion` | `dx` i32, `dy` i32. Only with `slip/5+motion` |
-| 11 | `Offer` | `microphone` bool, `printer` bool. Only with `slip/5+devices` |
+| 10 | `MouseMotion` | `dx` i32, `dy` i32. |
+| 11 | `Offer` | `microphone` bool, `printer` bool. |
 
 ### PrintJob and UsbDevice (first message on their streams)
 
@@ -184,6 +184,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | `keyframe` | bool | |
 | `host_us` | u32 | Time from drawing to sending, in microseconds |
 | `width`, `height` | u32 | |
+| `moves` | [`Move`] | Moved areas: `to` (a `Tile`, see below), then `x` u32 and `y` u32 of the source |
 | `video_len` | u32 | Size of the video data in bytes |
 | `changed` | bytes | Changed blocks, see [Frames](#frames) |
 | `tiles` | [`Tile`] | Lossless areas: `x` u32, `y` u32, `w` u32, `h` u32 |

@@ -7,7 +7,7 @@ use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{ensure, Context, Result};
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use slip_client::{canvas::{merge_rows, Chroma}, decoder::Decoder};
-use slip_proto::tiles::Tile;
+use slip_proto::tiles::{Move, Tile};
 use std::sync::Arc;
 use wgpu::*;
 
@@ -67,6 +67,8 @@ pub struct Video {
     overlay: Option<Overlay>,
     decoder: Decoder,
     canvas: Option<Canvas>,
+    /// Where moved areas are kept on their way.
+    lifted: Option<Texture>,
     /// Changed areas whose picture has not come out of the decoder yet.
     pending: Vec<Tile>,
     chroma: Vec<u8>,
@@ -144,7 +146,7 @@ impl Video {
         let ui = Renderer::new(&device, format, Default::default());
         Ok(Self {
             device, queue, surface, config, layout, sampler, video_pipeline, copy_pipeline, ui, overlay: None, decoder: Decoder::new(!no_gpu),
-            canvas: None, pending: vec![], chroma: vec![],
+            canvas: None, lifted: None, pending: vec![], chroma: vec![],
         })
     }
 
@@ -160,6 +162,7 @@ impl Video {
 
     pub fn clear(&mut self) {
         self.reset();
+        self.lifted = None;
         self.canvas = None;
     }
 
@@ -246,6 +249,32 @@ impl Video {
         // Right away: exact pixels written next must come after this.
         self.queue.submit([e.finish()]);
         Ok(true)
+    }
+
+    /// Whether the decoder took pictures that it has not given back yet.
+    pub fn behind(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Copies areas within the canvas, all of them inside it. Comes before the video of the same update.
+    pub fn shift(&mut self, moves: &[Move]) -> Result<()> {
+        let size = self.size().context("no canvas")?;
+        // By way of another texture, because areas may overlap.
+        if self.lifted.as_ref().is_none_or(|t| (t.width(), t.height()) != size) {
+            self.lifted = Some(self.texture(size, CANVAS, TextureUsages::COPY_SRC));
+        }
+        let (c, lifted) = (self.canvas.as_ref().context("no canvas")?, self.lifted.as_ref().context("no texture")?);
+        let mut e = self.device.create_command_encoder(&Default::default());
+        let mut copy = |from: &Texture, to: &Texture, a: Tile, b: Tile| {
+            let at = |t: Tile| Origin3d { x: t.x, y: t.y, z: 0 };
+            e.copy_texture_to_texture(
+                TexelCopyTextureInfo { origin: at(a), ..from.as_image_copy() }, TexelCopyTextureInfo { origin: at(b), ..to.as_image_copy() }, extent((a.w, a.h)),
+            );
+        };
+        moves.iter().for_each(|m| copy(&c.tex, lifted, m.from(), m.from()));
+        moves.iter().for_each(|m| copy(lifted, &c.tex, m.from(), m.to));
+        self.queue.submit([e.finish()]);
+        Ok(())
     }
 
     /// Puts exact pixels on the canvas. `bgra` holds all tiles one after the other.

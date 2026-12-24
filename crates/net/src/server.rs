@@ -1,11 +1,11 @@
 use crate::{framing::{read_msg, write_msg}, Identity};
 use anyhow::{anyhow, Context, Result};
 use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, SendStream};
-use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, ALPN_DEVICES, ALPN_MOTION, ALPN_VERSION, PROTOCOL_VERSION};
+use slip_proto::{ClientHello, Codec, FrameHeader, RejectKind, ServerMsg, StreamInfo, ALPN, ALPN_VERSION, PROTOCOL_VERSION};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 pub(crate) fn config(id: &Identity) -> Result<quinn::ServerConfig> {
-    config_for(id, &[ALPN_DEVICES, ALPN_MOTION, ALPN, ALPN_VERSION])
+    config_for(id, &[ALPN, ALPN_VERSION])
 }
 
 /// The first of these protocols that the client offers too is taken.

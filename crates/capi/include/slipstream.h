@@ -127,7 +127,7 @@ void slip_again(slip_client *client);
 /* Input. Positions are in pixels of the screen's picture. */
 void slip_mouse_move(slip_client *client, uint32_t screen, double x, double y);
 /* Moves the mouse by an amount instead, for games that hide the pointer and turn the view. Meant for a program that has
- * locked its own pointer. Older hosts ignore it. */
+ * locked its own pointer. */
 void slip_mouse_motion(slip_client *client, int32_t dx, int32_t dy);
 /* Whether the host does that. Known once connected; ask before locking the pointer, which would be stuck otherwise. */
 bool slip_takes_motion(slip_client *client);

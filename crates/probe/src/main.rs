@@ -156,7 +156,7 @@ async fn main() -> Result<()> {
 
     let (drag_seconds, drag_to) = (a.drag_seconds, a.drag_to);
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
-    let (push, pushes, motion) = (a.push, a.pushes, client.motion);
+    let (push, pushes) = (a.push, a.pushes);
     let (middle, wheel) = (a.type_file.is_some(), a.wheel);
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
     tokio::spawn(async move {
@@ -178,7 +178,6 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
         if let Some((dx, dy)) = push {
-            anyhow::ensure!(motion, "this host cannot move the mouse like that");
             for _ in 0..pushes {
                 write_msg(&mut input, &ClientMsg::MouseMotion { dx: dx as i32, dy: dy as i32 }).await?;
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -228,6 +227,8 @@ async fn main() -> Result<()> {
 
     let mut sound = (0u32, 0i16);
     let mut exact = (0usize, 0usize);
+    // Frames with moves, areas and pixels; and pixels that came as video.
+    let (mut moved, mut painted) = ((0usize, 0usize, 0usize), 0usize);
     let mut pictures: Vec<((u32, u32), Vec<u8>)> = vec![((0, 0), vec![]); MAX_SCREENS];
     let step = Duration::from_secs_f32(a.seconds / (a.resize.len() + 1) as f32);
     let mut next_resize = tokio::time::Instant::now() + step;
@@ -273,7 +274,21 @@ async fn main() -> Result<()> {
                     let after = asked.map(|t: Instant| format!(" {} ms after asking", t.elapsed().as_millis())).unwrap_or_default();
                     println!("screen {} is {}x{}{after}", h.screen, h.width, h.height);
                 }
-                tiles::unpack_blocks(&h.changed, h.width, h.height)?;
+                tiles::check_moves(&h.moves, h.width, h.height)?;
+                if !h.moves.is_empty() {
+                    let rows = |t: tiles::Tile| (t.y..t.y + t.h).map(move |y| (y * h.width + t.x) as usize * 3..(y * h.width + t.x + t.w) as usize * 3);
+                    let lifted: Vec<Vec<u8>> = h.moves.iter().flat_map(|m| rows(m.from())).map(|r| canvas[r].to_vec()).collect();
+                    h.moves.iter().flat_map(|m| rows(m.to)).zip(lifted).for_each(|(r, px)| canvas[r].copy_from_slice(&px));
+                    moved = (moved.0 + 1, moved.1 + h.moves.len(), moved.2 + h.moves.iter().map(|m| (m.to.w * m.to.h) as usize).sum::<usize>());
+                }
+                // Video is not decoded here, so its areas are unknown until exact pixels come.
+                for t in tiles::unpack_blocks(&h.changed, h.width, h.height)? {
+                    painted += (t.w * t.h) as usize;
+                    for y in t.y..t.y + t.h {
+                        let at = (y * h.width + t.x) as usize * 3;
+                        canvas[at..at + t.w as usize * 3].chunks_exact_mut(3).for_each(|p| p.copy_from_slice(&[255, 0, 255]));
+                    }
+                }
                 if !h.tiles.is_empty() {
                     let bgra = tiles::unpack(&h.tiles, h.width, h.height, px)?;
                     exact = (exact.0 + bgra.len() / 4, exact.1 + px.len());
@@ -291,7 +306,7 @@ async fn main() -> Result<()> {
                 if a.ack_delay_ms > 0 { tokio::time::sleep(Duration::from_millis(a.ack_delay_ms)).await; }
                 write_msg(&mut acks, &ClientMsg::Ack { screen: f.header.screen, seq: f.header.seq }).await?;
                 keys += f.header.keyframe as u32;
-                if f.header.video_len == 0 { continue }
+                if f.header.video_len == 0 && f.header.moves.is_empty() { continue }
                 if now < warm { continue }
                 count += 1;
                 bytes += f.data.len();
@@ -320,6 +335,7 @@ async fn main() -> Result<()> {
         "fps {:.1} | gap ms {} | drawn-to-sent ms {} | {:.1} Mbps | keyframes {keys} | cursor shapes {cursors}, hidden {hidden} | rtt {:.1} ms",
         count as f32 / secs, stat(&mut gaps), stat(&mut host), bytes as f32 * 8e-6 / secs, client.conn.rtt().as_secs_f32() * 1e3,
     );
+    println!("moved: {:.1} Mpixel in {} areas of {} frames | video: {:.1} Mpixel", moved.2 as f32 / 1e6, moved.1, moved.0, painted as f32 / 1e6);
     println!(
         "exact: {:.1} Mpixel in {:.2} MB | sound: {} packets, loudest {}",
         exact.0 as f32 / 1e6, exact.1 as f32 / 1e6, sound.0, sound.1

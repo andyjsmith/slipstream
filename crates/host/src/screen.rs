@@ -4,8 +4,8 @@
 //! whatever is newest when the viewer is ready for more, so a slow viewer gets fewer frames, never old
 //! ones. Blocks that have stopped changing are sent once more as exact pixels.
 
-use crate::codec::{Captured, Picture, Rect};
-use slip_proto::{tiles, tiles::Tile, Settings};
+use crate::{codec::{Captured, Picture, Rect}, moves::{same_colors, Moves}};
+use slip_proto::{tiles, tiles::{Move, Tile}, Settings};
 use std::{
     sync::{Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -17,6 +17,13 @@ const STRIP: usize = 16;
 const AHEAD: Duration = Duration::from_millis(30);
 /// How long a block must hold still before its exact pixels are worth sending.
 const REST: Duration = Duration::from_millis(120);
+/// After big changes, exact pixels wait until none came for this long: more often than not they are gone by then, as with
+/// everything that a dragged window uncovers and covers again.
+const CALM: Duration = Duration::from_millis(250);
+/// But never longer than this, for a film may play elsewhere.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// How many blocks have to change at once for a big change. Typing is far less.
+const BIG: usize = 64;
 const BLOCK: usize = tiles::BLOCK as usize;
 
 pub struct Screen {
@@ -35,12 +42,29 @@ struct Block {
     at: Instant,
 }
 
+impl Block {
+    /// Takes over what the viewer has there after a move.
+    fn has(&mut self, age: Option<Duration>, now: Instant) {
+        self.exact = age.is_none();
+        if let Some(at) = age.and_then(|a| now.checked_sub(a)) {
+            self.at = at;
+        }
+    }
+
+    /// When its exact pixels should go out, if nothing changes until then.
+    fn due(&self, busy: Instant) -> Instant {
+        (self.at + REST).max((busy + CALM).min(self.at + PATIENCE))
+    }
+}
+
 struct Inner {
     bgra: Vec<u8>,
     width: usize,
     height: usize,
     blocks: Vec<Block>,
     any_changed: bool,
+    /// The last time that much changed at once.
+    busy: Instant,
     pts_us: u64,
     captured: u64,
     viewer: Option<Viewer>,
@@ -85,12 +109,50 @@ pub struct Encoding {
     pub unchanged: Vec<u8>,
     /// Pixels of the exact tiles, one tile after another.
     pub pixels: Vec<u8>,
+    /// How long the last video picture took to prepare: finding moves and converting colors.
+    pub prepared: Duration,
+    moves: Moves,
     batch: usize,
 }
 
 impl Encoding {
     pub fn new() -> Self {
-        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], batch: 128 }
+        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, moves: Moves::new(), batch: 128 }
+    }
+
+    /// Finds out what only moved, and converts the colors of the rest. Also returns the blocks that need no video after all.
+    fn prepare(&mut self, t: Taken) -> (Work, Vec<usize>) {
+        let Taken { viewer, seq, keyframe, pts_us, mut changed, settings } = t;
+        let width = self.picture.width;
+        let (mut moves, mut settled) = (vec![], vec![]);
+        if keyframe {
+            self.moves.restart();
+        } else {
+            let before = changed.clone();
+            moves = self.moves.next(&mut changed);
+            // Moves may cover blocks that had not changed, and the viewer has other pixels there now.
+            let mut touched: Vec<bool> = before.iter().zip(&changed).map(|(b, c)| *b && !*c).collect();
+            moves.iter().flat_map(|m| blocks_in(&m.to, width)).for_each(|i| touched[i] = true);
+            settled = (0..touched.len()).filter(|i| touched[*i]).collect();
+        }
+        for (row, changed) in changed.chunks(width.div_ceil(BLOCK)).enumerate() {
+            for run in runs(changed) {
+                self.picture.convert(self.moves.picture(), run, row);
+            }
+        }
+        for (u, c) in self.unchanged.iter_mut().zip(&changed) {
+            *u = !*c as u8;
+        }
+        let changed = tiles::pack_blocks(changed.into_iter());
+        (Work::Video { viewer, seq, keyframe, pts_us, changed, moves, settings }, settled)
+    }
+
+    /// Turns the last work into one that needs nothing from before.
+    pub fn whole(&mut self) -> Vec<u8> {
+        let (bw, bh) = self.picture.blocks();
+        (0..bh).for_each(|row| self.picture.convert(self.moves.picture(), (0, bw), row));
+        self.unchanged.fill(0);
+        tiles::pack_blocks(self.unchanged.iter().map(|_| true))
     }
 
     /// Adjusts how much is refined at once, so that a batch never holds video up for long. `most` is what the network
@@ -104,13 +166,23 @@ impl Encoding {
     }
 }
 
+/// A picture on its way from the capture to the encoder.
+struct Taken {
+    viewer: u64,
+    seq: u64,
+    keyframe: bool,
+    pts_us: u64,
+    changed: Vec<bool>,
+    settings: Settings,
+}
+
 /// How many of the tiles to send if all of them take `bytes`, but not much more than `most` should go at once.
 pub fn that_fit(tiles: &[Tile], bytes: usize, most: usize) -> usize {
     if bytes <= most * 2 { tiles.len() } else { (tiles.len() * most / bytes).max(1) }
 }
 
 pub enum Work {
-    Video { viewer: u64, seq: u64, keyframe: bool, pts_us: u64, changed: Vec<u8>, settings: Settings },
+    Video { viewer: u64, seq: u64, keyframe: bool, pts_us: u64, changed: Vec<u8>, moves: Vec<Move>, settings: Settings },
     Exact { viewer: u64, seq: u64, tiles: Vec<Tile> },
 }
 
@@ -123,6 +195,7 @@ impl Screen {
                 height: 0,
                 blocks: vec![],
                 any_changed: false,
+                busy: Instant::now(),
                 pts_us: 0,
                 captured: 0,
                 viewer: None,
@@ -161,7 +234,7 @@ impl Screen {
         }
         let (bw, bh) = tiles::blocks_for(w as u32, h as u32);
         let all = [Rect { x: 0, y: 0, w: w as i32, h: h as i32 }];
-        let mut any = false;
+        let mut any = 0;
         for r in if f.rects.is_empty() { &all[..] } else { f.rects } {
             let Some((xs, ys)) = blocks_of(r, bw, bh) else { continue };
             for by in ys.0..ys.1 {
@@ -169,13 +242,16 @@ impl Screen {
                     // Desktops often report more than they changed. Comparing is far cheaper than encoding.
                     if copy_if_different(&mut s.bgra, w, h, f, bx, by) {
                         s.blocks[by * bw + bx] = Block { changed: true, exact: false, at: now };
-                        any = true;
+                        any += 1;
                     }
                 }
             }
         }
         s.captured += 1;
-        if any || resized {
+        if any >= BIG {
+            s.busy = now;
+        }
+        if any > 0 || resized {
             s.any_changed = true;
             s.pts_us = f.pts_us;
             drop(g);
@@ -266,6 +342,7 @@ impl Screen {
         for t in rest {
             let first = t.y as usize / BLOCK * bw + t.x as usize / BLOCK;
             // The size may be another by now, and then everything is sent again anyway.
+            enc.moves.mark(t, false);
             g.blocks.iter_mut().skip(first).take(blocks(t)).for_each(|b| b.exact = false);
         }
         enc.batch = sent.iter().map(blocks).sum::<usize>().max(4);
@@ -296,16 +373,24 @@ impl Screen {
                         deadline = Some(v.clear - AHEAD);
                     } else if now + early >= v.next_video {
                         v.next_video = if v.next_video + interval < now { now } else { v.next_video } + interval;
-                        return s.take_video(enc);
+                        let start = Instant::now();
+                        let taken = s.take_video(enc);
+                        drop(g);
+                        let (work, settled) = enc.prepare(taken);
+                        if !settled.is_empty() {
+                            self.lock().settle(enc, &settled);
+                        }
+                        enc.prepared = start.elapsed();
+                        return work;
                     } else {
                         deadline = Some(v.next_video - early);
                     }
                 }
                 // Video always keeps a slot free.
                 if v.settings.exact && !v.need_keyframe && in_flight + 1 < most {
-                    let oldest = s.blocks.iter().filter(|b| !b.exact && !b.changed).map(|b| b.at).min();
-                    if let Some(at) = oldest {
-                        let due = (at + REST).max(v.next_exact).max(v.clear);
+                    let oldest = s.blocks.iter().filter(|b| !b.exact && !b.changed).map(|b| b.due(s.busy)).min();
+                    if let Some(due) = oldest {
+                        let due = due.max(v.next_exact).max(v.clear);
                         if now >= due {
                             return s.take_exact(enc, now);
                         }
@@ -331,42 +416,50 @@ impl Inner {
         }
     }
 
-    fn take_video(&mut self, enc: &mut Encoding) -> Work {
+    /// Hands the newest picture to the encoder's side. The rest of the work on it does not keep the capture waiting.
+    fn take_video(&mut self, enc: &mut Encoding) -> Taken {
         let v = self.viewer.as_mut().expect("checked by the caller");
-        if (enc.picture.width, enc.picture.height) != (self.width, self.height) {
+        let size = (self.width, self.height);
+        if (enc.picture.width, enc.picture.height) != size {
             enc.picture = Picture::black(self.width, self.height);
             enc.unchanged = vec![0; self.blocks.len()];
+            enc.moves.resize(size);
             v.need_keyframe = true;
         }
         let keyframe = std::mem::take(&mut v.need_keyframe);
-        if keyframe {
-            for b in &mut self.blocks {
-                (b.changed, b.exact) = (true, false);
-            }
-        }
-        let changed = tiles::pack_blocks(self.blocks.iter().map(|b| b.changed));
         let bw = self.width.div_ceil(BLOCK);
-        for (row, blocks) in self.blocks.chunks_mut(bw).enumerate() {
-            let mut x = 0;
-            while x < bw {
-                let start = x;
-                while x < bw && blocks[x].changed {
-                    x += 1;
-                }
-                if x > start {
-                    enc.picture.convert(&self.bgra, (start, x), row);
-                }
-                x += (x == start) as usize;
+        let mut changed = vec![false; self.blocks.len()];
+        for (row, (blocks, changed)) in self.blocks.chunks_mut(bw).zip(changed.chunks_mut(bw)).enumerate() {
+            for (b, c) in blocks.iter_mut().zip(&mut *changed) {
+                b.exact &= !keyframe;
+                *c = std::mem::take(&mut b.changed) || keyframe;
             }
-            for (u, b) in enc.unchanged[row * bw..].iter_mut().zip(blocks) {
-                *u = !std::mem::take(&mut b.changed) as u8;
+            for (x0, x1) in runs(changed) {
+                let (from, to) = (x0 * BLOCK, (x1 * BLOCK).min(self.width));
+                for y in row * BLOCK..(row * BLOCK + BLOCK).min(self.height) {
+                    let part = (y * self.width + from) * 4..(y * self.width + to) * 4;
+                    enc.moves.coming[part.clone()].copy_from_slice(&self.bgra[part]);
+                }
             }
         }
         self.any_changed = false;
         let seq = v.sent;
         v.sent += 1;
         v.drawn.push_back((seq, self.pts_us));
-        Work::Video { viewer: v.id, seq, keyframe, pts_us: self.pts_us, changed, settings: v.settings }
+        Taken { viewer: v.id, seq, keyframe, pts_us: self.pts_us, changed, settings: v.settings }
+    }
+
+    /// Notes what the viewer has in blocks that turned out to be moved, or not changed after all. Those that changed again
+    /// since then are left alone.
+    fn settle(&mut self, enc: &Encoding, blocks: &[usize]) {
+        let now = Instant::now();
+        if (enc.picture.width, enc.picture.height) == (self.width, self.height) {
+            for i in blocks {
+                if !self.blocks[*i].changed {
+                    self.blocks[*i].has(enc.moves.age(*i), now);
+                }
+            }
+        }
     }
 
     fn take_exact(&mut self, enc: &mut Encoding, now: Instant) -> Work {
@@ -378,7 +471,7 @@ impl Inner {
             let mut x = 0;
             while x < bw {
                 let start = x;
-                while x < bw && x - start < STRIP && left > 0 && !blocks[x].exact && !blocks[x].changed && blocks[x].at + REST <= now {
+                while x < bw && x - start < STRIP && left > 0 && !blocks[x].exact && !blocks[x].changed && blocks[x].due(self.busy) <= now {
                     blocks[x].exact = true;
                     left -= 1;
                     x += 1;
@@ -386,7 +479,9 @@ impl Inner {
                 if x > start {
                     let (px, py) = (start * BLOCK, row * BLOCK);
                     let (w, h) = ((x * BLOCK).min(self.width) - px, BLOCK.min(self.height - py));
-                    tiles.push(Tile { x: px as u32, y: py as u32, w: w as u32, h: h as u32 });
+                    let tile = Tile { x: px as u32, y: py as u32, w: w as u32, h: h as u32 };
+                    enc.moves.mark(&tile, true);
+                    tiles.push(tile);
                     for y in py..py + h {
                         let at = (y * self.width + px) * 4;
                         enc.pixels.extend_from_slice(&self.bgra[at..at + w * 4]);
@@ -404,18 +499,31 @@ impl Inner {
     }
 }
 
+/// Where blocks next to each other changed, as half-open ranges.
+fn runs(changed: &[bool]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut x = 0;
+    std::iter::from_fn(move || {
+        x += changed[x..].iter().position(|c| *c)?;
+        let start = x;
+        x += changed[x..].iter().take_while(|c| **c).count();
+        Some((start, x))
+    })
+}
+
+/// The numbers of the blocks in an area that is made of whole ones.
+fn blocks_in(t: &Tile, width: usize) -> impl Iterator<Item = usize> {
+    let bw = width.div_ceil(BLOCK);
+    let span = |start: u32, len: u32| start as usize / BLOCK..((start + len) as usize).div_ceil(BLOCK);
+    let xs = span(t.x, t.w);
+    span(t.y, t.h).flat_map(move |y| xs.clone().map(move |x| y * bw + x))
+}
+
 /// Copies one block out of the captured picture. Returns whether it was any different.
 fn copy_if_different(to: &mut [u8], w: usize, h: usize, f: &Captured<'_>, bx: usize, by: usize) -> bool {
     let (x, len) = (bx * BLOCK * 4, BLOCK.min(w - bx * BLOCK) * 4);
     let (y0, y1) = ((by * BLOCK).max(f.first_row), (by * BLOCK + BLOCK).min(h));
     let row = |y: usize| (y - f.first_row) * f.stride + x;
-    // Only color counts: the fourth byte is padding, and some desktops leave junk there.
-    let same = |y: usize, to: &[u8]| {
-        let (a, b) = (&to[y * w * 4 + x..][..len], &f.bgra[row(y)..][..len]);
-        a.chunks_exact(4).zip(b.chunks_exact(4)).fold(0u32, |d, (a, b)| {
-            d | (u32::from_le_bytes([a[0], a[1], a[2], 0]) ^ u32::from_le_bytes([b[0], b[1], b[2], 0]))
-        }) == 0
-    };
+    let same = |y: usize, to: &[u8]| same_colors(&to[y * w * 4 + x..][..len], &f.bgra[row(y)..][..len]);
     // The last row may lack its padding.
     let end = y1.min(f.first_row + (f.bgra.len() + f.stride - f.width * 4) / f.stride);
     let Some(first) = (y0..end).find(|y| !same(*y, to)) else { return false };

@@ -1,6 +1,6 @@
 ---
 title: Video and pacing
-description: Video encoding, lossless updates, frame pacing, bandwidth control, and audio.
+description: Video encoding, moved areas, lossless updates, frame pacing, bandwidth control, and audio.
 ---
 
 ## Encoder
@@ -28,9 +28,21 @@ Newer codecs were also tested at 1080p on four cores:
 
 The protocol supports adding other codecs later.
 
+## Moved areas
+
+When a window is dragged or a page is scrolled, most pixels only change their position. The host finds these areas and sends their old and new position instead of video. The viewer copies the pixels it already has. This saves CPU time and bandwidth, and the text stays as sharp as it was.
+
+Most desktops do not report such movements, so the host compares pictures:
+
+1. If at least 24 blocks changed, the host computes hashes of small pixel patterns in the previous and the new picture. It keeps about one in 32, selected by the hash value, so the same pattern is selected at any position.
+2. Patterns that occur in both pictures vote for a distance. The three most common distances are used, for example when two areas scroll at once.
+3. For each distance, the host compares every block with the previous picture. Only identical blocks are moved. All others are encoded as video.
+
+If several pictures in a row contain no movement, such as a video, the host searches less often.
+
 ## Lossless updates
 
-4:2:0 video stores color at half resolution, which makes text less sharp. When a block has not changed for 120 ms, the host sends it again without loss. Each pixel is stored as the difference from its left neighbor, and the data is compressed with zstd at its fastest level.
+4:2:0 video stores color at half resolution, which makes text less sharp. When a block has not changed for 120 ms, the host sends it again without loss. After a large change (64 blocks or more at once), the host waits until there was no other large change for 250 ms, but at most 1 second. Otherwise it would send the background behind a moving window over and over. The time counts per pixel and moves along with moved areas, so the text in a window becomes exact while the window is still being dragged. Each pixel is stored as the difference from its left neighbor, and the data is compressed with zstd at its fastest level.
 
 - Updates are sent in batches of 6 to 96 KB (compressed). A batch is limited to what the network can carry in 25 ms, so it does not delay video.
 - One in-flight slot is always reserved for video.

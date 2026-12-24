@@ -110,6 +110,20 @@ fn show(
                         report(Report::Size((h.width, h.height)));
                     }
                     let (data, pixels) = f.data.split_at(h.video_len as usize);
+                    if !h.moves.is_empty() && !waiting_for_key && video.behind() {
+                        // The decoder still holds part of what would be moved.
+                        video.reset();
+                        waiting_for_key = true;
+                        shared.feedback(ClientMsg::RequestKeyframe { screen });
+                    }
+                    if !h.moves.is_empty() && !waiting_for_key {
+                        tiles::check_moves(&h.moves, h.width, h.height)?;
+                        video.shift(&h.moves)?;
+                        paint = true;
+                        if data.is_empty() {
+                            arrived = Some(at);
+                        }
+                    }
                     if !data.is_empty() && (!waiting_for_key || h.keyframe) {
                         worst[0] = worst[0].max(ms(at));
                         let t = Instant::now();

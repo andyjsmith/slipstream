@@ -230,7 +230,7 @@ impl Run {
         loop {
             let client = self.connect(first).await?;
             first = false;
-            self.shared.motion.store(client.motion, Relaxed);
+            self.shared.motion.store(true, Relaxed);
             self.shared.to_all(|| Update::Restart);
             (self.emit)(Event::Connected(client.info.clone()));
             let why = self.session(client).await;
@@ -347,7 +347,6 @@ impl Run {
     async fn session(&mut self, mut client: Client) -> ConnectionError {
         let conn = client.conn.clone();
         self.conn = Some(conn.clone());
-        let (motion, devices) = (client.motion, client.devices);
         let mut frames = client.frames();
         let Self { shared, input, feedback, sound, emit, .. } = self;
         let (shared, emit): (&Shared, &Emit) = (shared, emit);
@@ -381,9 +380,7 @@ impl Run {
             }
         };
         let offers = async {
-            if devices {
-                offer(&conn, &shared.offers, feedback_of(shared), emit).await;
-            }
+            offer(&conn, &shared.offers, feedback_of(shared), emit).await;
         };
         let documents = async {
             while let Ok((tx, rx)) = conn.accept_bi().await {
@@ -401,7 +398,7 @@ impl Run {
             }
         };
         let all = async {
-            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, documents, send_all(&conn, input, motion), send_all(&conn, feedback, motion))
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, documents, send_all(&conn, input), send_all(&conn, feedback))
         };
         tokio::select! {
             why = conn.closed() => why,
@@ -527,7 +524,7 @@ fn joined(a: &ClientMsg, b: &ClientMsg) -> Option<ClientMsg> {
 }
 
 /// Writes messages in order on a stream of their own. Mouse messages that have to wait become one.
-async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>, motion: bool) -> Result<()> {
+async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>) -> Result<()> {
     let mut s = conn.open_uni().await?;
     let mut next = None;
     loop {
@@ -547,10 +544,7 @@ async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>, moti
                 }
             }
         }
-        // An older host would take this for a damaged message and hang up.
-        if motion || !matches!(msg, ClientMsg::MouseMotion { .. }) {
-            write_msg(&mut s, &msg).await?;
-        }
+        write_msg(&mut s, &msg).await?;
     }
 }
 

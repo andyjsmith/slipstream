@@ -6,7 +6,7 @@
 use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{bail, ensure, Context, Result};
 use slip_client::{canvas::merge_rows, decoder::{new_decoder, set_output}};
-use slip_proto::tiles::Tile;
+use slip_proto::tiles::{Move, Tile};
 use std::{collections::HashMap, mem::{offset_of, ManuallyDrop}, sync::Arc};
 use windows::{
     core::{s, Interface, PCSTR},
@@ -101,6 +101,8 @@ pub struct Video {
     decoder: Option<IMFTransform>,
     planes: Option<Planes>,
     canvas: Option<Canvas>,
+    /// Where moved areas are kept on their way, and its size.
+    lifted: Option<(ID3D11Texture2D, (u32, u32))>,
     /// Changed areas whose picture has not come out of the decoder yet.
     pending: Vec<Tile>,
     time: i64,
@@ -179,7 +181,7 @@ impl Video {
             let manager = manager.filter(|m| new_decoder(Some(m), (1280, 720)).is_ok());
             Ok(Self {
                 video_shader: video_shader.context("no shader")?, copy_shader: copy_shader.context("no shader")?, vs: vs.context("no shader")?, ui,
-                device, ctx, swap, window, manager, decoder: None, planes: None, canvas: None, pending: vec![], time: 0,
+                device, ctx, swap, window, manager, decoder: None, planes: None, canvas: None, lifted: None, pending: vec![], time: 0,
             })
         }
     }
@@ -400,6 +402,30 @@ impl Video {
 
     unsafe fn scissor(&self, a: Area) {
         self.ctx.RSSetScissorRects(Some(&[RECT { left: a.x, top: a.y, right: a.x + a.w, bottom: a.y + a.h }]));
+    }
+
+    /// Whether the decoder took pictures that it has not given back yet.
+    pub fn behind(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Copies areas within the canvas, all of them inside it. Comes before the video of the same update.
+    pub fn shift(&mut self, moves: &[Move]) -> Result<()> {
+        let c = self.canvas.as_ref().context("no canvas")?;
+        // By way of another texture, because areas may overlap.
+        if self.lifted.as_ref().is_none_or(|(_, size)| *size != c.size) {
+            // SAFETY: plain resource creation.
+            self.lifted = Some((unsafe { self.texture(c.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE.0)? }, c.size));
+        }
+        let (lifted, _) = self.lifted.as_ref().context("no texture")?;
+        let copy = |from: &ID3D11Texture2D, to: &ID3D11Texture2D, a: Tile, b: Tile| {
+            let area = D3D11_BOX { left: a.x, top: a.y, front: 0, right: a.x + a.w, bottom: a.y + a.h, back: 1 };
+            // SAFETY: both textures are of the canvas' size and format, and callers checked the areas.
+            unsafe { self.ctx.CopySubresourceRegion(to, 0, b.x, b.y, 0, from, 0, Some(&area)) };
+        };
+        moves.iter().for_each(|m| copy(&c.tex, lifted, m.from(), m.from()));
+        moves.iter().for_each(|m| copy(lifted, &c.tex, m.from(), m.to));
+        Ok(())
     }
 
     /// Puts exact pixels on the canvas. `bgra` holds all tiles one after the other.

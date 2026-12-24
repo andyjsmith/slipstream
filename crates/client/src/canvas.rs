@@ -2,7 +2,7 @@
 
 use crate::decoder::Decoder;
 use anyhow::{ensure, Context, Result};
-use slip_proto::tiles::Tile;
+use slip_proto::tiles::{Move, Tile};
 
 /// A decoded picture: BT.709 at video levels, with color at half the size. Every part comes with its bytes per row.
 pub struct Planes<'a> {
@@ -26,11 +26,12 @@ pub struct Canvas {
     decoder: Decoder,
     /// Changed areas whose picture has not come out of the decoder yet.
     pending: Vec<Tile>,
+    lifted: Vec<u8>,
 }
 
 impl Canvas {
     pub fn new(gpu: bool) -> Self {
-        Self { size: (0, 0), pixels: vec![], decoder: Decoder::new(gpu), pending: vec![] }
+        Self { size: (0, 0), pixels: vec![], decoder: Decoder::new(gpu), pending: vec![], lifted: vec![] }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -75,6 +76,22 @@ impl Canvas {
             paint(&mut self.pixels, &p, *t);
         }
         Ok(areas)
+    }
+
+    /// Copies areas within the picture, all of them inside it. Comes before the video of the same update.
+    pub fn shift(&mut self, moves: &[Move]) {
+        let width = self.size.0 as usize;
+        let rows = |t: Tile| (t.y..t.y + t.h).map(move |y| (y as usize * width + t.x as usize) * 4..(y as usize * width + (t.x + t.w) as usize) * 4);
+        self.lifted.clear();
+        for m in moves {
+            rows(m.from()).for_each(|r| self.lifted.extend_from_slice(&self.pixels[r]));
+        }
+        let mut rest = &self.lifted[..];
+        for r in moves.iter().flat_map(|m| rows(m.to)) {
+            let (now, after) = rest.split_at(r.len());
+            self.pixels[r].copy_from_slice(now);
+            rest = after;
+        }
     }
 
     /// Puts exact pixels in place. `bgra` holds all tiles one after the other, all inside the picture.
@@ -177,6 +194,18 @@ mod tests {
                 assert!(c[0] <= 2 && c[1] <= 2 && c[2] >= 253 && c[3] == 255, "{c:?}");
             }
         }
+    }
+
+    #[test]
+    fn overlapping_moves_read_what_was_there_before() {
+        let mut c = Canvas::new(false);
+        c.set_size((48, 16)).unwrap();
+        let t = |x, w| Tile { x, y: 0, w, h: 16 };
+        c.exact(&[t(0, 16), t(16, 16)], &[[1; 1024], [2; 1024]].concat()).unwrap();
+        // Two to the right by 16, and the first one again from the start.
+        c.shift(&[Move { to: t(16, 32), x: 0, y: 0 }, Move { to: t(0, 16), x: 16, y: 0 }]);
+        let blue: Vec<u8> = [0, 16, 32].iter().map(|x| c.pixels()[x * 4]).collect();
+        assert_eq!(blue, [2, 1, 2]);
     }
 
     #[test]

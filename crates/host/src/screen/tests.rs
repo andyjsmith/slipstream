@@ -267,3 +267,82 @@ fn exact_pixels_that_are_too_much_come_later() {
     }
     assert!(seen.iter().all(|n| *n == 1), "{seen:?}");
 }
+
+#[test]
+fn big_changes_hold_exact_pixels_back_and_small_ones_do_not() {
+    let (w, h) = (320, 320);
+    let s = Screen::new(1000, 1000);
+    let mut e = Encoding::new();
+    s.attach(1, settings(0, true));
+    // How long after the last change the exact pixels come, when this many rows of blocks go on changing for a while.
+    let mut wait = |rows: usize| {
+        let mut px = vec![0u8; w * h * 4];
+        for i in 1..=8u8 {
+            px[..rows * BLOCK * w * 4].fill(i * 9 + rows as u8);
+            s.update(&shot(&px, w, h, &[]));
+            assert!(matches!(s.next(&mut e), Work::Video { .. }));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        while !matches!(s.next(&mut e), Work::Exact { .. }) {}
+        let took = start.elapsed();
+        while s.lock().blocks.iter().any(|b| !b.exact) {
+            s.next(&mut e);
+        }
+        took
+    };
+    wait(20);
+    let (small, big) = (wait(1), wait(20));
+    assert!(small < CALM - Duration::from_millis(40), "{small:?}");
+    assert!(big >= CALM - Duration::from_millis(15), "{big:?}");
+}
+
+#[test]
+fn a_scrolled_page_is_moved_and_stays_exact() {
+    let (w, h) = (640, 480);
+    let page: Vec<u8> = (0..w * (h + 64)).flat_map(|i| [(i * i / 9 % 251) as u8, (i / 7 % 13) as u8, (i % 5) as u8, 0]).collect();
+    let s = Screen::new(1000, 1000);
+    let mut e = Encoding::new();
+    s.attach(1, settings(0, true));
+    s.update(&shot(&page[..w * h * 4], w, h, &[]));
+    s.next(&mut e);
+    while s.lock().blocks.iter().any(|b| !b.exact) {
+        assert!(matches!(s.next(&mut e), Work::Exact { .. }));
+    }
+    s.update(&shot(&page[64 * w * 4..], w, h, &[]));
+    let Work::Video { changed, moves, keyframe: false, .. } = s.next(&mut e) else { panic!() };
+    assert_eq!(moves, [Move { to: Tile { x: 0, y: 0, w: 640, h: 416 }, x: 0, y: 64 }]);
+    // The new rows at the bottom come as video, and only they need exact pixels later.
+    let video = tiles::unpack_blocks(&changed, w as u32, h as u32).unwrap();
+    assert!(video.iter().all(|t| t.y >= 416) && video.len() == 4);
+    assert_eq!(s.lock().blocks.iter().filter(|b| !b.exact).count(), 4 * 40);
+    let all = e.whole();
+    assert!(tiles::unpack_blocks(&all, w as u32, h as u32).unwrap().len() == 30 && !e.unchanged.contains(&1));
+}
+
+#[test]
+fn text_becomes_exact_while_it_moves() {
+    let (w, h) = (640, 480);
+    let page: Vec<u8> = (0..w * (h + 2000)).flat_map(|i| [(i * i / 9 % 251) as u8, (i / 7 % 13) as u8, (i % 5) as u8, 0]).collect();
+    let s = Arc::new(Screen::new(1000, 1000));
+    s.attach(1, settings(0, true));
+    let mut e = Encoding::new();
+    s.update(&shot(&page[..w * h * 4], w, h, &[]));
+    s.next(&mut e);
+    // Scrolls without a break, slowly enough to stay on the screen for longer than `PATIENCE`.
+    let t = s.clone();
+    let scroll = std::thread::spawn(move || {
+        for i in 1..=400 {
+            t.update(&shot(&page[i * w * 4..], w, h, &[]));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    });
+    let mut exact = 0;
+    while !scroll.is_finished() {
+        if let Work::Exact { tiles, .. } = s.next(&mut e) {
+            exact += tiles.iter().map(|t| t.w * t.h).sum::<u32>();
+        }
+    }
+    scroll.join().unwrap();
+    assert!(exact > 640 * 480 / 4, "{exact}");
+}

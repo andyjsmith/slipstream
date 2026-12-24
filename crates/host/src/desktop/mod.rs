@@ -93,8 +93,8 @@ pub fn one_screen(width: u32, height: u32) -> Vec<ScreenMode> {
 }
 
 #[cfg(windows)]
-pub async fn open(fps: u32, _borrowed: bool) -> Result<Desktop> {
-    windows::open(fps)
+pub async fn open(_fps: u32, _borrowed: bool) -> Result<Desktop> {
+    windows::open()
 }
 
 #[cfg(target_os = "linux")]
