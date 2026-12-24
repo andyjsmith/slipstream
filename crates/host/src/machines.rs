@@ -6,10 +6,12 @@
 
 use crate::login::{check_with, Login};
 use anyhow::{bail, ensure, Context, Result};
+use slip_proto::Warning;
 use std::{
     io::{Read, Write},
     net::TcpStream,
     path::PathBuf,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -58,6 +60,26 @@ fn find(name: &str) -> Result<PathBuf, String> {
         Some(_) => "This virtual machine is switched off.".into(),
         None => "There is no such virtual machine.".into(),
     })
+}
+
+/// Has `slip-proxmox` look for settings that make a machine slow or awkward, and passes on what it finds. It takes root's
+/// rights to begin, and a moment to end. Finds nothing outside of Proxmox.
+pub fn look_over(control: &std::path::Path, found: impl FnOnce(Vec<Warning>) + Send + 'static) {
+    let Some(name) = control.file_stem().filter(|_| control.starts_with(PROXMOX)) else { return };
+    let mut c = Command::new("slip-proxmox");
+    let c = c.args(["check", "--for-viewer"]).arg(name).stdin(Stdio::null()).stdout(Stdio::piped());
+    match c.spawn() {
+        Ok(c) => drop(std::thread::spawn(move || match c.wait_with_output() {
+            Ok(o) if o.status.success() => found(warnings(&String::from_utf8_lossy(&o.stdout))),
+            _ => eprintln!("the machine's settings could not be checked"),
+        })),
+        Err(e) => eprintln!("the machine's settings could not be checked: {e}"),
+    }
+}
+
+/// A line for each: what it is, a tab, and the command that changes it.
+fn warnings(text: &str) -> Vec<Warning> {
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(text, fix)| Warning { text: text.into(), fix: fix.into() }).collect()
 }
 
 /// Checks a login for one machine and tells where that is. Nobody learns what exists without a valid login. Blocks.
@@ -131,6 +153,12 @@ fn request(what: &str, header: &str, body: &str) -> Result<(u16, serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnings_come_with_or_without_a_command() {
+        let w = |text: &str, fix: &str| Warning { text: text.into(), fix: fix.into() };
+        assert_eq!(warnings("Slow.\tqm set 1 --cpu host\nOld.\t\nnoise\n"), [w("Slow.", "qm set 1 --cpu host"), w("Old.", "")]);
+    }
 
     #[test]
     fn names_cannot_lead_elsewhere() {

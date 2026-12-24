@@ -18,9 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/6";
+pub const ALPN: &[u8] = b"slip/7";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -229,6 +229,16 @@ pub enum ServerMsg {
     Microphone(bool),
     /// Which devices this host can use. Comes first after the greeting.
     Accepts(Accepts),
+    /// What makes this desktop slow or awkward, all of it. Can come at any time.
+    Warnings(Vec<Warning>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warning {
+    /// For people to read.
+    pub text: String,
+    /// The command that changes it, for whoever looks after the host. Can be empty.
+    pub fix: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

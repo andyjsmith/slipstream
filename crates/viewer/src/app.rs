@@ -11,7 +11,7 @@ use crate::{
     Args, Opened,
 };
 use anyhow::{Context, Result};
-use slip_client::{hosts::{plain, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, usb};
+use slip_client::{hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, usb};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
@@ -461,8 +461,11 @@ impl App {
             Act::Usb => self.shared.offers.set_usb(self.ui.attached.clone()),
             Act::Forget(address) => {
                 self.ui.hosts.forget(&address);
-                for user in self.ui.saved.users(&address) {
-                    self.store(address.clone(), user, None);
+                // Other machines there still need it.
+                if self.ui.hosts.nearest(&address).is_none() {
+                    for user in self.ui.saved.users(&address) {
+                        self.store(address.clone(), user, None);
+                    }
                 }
             }
             Act::Open => self.choose(false),
@@ -615,16 +618,19 @@ impl App {
 
     /// Has the system keep a password, or forget it. The system may ask the person something first.
     fn store(&mut self, address: String, user: String, password: Option<String>) {
+        let host = host_of(&address);
+        let old = self.ui.saved.places(&address, &user);
         if password.is_none() {
             // It is not used again, whatever the system says.
             self.ui.saved.note(&address, &user, false);
         }
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let (host, there) = (plain(&address), password.is_some());
+            let there = password.is_some();
             let r = match password {
-                Some(p) => slip_secrets::set(&host, &user, &p),
-                None => slip_secrets::forget(&host, &user),
+                // What was kept for single machines is out of date then.
+                Some(p) => slip_secrets::set(&host, &user, &p).map(|()| old.iter().filter(|a| **a != host).for_each(|a| drop(slip_secrets::forget(a, &user)))),
+                None => old.iter().try_for_each(|a| slip_secrets::forget(a, &user)),
             };
             let problem = r.err().map(|e| format!("{e:#}"));
             let _ = proxy.send_event(AppEvent::Kept { address, user, there, problem });
@@ -780,7 +786,8 @@ impl App {
                 self.store_asked = true;
                 self.ui.go(Page::Busy("Getting the saved password...".into()));
                 let (n, proxy) = (self.link_number, self.proxy.clone());
-                let (host, user) = (plain(&self.ui.address), self.ui.user.clone());
+                let user = self.ui.user.clone();
+                let host = self.ui.saved.place(&self.ui.address, &user).unwrap_or_default();
                 std::thread::spawn(move || {
                     let found = slip_secrets::get(&host, &user).map_err(|e| format!("{e:#}"));
                     let _ = proxy.send_event(AppEvent::Stored(n, found));
@@ -796,6 +803,10 @@ impl App {
                 self.ui.go(Page::Lost);
             }
             link::Event::Accepts(a) => self.ui.accepts = a,
+            link::Event::Warnings(w) => {
+                w.iter().for_each(|w| println!("warning from the host: {} {}", w.text, w.fix));
+                self.ui.warnings = w;
+            }
             link::Event::Recording(on) => self.ui.recording = on,
             link::Event::Notice(text) => self.ui.notice = Some((text, Instant::now())),
             link::Event::Usb(bus, _, why) => {
@@ -812,6 +823,7 @@ impl App {
             link::Event::Connected(info) => {
                 println!("connected to {} ({}), up to {} FPS and {} screens", info.host, info.desktop, info.max_fps, info.max_screens);
                 (self.ui.accepts, self.ui.recording) = Default::default();
+                self.ui.warnings.clear();
                 let first = self.ui.info.replace(info).is_none();
                 self.name_window();
                 self.ui.go(Page::Desktop);
@@ -1011,6 +1023,7 @@ impl App {
                         self.release_all();
                         if code == KeyCode::KeyM {
                             self.ui.settings ^= true;
+                            self.ui.reading = false;
                             self.repaint_at = Some(Instant::now());
                         } else if code != KeyCode::KeyG {
                             self.full_screen(el, !self.full);
@@ -1043,7 +1056,7 @@ impl App {
                 let pressed = state == ElementState::Pressed;
                 if pressed { self.buttons |= bit } else { self.buttons &= !bit }
                 if !self.on_controls {
-                    if pressed && std::mem::take(&mut self.ui.settings) {
+                    if pressed && (std::mem::take(&mut self.ui.settings) | std::mem::take(&mut self.ui.reading)) {
                         self.repaint_at = Some(Instant::now());
                     }
                     if pressed && self.lock == Lock::Free && self.hidden_there && self.ui.prefs.games && self.can_lock() {
@@ -1193,7 +1206,7 @@ impl ApplicationHandler<AppEvent> for App {
                         // A bar nobody sees needs no new text.
                         if self.ui.info.is_some() && self.ui.speed != text {
                             self.ui.speed = text;
-                            if !self.full || self.ui.bar || self.ui.pinned || self.ui.settings {
+                            if !self.full || self.ui.bar || self.ui.pinned || self.ui.settings || self.ui.reading {
                                 self.repaint_at.get_or_insert(Instant::now());
                             }
                         }

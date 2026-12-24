@@ -3,7 +3,7 @@
 use crate::{layout::{self, Area as Place}, prefs::Prefs, saved::Saved};
 use slip_client::{hosts::{readable, Hosts}, link::Answer, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
-use slip_proto::{Accepts, StreamInfo, NO_LIMIT};
+use slip_proto::{Accepts, StreamInfo, Warning, NO_LIMIT};
 use std::path::PathBuf;
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
@@ -13,6 +13,7 @@ const EDGE: Color32 = Color32::from_rgb(52, 57, 72);
 const FIELD: Color32 = Color32::from_rgb(20, 22, 30);
 const TEXT: Color32 = Color32::from_rgb(226, 230, 240);
 const DIM: Color32 = Color32::from_rgb(146, 153, 172);
+const CARE: Color32 = Color32::from_rgb(255, 190, 76);
 const BAD: Color32 = Color32::from_rgb(255, 122, 112);
 pub const BAR: f32 = 34.0;
 
@@ -85,6 +86,9 @@ pub struct Screen {
     pub settings: bool,
     /// Devices that the host can use.
     pub accepts: Accepts,
+    /// What the host says makes the desktop slow or awkward, and whether the person is reading that.
+    pub warnings: Vec<Warning>,
+    pub reading: bool,
     /// A program there records from the microphone.
     pub recording: bool,
     /// USB devices that can be attached, or why there are none. None while nobody has looked.
@@ -227,7 +231,7 @@ impl Screen {
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
             hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), how: String::new(),
-            settings: false, accepts: Accepts::default(), recording: false, usb: None, attached: vec![], notice: None, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+            settings: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
         };
         s.save = s.is_saved();
         s
@@ -250,7 +254,7 @@ impl Screen {
     }
 
     pub fn go(&mut self, page: Page) {
-        (self.page, self.focus, self.settings) = (page, true, false);
+        (self.page, self.focus, self.settings, self.reading) = (page, true, false, false);
     }
 
     pub fn desktop(&self) -> bool {
@@ -397,7 +401,7 @@ impl Screen {
             let before = self.is_saved();
             let a = field(ui, "Computer", &mut self.address, "name or address", false);
             if a.changed() {
-                if let Some(k) = self.hosts.find(&self.address) {
+                if let Some(k) = self.hosts.nearest(&self.address) {
                     self.user = k.user.clone();
                 }
             }
@@ -472,7 +476,7 @@ impl Screen {
             self.top = BAR;
             self.areas.push(r.response.rect);
         } else {
-            let shown = ctx.animate_bool_with_time(Id::unique("bar down"), self.bar || self.pinned || self.settings, 0.12);
+            let shown = ctx.animate_bool_with_time(Id::unique("bar down"), self.bar || self.pinned || self.settings || self.reading, 0.12);
             if shown > 0.0 {
                 let wide = 760f32.min(ctx.content_rect().width());
                 let r = Area::new(Id::unique("full bar")).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, (shown - 1.0) * (BAR + 4.0))).show(&ctx, |ui| {
@@ -486,13 +490,19 @@ impl Screen {
                 self.areas.push(r.response.rect);
             }
         }
-        if self.settings {
-            let r = Area::new(Id::unique("settings")).order(Order::Foreground)
+        if self.settings || self.reading {
+            let id = if self.settings { "settings" } else { "warnings" };
+            let r = Area::new(Id::unique(id)).order(Order::Foreground)
                 .anchor(if view.full { Align2::CENTER_TOP } else { Align2::RIGHT_TOP }, vec2(if view.full { 150.0 } else { -8.0 }, BAR + 6.0))
                 .show(&ctx, |ui| {
                     Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
-                        ui.set_width(300.0);
-                        self.settings_page(ui, view, acts);
+                        if self.settings {
+                            ui.set_width(300.0);
+                            self.settings_page(ui, view, acts);
+                        } else {
+                            ui.set_width(380.0);
+                            self.warnings_page(ui);
+                        }
                     });
                 });
             self.areas.push(r.response.rect.expand(4.0));
@@ -501,9 +511,33 @@ impl Screen {
                 self.areas.push(ctx.content_rect());
             }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.settings = false;
+                (self.settings, self.reading) = (false, false);
             }
         }
+    }
+
+    fn warnings_page(&self, ui: &mut Ui) {
+        ui.label(RichText::new("Settings on the host slow this desktop down or limit it").strong());
+        egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(360.0).show(ui, |ui| {
+            for w in &self.warnings {
+                ui.separator();
+                ui.label(&w.text);
+                if w.fix.is_empty() {
+                    continue;
+                }
+                ui.label(RichText::new("To change it, run this on the host:").size(12.0).color(DIM));
+                Frame::new().fill(FIELD).corner_radius(6).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(w.fix.clone());
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&w.fix).monospace().size(12.0)).truncate());
+                        });
+                    });
+                });
+            }
+        });
     }
 
     fn bar_contents(&mut self, ui: &mut Ui, view: &View, host: &str, screens: u32, acts: &mut Vec<Act>) {
@@ -536,7 +570,13 @@ impl Screen {
                 acts.push(Act::AllDisplays);
             }
             if tool(ui, "⚙", self.settings, "Settings (Ctrl+Alt+M)") {
-                self.settings ^= true;
+                (self.settings, self.reading) = (!self.settings, false);
+            }
+            if !self.warnings.is_empty() {
+                let icon = egui::Button::new(RichText::new("⚠").size(15.0).color(CARE)).frame_when_inactive(false).min_size(vec2(30.0, 26.0));
+                if ui.add(icon).on_hover_text("Settings on the host slow this desktop down or limit it. Click to read more").clicked() {
+                    (self.reading, self.settings) = (!self.reading, false);
+                }
             }
             if ui.add(egui::Button::new(RichText::new("Ctrl+Alt+Del").size(12.0)).frame_when_inactive(false)).on_hover_text("Press these keys on the remote desktop").clicked() {
                 acts.push(Act::CtrlAltDel);
@@ -650,16 +690,11 @@ impl Screen {
     /// The part of the settings about this computer's devices.
     fn devices(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let can = self.accepts;
-        if can == Accepts::default() {
-            return;
-        }
         let small = |t: &str| RichText::new(t).size(12.0).color(DIM);
         ui.separator();
-        if can.microphone {
-            ui.checkbox(&mut self.prefs.microphone, "Share the microphone")
-                .on_hover_text("Programs on the remote desktop can record from it. A red microphone in the bar shows when one does");
-        }
-        if can.printer {
+        ui.add_enabled(can.microphone, egui::Checkbox::new(&mut self.prefs.microphone, "Share the microphone"))
+            .on_hover_text("Programs on the remote desktop can record from it. A red microphone in the bar shows when one does");
+        ui.add_enabled_ui(can.printer, |ui| {
             let name = |t: To| match t {
                 To::Nowhere => "Off",
                 To::Printer => "On the default printer",
@@ -671,16 +706,16 @@ impl Screen {
                     To::ALL.into_iter().for_each(|t| drop(ui.selectable_value(&mut self.prefs.printing, t, name(t))));
                 });
             }).response.on_hover_text("For documents that programs there print on the printer \"Slipstream\"");
-        }
-        if can.usb {
+        });
+        ui.add_enabled_ui(can.usb, |ui| {
             ui.horizontal(|ui| {
                 ui.label("USB devices");
-                if ui.button("Refresh").clicked() || self.usb.is_none() {
+                if ui.button("Refresh").clicked() || (can.usb && self.usb.is_none()) {
                     acts.push(Act::ListUsb);
                     self.usb.get_or_insert(Ok(vec![]));
                 }
             });
-            match &self.usb {
+            match self.usb.as_ref().filter(|_| can.usb) {
                 Some(Ok(all)) if all.is_empty() => drop(ui.label(small("None. Devices have to be shared with usbipd first"))),
                 Some(Ok(all)) => egui::ScrollArea::vertical().id_salt("usb").max_height(110.0).show(ui, |ui| {
                     for d in all {
@@ -697,7 +732,15 @@ impl Screen {
                 Some(Err(why)) => drop(ui.label(small(why))),
                 None => {}
             }
-        }
+        });
+        let missing: Vec<_> = [(can.microphone, "microphones"), (can.printer, "printing"), (can.usb, "USB devices")].iter().filter(|(can, _)| !can).map(|(_, what)| *what).collect();
+        let missing = match &missing[..] {
+            [] => return,
+            [one] => one.to_string(),
+            [one, two] => format!("{one} or {two}"),
+            all => format!("{}, or {}", all[..all.len() - 1].join(", "), all[all.len() - 1]),
+        };
+        ui.label(small(&format!("This host does not support {missing}")));
     }
 
     /// News about devices, at the bottom for a few seconds.

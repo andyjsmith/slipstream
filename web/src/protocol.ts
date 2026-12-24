@@ -3,7 +3,7 @@
 import { Reader, Writer } from './wire.ts'
 
 /** The protocol version spoken here. The bridge has its own (bridge/wire.go), and both must be the same. */
-export const PROTOCOL_VERSION = 6
+export const PROTOCOL_VERSION = 7
 
 /** Why a host closes the connection. */
 export const Close = { done: 0, refused: 1, replaced: 2, error: 3, stopped: 4, notAllowed: 5, version: 6 } as const

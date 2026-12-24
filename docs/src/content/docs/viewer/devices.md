@@ -3,7 +3,7 @@ title: Microphone, printers, and USB
 description: Use the local microphone, printer, and USB devices on the remote desktop.
 ---
 
-All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are below the monitor options, and are only shown if the host supports them:
+All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are below the monitor options, and are grayed out if the host does not support them:
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |

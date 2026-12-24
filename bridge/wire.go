@@ -24,7 +24,7 @@ import (
 // ProtocolVersion is the version of Slipstream's protocol spoken here. The
 // browser is told it, and refuses to go on if it knows another. The same number
 // is PROTOCOL_VERSION in web/src/protocol.ts and crates/proto/src/lib.rs.
-const ProtocolVersion = 6
+const ProtocolVersion = 7
 
 // versionALPN is offered by every version. The two sides only settle on it if
 // they have no version in common, and then the host says which one it has.

@@ -49,6 +49,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ("cursor", server(ServerMsg::Cursor(Some(CursorImage { width: 1, height: 2, hot_x: 0, hot_y: 1, bgra: vec![1, 2, 3, 4, 5, 6, 7, 8] })))),
         ("cursorNone", server(ServerMsg::Cursor(None))),
         ("clipboard", server(ServerMsg::Clipboard("héllo".into()))),
+        ("warnings", server(ServerMsg::Warnings(vec![Warning { text: "The display is slow.".into(), fix: "qm set 231 --vga virtio".into() }]))),
         ("mouseMove", client(ClientMsg::MouseMove { screen: 0, x: 65535, y: 300 })),
         ("mouseButton", client(ClientMsg::MouseButton { button: MouseButton::Forward, pressed: true })),
         ("wheel", client(ClientMsg::Wheel { dx: -120, dy: 240 })),

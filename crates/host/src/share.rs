@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result};
 use slip_net::{quinn::Connection, Identity};
 use slip_proto::{
-    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Offer, RejectKind, ServerMsg, Settings, StreamInfo, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Offer, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -104,6 +104,8 @@ pub struct Host {
     paste: Mutex<mpsc::UnboundedSender<String>>,
     /// The newest text copied on the desktop.
     copied: Arc<watch::Sender<Arc<str>>>,
+    /// What makes this desktop slow or awkward.
+    warnings: Arc<watch::Sender<Vec<Warning>>>,
     cursor: watch::Receiver<Shape>,
     microphone: Arc<Microphone>,
     /// When each screen last had something to send.
@@ -351,6 +353,13 @@ pub fn host_name() -> String {
 }
 
 pub async fn run(args: Args, door: Door) -> Result<()> {
+    let warnings = Arc::new(watch::channel(vec![]).0);
+    #[cfg(target_os = "linux")]
+    if let Some(control) = args.qemu.as_ref().filter(|_| args.is_served_machine()) {
+        // Before opening it, which gives up root's rights.
+        let w = warnings.clone();
+        crate::machines::look_over(control, move |found| drop(w.send_replace(found)));
+    }
     let mut desktop = open(&args).await?;
     let name = desktop.name.clone();
     let screens: Vec<_> = (0..MAX_SCREENS).map(|_| Arc::new(Screen::new(args.max_in_flight, args.fps))).collect();
@@ -371,6 +380,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         input: Mutex::new(mpsc::unbounded_channel().0),
         paste: Mutex::new(mpsc::unbounded_channel().0),
         copied: Arc::new(watch::channel("".into()).0),
+        warnings,
         cursor,
         microphone: Arc::new(Microphone::new()),
         busy: Default::default(),
@@ -767,12 +777,16 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut cursor = host.cursor.clone();
     // Only what is copied from now on: connecting must not replace the viewer's clipboard.
     let mut copied = host.copied.subscribe();
+    let mut warnings = host.warnings.subscribe();
     let mut recording = host.microphone.recording.subscribe();
     // It may have begun with the viewer before.
     recording.mark_changed();
     let shapes = async {
         slip_net::write_msg(&mut control, &ServerMsg::Accepts(accepts(&host.args))).await?;
         cursor.mark_changed();
+        if !warnings.borrow().is_empty() {
+            warnings.mark_changed();
+        }
         loop {
             tokio::select! {
                 r = cursor.changed() => {
@@ -786,6 +800,11 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     r?;
                     let text = copied.borrow_and_update().to_string();
                     slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?;
+                }
+                r = warnings.changed() => {
+                    r?;
+                    let all = warnings.borrow_and_update().clone();
+                    slip_net::write_msg(&mut control, &ServerMsg::Warnings(all)).await?;
                 }
                 r = recording.changed() => {
                     r?;

@@ -2,18 +2,37 @@
 # Lets viewers open virtual machines of this Proxmox node: slip://NODE/VMID. Installed as slip-proxmox.
 set -euo pipefail
 
-usage() {
-    cat <<'EOF'
-Usage: slip-proxmox on [--no-sound] VMID...
-       slip-proxmox off VMID...
-       slip-proxmox check VMID...
-       slip-proxmox status
+# Colors only where somebody reads them.
+colors() { [ -t "$1" ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; }
+bold='' dim='' green='' yellow='' cyan='' plain='' width=
+if colors 1; then
+    bold=$'\e[1m' dim=$'\e[2m' green=$'\e[32m' yellow=$'\e[33m' cyan=$'\e[36m' plain=$'\e[0m'
+    width=$(tput cols 2>/dev/null) || width=80
+    width=$((width > 100 ? 100 : width < 40 ? 40 : width))
+fi
 
-"on" adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect the next
-time the machine is started, not merely restarted from inside. "check" looks for settings that make it slow or awkward. Everybody with the right VM.Console may then open it:
-  slip-viewer slip://root@pam@NODE/VMID
+usage() {
+    cat <<EOF
+${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--no-sound] VMID...
+       slip-proxmox ${cyan}off${plain} VMID...
+       slip-proxmox ${cyan}check${plain} VMID...
+       slip-proxmox ${cyan}status${plain}
+
+${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
+        the next time the machine is started, not merely restarted from inside.
+${cyan}off${plain}     takes it away again.
+${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
+${cyan}status${plain}  lists all machines.
+
+Everybody with the right VM.Console may then open the machine:
+  ${cyan}slip-viewer slip://root@pam@NODE/VMID${plain}
 EOF
     exit "${1:-0}"
+}
+
+fail() {
+    if colors 2; then printf '\e[1;31mError:\e[0m %s\n' "$1" >&2; else echo "Error: $1" >&2; fi
+    exit 1
 }
 
 display='-display dbus,p2p=yes'
@@ -28,31 +47,55 @@ others() {
     echo "$args" | xargs -r
 }
 
-warn() { echo "Warning: machine $1 $2" >&2; }
+heading() { echo "${bold}Machine $1${plain}${2:+ ${dim}($2)${plain}}"; }
+good() { echo "  ${green}$1${plain}"; }
 
-# What works, but not well. Says how to change it, and changes nothing.
+# Tells of one thing: "Warning" or "Tip", what it is, and the command that changes it, if there is one. The host reads
+# this too, for viewers: a line for each, with a tab before the command.
+found=0 for_viewer=
+tell() {
+    found=$((found + 1))
+    if [ -n "$for_viewer" ]; then
+        printf '%s\t%s\n' "$2" "${3:-}"
+        return
+    fi
+    local color=$yellow text="$1: $2"
+    [ "$1" = Tip ] && color=$cyan
+    [ -z "$width" ] || text=$(fold -s -w $((width - 4)) <<<"$text")
+    text=${text//$'\n'/$'\n'    }
+    echo "  ${color}${bold}$1:${plain}${text#"$1:"}"
+    [ -z "${3:-}" ] || echo "    ${bold}$3${plain}"
+}
+
+# What works, but not well. Changes nothing.
 check() {
     local id=$1 config vga cpu guest query
-    config=$(qm config "$id")
+    # Viewers see the machine as it was started. Here, it is about what the settings say by now.
+    config=$(qm config "$id" ${for_viewer:+--current 1})
     setting() { sed -n "s/^$1: //p" <<<"$config"; }
-    vga=$(setting vga) cpu=$(setting cpu)
+    vga=$(setting vga) cpu=$(setting cpu) found=0
+    [ -n "$for_viewer" ] || heading "$id" "$(setting name)"
     case $vga in
     virtio | virtio,* | type=virtio | type=virtio,*)
-        case $vga in *clipboard=vnc*) ;; *) echo "Tip: sharing the clipboard needs clipboard=vnc in the display of machine $id, and spice-vdagent in it." ;; esac ;;
-    *) warn "$id" "has the display '${vga:-default}', which shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better, with its driver in Windows:
-  qm set $id --vga virtio,clipboard=vnc" ;;
+        case $vga in *clipboard=vnc*) ;; *) tell Tip "The clipboard is not shared. That takes this setting, and spice-vdagent in the machine." "qm set $id --vga virtio,clipboard=vnc" ;; esac ;;
+    *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "qm set $id --vga virtio,clipboard=vnc" ;;
     esac
+    case ${cpu#cputype=} in
+    '' | kvm64* | qemu64* | x86-64-v2*) tell Warning "The CPU type '${cpu:-default}' hides AVX2, which makes drawing slow. If the machine need not move to other kinds of nodes while running, use the node's own type." "qm set $id --cpu host" ;;
+    esac
+    # The rest is no news to viewers, or takes a program in the machine to find out.
+    [ -z "$for_viewer" ] || return 0
     # Proxmox leaves the tablet out with SPICE displays, unless it is asked for.
     if [ "$(setting tablet)" = 0 ] || { [ -z "$(setting tablet)" ] && [[ $vga =~ ^(type=)?qxl ]]; }; then
-        warn "$id" "has no USB tablet, so its mouse only knows movements. Slipstream adds one while it is in use. To always have one:
-  qm set $id --tablet 1"
+        tell Warning "There is no USB tablet, so the mouse only knows movements. Slipstream adds one while it is in use. To always have one:" "qm set $id --tablet 1"
     fi
-    case ${cpu#cputype=} in
-    '' | kvm64* | qemu64* | x86-64-v2*) warn "$id" "has the CPU type '${cpu:-default}', which hides AVX2 and makes drawing slow. If it need not move to other kinds of nodes while running:
-  qm set $id --cpu host" ;;
-    esac
-    [[ $(setting ostype) == win* ]] || return 0
-    echo "Tip: Windows draws only about 40 pictures per second for this console. Slipstream's Windows host in the machine is much faster."
+    [[ $(setting ostype) != win* ]] || check_windows "$id"
+    [ "$found" -gt 0 ] || good "Nothing to improve."
+}
+
+check_windows() {
+    local id=$1
+    tell Tip "Windows draws only about 40 pictures per second for this console. Slipstream's Windows host in the machine is much faster."
     case $vga in *virtio*) ;; *) return 0 ;; esac
     # Encoded, as this passes through two command lines. Older drivers call the service VioGpuSrv.
     query=$(iconv -t UTF-16LE <<'EOF' | base64 -w0
@@ -66,53 +109,61 @@ EOF
     )
     guest=$(timeout 30 qm guest exec "$id" --timeout 20 -- powershell -NoProfile -EncodedCommand "$query" 2>/dev/null) || guest=
     if [[ $guest != *driver=* ]]; then
-        echo "Tip: once machine $id runs with the QEMU guest agent, 'slip-proxmox check $id' can look at its display driver too."
+        tell Tip "Once the machine runs with the QEMU guest agent, this can look at its display driver too:" "slip-proxmox check $id"
         return 0
     fi
     if [[ $guest == *driver=False* ]]; then
-        warn "$id" "lacks the VirtIO-GPU driver. Install it from the virtio-win disk."
+        tell Warning "The VirtIO-GPU driver is missing. Install it from the virtio-win disk."
         return 0
     fi
-    [[ $guest != *pointer=False* ]] || warn "$id" "paints the mouse pointer into the picture, where it lags."
-    [[ $guest != *resize=False* ]] || warn "$id" "does not run the VirtIO-GPU resolution service, so its screen does not follow the viewer's window."
-    [[ $guest != *=False* ]] || echo "  How to change this: https://andyjsmith.github.io/slipstream/host/proxmox/#windows-vms"
+    local how="https://andyjsmith.github.io/slipstream/host/proxmox/#windows-vms"
+    [[ $guest != *pointer=False* ]] || tell Warning "The mouse pointer is painted into the picture, where it lags. How to change this:" "$how"
+    [[ $guest != *resize=False* ]] || tell Warning "The VirtIO-GPU resolution service does not run, so the screen does not follow the viewer's window. How to change this:" "$how"
 }
 
 action=${1:-}
 [ $# -gt 0 ] && shift
 [ "$action" = -h ] || [ "$action" = --help ] && usage
-command -v qm > /dev/null || { echo "This is not a Proxmox node." >&2; exit 1; }
+command -v qm > /dev/null || fail "This is not a Proxmox node."
 case $action in
 on)
     [ "${1:-}" = --no-sound ] && { sound=; shift; }
     [ $# -gt 0 ] || usage 1
     for id; do
         vga=$(qm config "$id" | sed -n 's/^vga: //p')
-        case $vga in *virtio-gl*) echo "Machine $id has the display VirGL GPU, whose pictures cannot be shared. VirtIO-GPU works." >&2; exit 1 ;; esac
+        case $vga in *virtio-gl*) fail "Machine $id has the display VirGL GPU, whose pictures cannot be shared. VirtIO-GPU works." ;; esac
         old=$(others "$id")
-        qm set "$id" --args "${old:+$old }$display$sound"
+        qm set "$id" --args "${old:+$old }$display$sound" > /dev/null
         check "$id"
-        [ "$(qm status "$id")" = "status: stopped" ] || echo "Machine $id has to be shut down and started once."
+        good "Slipstream is on."
+        [ "$(qm status "$id")" = "status: stopped" ] || echo "  ${yellow}${bold}Next:${plain} shut the machine down and start it again. Restarting from inside is not enough."
     done
     ;;
 off)
     [ $# -gt 0 ] || usage 1
     for id; do
         old=$(others "$id")
-        if [ -n "$old" ]; then qm set "$id" --args "$old"; else qm set "$id" --delete args; fi
+        if [ -n "$old" ]; then qm set "$id" --args "$old" > /dev/null; else qm set "$id" --delete args > /dev/null; fi
+        heading "$id"
+        good "Slipstream is off, from the next start on."
     done
     ;;
 check)
+    [ "${1:-}" = --for-viewer ] && { for_viewer=1; shift; }
     [ $# -gt 0 ] || usage 1
     for id; do check "$id"; done
     ;;
 status)
+    printf "$bold%-8s %-10s %-25s %s$plain\n" VMID STATE NAME SLIPSTREAM
     qm list | awk 'NR > 1 { print $1, $3, $2 }' | while read -r id state name; do
+        color=$dim
         if ! qm config "$id" | grep -q '^args: .*-display dbus,p2p=yes'; then ready="off"
-        elif [ "$state" != running ]; then ready="on"
-        elif tr '\0' ' ' < "/proc/$(cat "/run/qemu-server/$id.pid")/cmdline" | grep -q -- '-display dbus,p2p=yes'; then ready="on, ready"
-        else ready="on after the next start"; fi
-        printf '%-8s %-10s %-25s %s\n' "$id" "$state" "$name" "$ready"
+        elif [ "$state" != running ]; then ready="on" color=$cyan
+        elif tr '\0' ' ' < "/proc/$(cat "/run/qemu-server/$id.pid")/cmdline" | grep -q -- '-display dbus,p2p=yes'; then ready="on, ready" color=$green
+        else ready="on after the next start" color=$yellow; fi
+        tint=$dim
+        [ "$state" != running ] || tint=$green
+        printf "%-8s $tint%-10s$plain %-25s $color%s$plain\n" "$id" "$state" "$name" "$ready"
     done
     ;;
 *) usage 1 ;;

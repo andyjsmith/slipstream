@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 6. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 7. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
@@ -20,10 +20,10 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/6` | Protocol version 6 |
+| `slip/7` | Protocol version 7 |
 | `slip-version` | Fallback if there is no common version |
 
-If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `6 0.3.0`. This mechanism stays the same in all protocol versions.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `7 0.4.0`. This mechanism stays the same in all protocol versions.
 
 ## Message encoding
 
@@ -101,6 +101,10 @@ The client can send `Settings` and `Screens` at any time. The host does not conf
 - **Cursor**: a BGRA image with premultiplied alpha, or no image if the cursor is hidden. The position is not sent.
 - **Clipboard**: text, in both directions.
 
+## Warnings
+
+The host can send `Warnings` about settings that make the desktop slow or limit it, for example the display type of a VM. `fix` is the command that changes the setting on the host, or empty. Each message replaces the previous list. A client can ignore them.
+
 ## Devices
 
 The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
@@ -119,7 +123,7 @@ The host sends `Accepts` after `Welcome`. The client sends `Offer` after that an
 | 3 | Error | Reconnect |
 | 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
 | 5 | Access is no longer allowed | Show the reason and stop |
-| 6 | No common protocol version. The reason contains the host's version, such as `6 0.3.0` | Show which side to update |
+| 6 | No common protocol version. The reason contains the host's version, such as `7 0.4.0` | Show which side to update |
 
 If the connection is lost without a close code, reconnect with the same credentials.
 
@@ -131,7 +135,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | u32 | 6 |
+| `version` | u32 | 7 |
 | `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
@@ -150,6 +154,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 5 | `Clipboard` | text |
 | 6 | `Microphone` | bool, whether a program records. |
 | 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool. |
+| 8 | `Warnings` | [`Warning`]: `text` text, `fix` text |
 
 ### ClientMsg (client)
 

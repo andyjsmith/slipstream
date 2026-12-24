@@ -27,7 +27,7 @@ Accounts without a password cannot log in.
 
 Windows hosts and hosts started manually also accept a **pairing key** instead of an account. Pass it with `--key` on the [command line](/slipstream/viewer/command-line/). The Linux service does not accept pairing keys.
 
-The viewer saves the addresses and user names you have used. To remove an entry and its saved password, select the **×** next to it.
+The viewer saves the addresses and user names you have used. To remove an entry, select the **×** next to it. This also deletes the saved password, unless another VM on the same host is still in the list.
 
 ### Saved passwords
 
@@ -41,6 +41,8 @@ Select **Save password** to log in without typing the password next time. The vi
 | Other Linux desktops | Any program with the Secret Service interface, such as GNOME Keyring or KeePassXC |
 
 If the store is locked, your system asks for its password. If Linux has no password store, which is common with window managers such as Sway, the viewer shows a message and does not save the password.
+
+All VMs on a Proxmox node share one saved password for each user name.
 
 To delete a saved password, clear **Save password** and connect. Passwords from the command line are not saved.
 

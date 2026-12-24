@@ -21,6 +21,8 @@ Shut down the VM and start it again. A reboot from inside the VM is not enough, 
 
 `slip-proxmox on` warns about settings that make the console slow or awkward. To check them again later, run `slip-proxmox check 101`.
 
+The viewer also shows a warning sign in its toolbar if the VM's display type, clipboard setting, or CPU type limits the console. Select it to see the details and the commands that change the settings. The viewer checks the settings the VM was started with. `slip-proxmox check` also looks at the mouse and, for Windows, at the display driver.
+
 To list the VMs and their status, run `slip-proxmox status`. To disable Slipstream for a VM, run `slip-proxmox off 101`.
 
 If the Proxmox firewall is enabled, allow UDP port 47800 on the node.
@@ -49,7 +51,7 @@ Each VM accepts one viewer at a time. A new viewer replaces the current one.
 
 | Display | Maximum frame rate | Resizes with the viewer |
 | --- | --- | --- |
-| VirtIO-GPU (`virtio`) | The viewer's setting. About 40 FPS with Windows | Yes, with a guest driver. See [Windows VMs](#windows-vms) |
+| VirtIO-GPU (`virtio`) | The VM's [refresh rate](#frame-rate-on-linux), often 60 or 75 Hz. About 40 FPS with Windows | Yes, with a guest driver. See [Windows VMs](#windows-vms) |
 | Standard VGA, SPICE (`qxl`), and other types | 33 FPS | No |
 | VirGL (`virtio-gl`) | Not supported | Not supported |
 
@@ -62,6 +64,18 @@ qm set 101 --vga virtio,clipboard=vnc
 - **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing.
 
 - **Mouse**: keep Proxmox's USB tablet on. Proxmox leaves it out with SPICE displays. Slipstream then adds one while it is in use.
+
+### Frame rate on Linux
+
+With recent kernels, such as 6.19 in Fedora 44, a VM with VirtIO-GPU draws at the refresh rate of its virtual monitor. That is 60 or 75 Hz by default, whatever the viewer's setting. The host inside the VM does not have this limit, because it creates its own display.
+
+To add a faster mode, add this kernel parameter in the VM and restart it. Then select the mode in the VM's display settings, and turn off *Fit the desktop to this window* in the viewer:
+
+```
+video=Virtual-1:1920x1080@144
+```
+
+In a test with full-screen changes at 1080p in Fedora 44, the viewer received 60 FPS in the 60 Hz mode and 143 FPS in the 144 Hz mode.
 
 ### Windows VMs
 
@@ -118,7 +132,7 @@ Updating the package disconnects all viewers. Running VMs are not affected.
 ## Limitations
 
 - Live migration ends the connection. Reconnect to the new node. This and multi-node clusters are not tested.
-- The microphone, printers, USB devices, and file transfer are not supported, so the viewer does not show their settings. For the microphone, printers, and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
+- The microphone, printers, USB devices, and file transfer are not supported, so their settings are grayed out in the viewer. For the microphone, printers, and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
 - Only one screen is supported.
 - Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, and resizing were also tested with a Windows 10 VM in QEMU outside Proxmox. The package should also install on Proxmox VE 8.
 

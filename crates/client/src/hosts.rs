@@ -16,6 +16,11 @@ pub struct Hosts(pub Vec<Known>);
 const FILE: &str = "hosts.txt";
 const MOST: usize = 200;
 
+/// The host in an address, without the virtual machine. All machines there share its identity and its accounts.
+pub fn host_of(address: &str) -> String {
+    plain(slip_proto::split_machine(address).0)
+}
+
 /// The same host may be written in several ways.
 pub fn plain(address: &str) -> String {
     let (a, machine) = slip_proto::split_machine(address);
@@ -56,11 +61,15 @@ impl Hosts {
         self.0.iter().find(|k| k.address == a)
     }
 
-    /// How to recognize a host. All virtual machines on it share its identity.
+    /// This address, or else another on the same host: the latest one used.
+    pub fn nearest(&self, address: &str) -> Option<&Known> {
+        let a = host_of(address);
+        self.find(address).or_else(|| self.0.iter().find(|k| host_of(&k.address) == a))
+    }
+
+    /// How to recognize a host.
     pub fn fingerprint(&self, address: &str) -> Option<[u8; 32]> {
-        let host = |a: &str| plain(slip_proto::split_machine(a).0);
-        let a = host(address);
-        self.find(address).or_else(|| self.0.iter().find(|k| host(&k.address) == a)).map(|k| k.fingerprint)
+        self.nearest(address).map(|k| k.fingerprint)
     }
 
     /// Notes a host as the latest one used, and saves.
@@ -98,6 +107,7 @@ mod tests {
         assert_eq!(h.fingerprint("NODE/102"), Some([7; 32]));
         assert_eq!(h.fingerprint("node:1/101"), None);
         assert!(h.find("node/102").is_none());
+        assert_eq!(h.nearest("node/102").map(|k| k.user.as_str()), Some("ann"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::{hosts::{self, Hosts}, microphone, print, sound, usb};
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::{Frame, quinn::{Connection, ConnectionError, RecvStream, SendStream}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
-use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, PrintJob, ServerMsg, Settings, StreamInfo, MAX_DOCUMENT, MAX_SCREENS};
+use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, PrintJob, ServerMsg, Settings, StreamInfo, Warning, MAX_DOCUMENT, MAX_SCREENS};
 use std::{
     net::SocketAddr,
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, Mutex, MutexGuard},
@@ -58,6 +58,8 @@ pub enum Event {
     Clipboard(String),
     /// Which devices the host can use.
     Accepts(Accepts),
+    /// What makes the desktop slow or awkward, in place of what was said before.
+    Warnings(Vec<Warning>),
     /// A program there started or stopped to record from the microphone.
     Recording(bool),
     /// Something about a device went wrong, or a document arrived.
@@ -370,6 +372,7 @@ impl Run {
                     ServerMsg::Cursor(c) => emit(Event::Cursor(c)),
                     ServerMsg::Clipboard(t) if shared.clipboard.load(Relaxed) => emit(Event::Clipboard(t)),
                     ServerMsg::Accepts(a) => emit(Event::Accepts(a)),
+                    ServerMsg::Warnings(w) => emit(Event::Warnings(w)),
                     ServerMsg::Microphone(on) => {
                         let on = on && shared.offers.microphone.load(Relaxed);
                         *lock(&recording) = on.then(|| microphone::start(conn.clone(), shared.offers.microphone.clone()));
@@ -482,7 +485,7 @@ async fn document(mut tx: SendStream, mut rx: RecvStream, to: print::To, emit: &
 
 /// Finds the host and calls all its addresses, a moment apart. The first that answers is taken.
 async fn reach(address: &str, known: Option<[u8; 32]>) -> Result<Dialed> {
-    let name = hosts::plain(slip_proto::split_machine(address).0);
+    let name = hosts::host_of(address);
     if name.is_empty() {
         bail!("no address given");
     }

@@ -254,7 +254,7 @@ func login(ctx context.Context, qc *quic.Conn, h hello) (*Conn, *handoff, error)
 }
 
 // versionMismatch explains that the host has another protocol version. about
-// is what the host said: its protocol and release, such as "6 0.3.0".
+// is what the host said: its protocol and release, such as "7 0.4.0".
 func versionMismatch(about string) string {
 	theirs := "another protocol version"
 	if f := strings.Fields(about); len(f) >= 2 && len(f[0]) <= 5 && len(f[1]) <= 40 {

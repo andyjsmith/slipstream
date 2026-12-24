@@ -274,7 +274,7 @@ func TestServe(t *testing.T) {
 		got = append(got, msg[pictureHeader:]...)
 		done = msg[5] == pictureEnd
 	}
-	if string(control[0]) != "\x00"+`{"protocol":6}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
+	if string(control[0]) != "\x00"+`{"protocol":7}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
 		t.Errorf("control messages: %q", control)
 	}
 	if !bytes.Equal(got, picture) {
