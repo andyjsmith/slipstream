@@ -21,7 +21,7 @@ Shut down the VM and start it again. A reboot from inside the VM is not enough, 
 
 `slip-proxmox on` warns about settings that make the console slow or awkward. To check them again later, run `slip-proxmox check 101`.
 
-The viewer also shows a warning sign in its toolbar if the VM's display type, clipboard setting, or CPU type limits the console. Select it to see the details and the commands that change the settings. The viewer checks the settings the VM was started with. `slip-proxmox check` also looks at the mouse and, for Windows, at the display driver.
+The viewer also shows a warning sign in its toolbar if the VM's display type, clipboard setting, or CPU type limits the console. Select it to see the details and the commands that change the settings. The viewer checks the settings the VM was started with. `slip-proxmox check` also looks at the mouse and, for Windows, at Fast Startup and the display driver.
 
 To list the VMs and their status, run `slip-proxmox status`. To disable Slipstream for a VM, run `slip-proxmox off 101`.
 
@@ -51,7 +51,7 @@ Each VM accepts one viewer at a time. A new viewer replaces the current one.
 
 | Display | Maximum frame rate | Resizes with the viewer |
 | --- | --- | --- |
-| VirtIO-GPU (`virtio`) | The VM's [refresh rate](#frame-rate-on-linux), often 60 or 75 Hz. About 40 FPS with Windows | Yes, with a guest driver. See [Windows VMs](#windows-vms) |
+| VirtIO-GPU (`virtio`) | The VM's [refresh rate](#frame-rate-on-linux), often 60 or 75 Hz. At most about 60 FPS with [Windows](#windows-vms) | Yes, with a guest driver. See [Windows VMs](#windows-vms) |
 | Standard VGA, SPICE (`qxl`), and other types | 33 FPS | No |
 | VirGL (`virtio-gl`) | Not supported | Not supported |
 
@@ -79,7 +79,13 @@ In a test with full-screen changes at 1080p in Fedora 44, the viewer received 60
 
 ### Windows VMs
 
-For daily use, install the [Windows host](/slipstream/host/windows/) inside the VM. In the console, Windows draws only about 40 FPS, even if the VM has CPU time left.
+For daily use, install the [Windows host](/slipstream/host/windows/) inside the VM. The console is limited to about 60 FPS, and there is no way to select a faster mode: the VirtIO-GPU driver does not report a refresh rate, so Windows uses a timer with 64 Hz.
+
+**Fast Startup.** If Windows is shut down and started with Fast Startup, which is on by default, this timer misses many ticks. In a test in Windows 11, the viewer then received 39 FPS, and 57 FPS without Fast Startup. Restarting Windows also helps, but only until the next shutdown. To turn Fast Startup off, run this in the VM as administrator, then shut the VM down and start it again:
+
+```powershell
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f
+```
 
 The VirtIO-GPU driver needs two more settings. Run these commands in the VM, in PowerShell as administrator.
 

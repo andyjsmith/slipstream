@@ -95,11 +95,13 @@ check() {
 
 check_windows() {
     local id=$1
-    tell Tip "Windows draws only about 40 pictures per second for this console. Slipstream's Windows host in the machine is much faster."
+    tell Tip "Windows draws at most about 60 pictures per second for this console. Slipstream's Windows host in the machine is much faster."
     case $vga in *virtio*) ;; *) return 0 ;; esac
     # Encoded, as this passes through two command lines. Older drivers call the service VioGpuSrv.
     query=$(iconv -t UTF-16LE <<'EOF' | base64 -w0
 $ProgressPreference = 'SilentlyContinue'
+$p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power', 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ea 0
+'fullstart=' + !(($p.HiberbootEnabled -contains 1) -and ($p.HibernateEnabled -notcontains 0))
 $c = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ea 0 |
     % { Get-ItemProperty $_.PSPath -ea 0 } | ? { $_.DriverDesc -match 'VirtIO GPU' }
 'driver=' + [bool]$c
@@ -109,14 +111,15 @@ EOF
     )
     guest=$(timeout 30 qm guest exec "$id" --timeout 20 -- powershell -NoProfile -EncodedCommand "$query" 2>/dev/null) || guest=
     if [[ $guest != *driver=* ]]; then
-        tell Tip "Once the machine runs with the QEMU guest agent, this can look at its display driver too:" "slip-proxmox check $id"
+        tell Tip "Once the machine runs with the QEMU guest agent, this can look inside it too:" "slip-proxmox check $id"
         return 0
     fi
+    local how="https://andyjsmith.github.io/slipstream/host/proxmox/#windows-vms"
+    [[ $guest != *fullstart=False* ]] || tell Warning "Fast Startup is on. Once the machine was shut down and started again, Windows draws only about 40 pictures per second. How to change this:" "$how"
     if [[ $guest == *driver=False* ]]; then
         tell Warning "The VirtIO-GPU driver is missing. Install it from the virtio-win disk."
         return 0
     fi
-    local how="https://andyjsmith.github.io/slipstream/host/proxmox/#windows-vms"
     [[ $guest != *pointer=False* ]] || tell Warning "The mouse pointer is painted into the picture, where it lags. How to change this:" "$how"
     [[ $guest != *resize=False* ]] || tell Warning "The VirtIO-GPU resolution service does not run, so the screen does not follow the viewer's window. How to change this:" "$how"
 }
