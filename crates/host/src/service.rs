@@ -303,12 +303,12 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
         // It is root who runs these, so there is just one for all users of a machine.
         let dir = Path::new(RUN).join(format!("machine-{machine}"));
         let begin = {
-            let dir = dir.clone();
+            let (dir, more) = (dir.clone(), args.passed_on());
             move || -> Result<Child> {
                 prepare(&dir, 0, 0)?;
                 let log = std::fs::File::create(dir.join("log"))?;
                 let mut c = Command::new(std::env::current_exe()?);
-                c.arg("--qemu").arg(&socket).arg("--inner").arg(dir.join("host"));
+                c.arg("--qemu").arg(&socket).arg("--inner").arg(dir.join("host")).args(more);
                 Ok(c.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?)
             }
         };

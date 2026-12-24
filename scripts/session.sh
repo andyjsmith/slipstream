@@ -41,6 +41,10 @@ if [ -z "$DESKTOP" ]; then
   fi
 fi
 case $DESKTOP in lxde) DESKTOP=LXDE ;; kde-x11) DESKTOP=plasmax11 ;; esac
+# What KDE and GNOME call their Wayland sessions. These two do not run inside an X11 screen like the others.
+if [ ! -r "/usr/share/xsessions/$DESKTOP.desktop" ]; then
+  case $DESKTOP in plasma|plasmawayland) DESKTOP=kde ;; ubuntu|ubuntu-wayland|gnome-wayland) DESKTOP=gnome ;; esac
+fi
 # On Wayland, Plasma 5 gives others no input. On X11 it works, and there its session has another name.
 if [ "$DESKTOP" = kde ] && have kwin_wayland && ldd "$(command -v kwin_wayland)" 2>/dev/null | grep -q libKF5; then DESKTOP=plasmax11; fi
 if [ "$DESKTOP" = plasmax11 ] && [ ! -r /usr/share/xsessions/plasmax11.desktop ] && [ -r /usr/share/xsessions/plasma.desktop ]; then DESKTOP=plasma; fi
@@ -140,6 +144,9 @@ if [ -z "${SLIP_IN_SESSION:-}" ]; then
     open+=("$f")
   done
   export SLIP_USER_SESSION=
+  # A desktop that is open already has started the user's programs.
+  export SLIP_AUTOSTART=1
+  if [ ${#open[@]} != 0 ] || XDG_RUNTIME_DIR=$user_dir systemctl --user is-active -q graphical-session.target 2>/dev/null; then SLIP_AUTOSTART=; fi
   if [ -z "${SLIP_ISOLATED:-}" ] && [ ${#swap[@]} = 0 ] && [ -S "$user_dir/bus" ] && [ ${#open[@]} = 0 ] &&
     XDG_RUNTIME_DIR=$user_dir systemctl --user show-environment >/dev/null 2>&1 &&
     ! XDG_RUNTIME_DIR=$user_dir systemctl --user is-active -q graphical-session.target; then
@@ -214,6 +221,42 @@ wait_wayland() {
   [ -S "$XDG_RUNTIME_DIR/$SOCKET" ] || { echo "$1 did not start:" >&2; tail -20 "$LOGS/$1" >&2; exit 1; }
   export WAYLAND_DISPLAY=$SOCKET
   sleep 1
+}
+# The programs that the user or the system wants in every session. KDE and GNOME leave them to systemd, which cannot start
+# them in a session apart from its own. The other desktops do this themselves. The rules are those of systemd.
+autostart() {
+  [ -n "$SLIP_AUTOSTART" ] && [ -z "${SLIP_APP:-}" ] && have gio || return 0
+  local dirs dir f name seen=' ' only not try condition schema key
+  entry() { awk -v key="$1" '/^\[/ { on = $0 == "[Desktop Entry]" } on && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$f"; }
+  # Whether one of these names, separated by semicolons, is this desktop's.
+  names_us() { local n; for n in ${1//;/ }; do [[ ":$XDG_CURRENT_DESKTOP:" != *":$n:"* ]] || return 0; done; return 1; }
+  IFS=: read -ra dirs <<<"${XDG_CONFIG_HOME:-$HOME/.config}:${XDG_CONFIG_DIRS:-/etc/xdg}"
+  for dir in "${dirs[@]}"; do
+    for f in "$dir"/autostart/*.desktop; do
+      name=${f##*/}
+      # The user's own file of the same name replaces the system's.
+      if [ ! -r "$f" ] || [[ $seen == *" $name "* ]]; then continue; fi
+      seen+="$name "
+      if [ "$(entry Hidden)" = true ] || [ "$(entry X-GNOME-Autostart-enabled)" = false ]; then continue; fi
+      # Parts of the desktop itself.
+      if [ "$(entry X-systemd-skip)" = true ] || [ "$(entry X-GNOME-HiddenUnderSystemd)" = true ] ||
+        [ -n "$(entry X-GNOME-Autostart-Phase)" ]; then continue; fi
+      only=$(entry OnlyShowIn) not=$(entry NotShowIn) try=$(entry TryExec)
+      if [ -n "$only" ] && ! names_us "$only"; then continue; fi
+      if names_us "$not"; then continue; fi
+      if [ -n "$try" ] && ! have "$try"; then continue; fi
+      condition=$(entry AutostartCondition)
+      case $condition in
+        "GSettings "*) read -r _ schema key <<<"$condition"; [ "$(gsettings get "$schema" "$key" 2>/dev/null)" = true ] || continue ;;
+        "if-exists "*) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/${condition#* }" ] || continue ;;
+        "unless-exists "*) [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/${condition#* }" ] || continue ;;
+      esac
+      condition=$(entry X-KDE-autostart-condition)
+      if [ -n "$condition" ] && have kde-systemd-start-condition && ! kde-systemd-start-condition --condition "$condition"; then continue; fi
+      echo "starting $name"
+      gio launch "$f" &
+    done
+  done
 }
 # Programs started through the session bus must find the display too.
 share_env() {
@@ -342,6 +385,8 @@ case $DESKTOP in
     if [ -z "${SLIP_APP:-}" ] && have plasmashell; then
       kbuildsycoca6 >"$LOGS/sycoca" 2>&1 || true
       start plasmashell plasmashell
+      # Programs look for the panel's tray only once.
+      (gdbus wait --session --timeout 10 org.kde.StatusNotifierWatcher; autostart) >"$LOGS/autostart" 2>&1 &
     fi ;;
   gnome)
     # No screen yet: the host adds a virtual one of the size the viewer wants.
@@ -358,7 +403,8 @@ case $DESKTOP in
     done
     for d in /usr/libexec/gsd-xsettings /usr/libexec/gsd-media-keys /usr/libexec/gsd-color; do
       if [ -z "${SLIP_APP:-}" ] && [ -x "$d" ]; then start "${d##*/}" "$d"; fi
-    done ;;
+    done
+    autostart >"$LOGS/autostart" 2>&1 ;;
   *)
     for p in Xvfb xauth mcookie; do have $p || { echo "$p is needed for X11 desktops" >&2; exit 1; }; done
     start_x

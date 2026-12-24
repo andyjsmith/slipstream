@@ -70,6 +70,10 @@ Users can override it in `~/.config/slip-host/desktop`.
 
 Valid names are `kde`, `gnome`, `xfce`, `mate`, `lxde`, `lxqt`, `cinnamon`, `cosmic`, `sway`, `labwc`, `niri`, and the name of any `.desktop` file in the two folders above, without the extension. The change applies to new sessions only.
 
+### Autostart programs
+
+New sessions start the user's autostart programs, from `~/.config/autostart` and `/etc/xdg/autostart`. If the user already has another desktop open on the host, KDE and GNOME sessions do not start them a second time.
+
 ### End a session
 
 Log out of the desktop to end the session. You can also run this command in a terminal inside the session:

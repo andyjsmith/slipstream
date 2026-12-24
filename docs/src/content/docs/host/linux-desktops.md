@@ -100,7 +100,7 @@ These desktops do not support virtual screens that can be captured. Slipstream r
 
 If the user has no other session, the Slipstream session uses the user's normal systemd services, D-Bus session bus, and audio server. Snaps and Flatpaks work.
 
-If the user already has another session, the Slipstream session runs isolated with its own D-Bus session bus and audio server. In this case:
+If the user already has another session, the Slipstream session runs isolated with its own D-Bus session bus and audio server. KDE on a VM without 3D acceleration always runs this way. In this case:
 
 - Snaps and Flatpaks may not start.
 - Applications that allow one instance per user, such as Firefox with the same profile, may show an error.

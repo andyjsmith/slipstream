@@ -19,6 +19,12 @@ Each user's session has its own log while the service is running. Replace `1000`
 sudo cat /run/slipstream/1000/log
 ```
 
+On a Proxmox node, each VM has its own log. Replace `101` with the VM ID:
+
+```bash
+cat /run/slipstream/machine-101/log
+```
+
 Logs from desktop components, such as `kwin` and `gnome-shell`, are available while the session is running:
 
 ```bash
