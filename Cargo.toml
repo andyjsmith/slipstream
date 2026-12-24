@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/proto", "crates/net", "crates/client", "crates/capi", "crates/host", "crates/probe", "crates/viewer", "crates/clipboard", "crates/secrets", "crates/gnome-gl", "crates/smithay-gl"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Slipstream remote desktop"
