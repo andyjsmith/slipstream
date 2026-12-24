@@ -37,5 +37,5 @@ In approximate order of priority:
 - Hardware video decoding on Linux
 - USB passthrough with real devices, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
-- Windows guests with the Proxmox console
+- Windows 11 guests with the Proxmox console
 - Proxmox clusters and Proxmox VE 8

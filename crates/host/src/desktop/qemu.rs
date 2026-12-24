@@ -187,11 +187,25 @@ struct GameMouse {
     /// The tablet, which gets its place back afterward.
     tablet: Option<u64>,
     plugged: bool,
+    gave_tablet: bool,
 }
 
 impl GameMouse {
     fn mice(qmp: &mut Qmp) -> Result<serde_json::Value> {
         Ok(serde_json::from_str::<serde_json::Value>(&qmp.command(r#"{"execute":"query-mice"}"#, None)?)?["return"].take())
+    }
+
+    /// Proxmox gives machines with a SPICE display no tablet. Their PS/2 mouse knows no places, so the pointer would drift.
+    fn tablet(&mut self) -> Result<()> {
+        let mut qmp = Qmp::open(&self.control)?;
+        if mouse(&Self::mice(&mut qmp)?, |m| m["name"] == USB_TABLET).is_none() {
+            qmp.command(r#"{"execute":"device_add","arguments":{"driver":"usb-tablet","id":"slipstream-tablet"}}"#, None)?;
+            self.gave_tablet = true;
+        } else {
+            // One that was left behind goes at the end as well.
+            self.gave_tablet = qmp.command(r#"{"execute":"qom-list","arguments":{"path":"/machine/peripheral"}}"#, None)?.contains("slipstream-tablet");
+        }
+        Ok(())
     }
 
     fn choose(qmp: &mut Qmp, n: u64) -> Result<()> {
@@ -225,6 +239,9 @@ impl GameMouse {
         if std::mem::take(&mut self.plugged) {
             Qmp::open(&self.control)?.command(r#"{"execute":"device_del","arguments":{"id":"slipstream-mouse"}}"#, None)?;
         }
+        if std::mem::take(&mut self.gave_tablet) {
+            Qmp::open(&self.control)?.command(r#"{"execute":"device_del","arguments":{"id":"slipstream-tablet"}}"#, None)?;
+        }
         paused
     }
 }
@@ -236,20 +253,22 @@ impl Drop for GameMouse {
 }
 
 const USB_MOUSE: &str = "QEMU HID Mouse";
+const USB_TABLET: &str = "QEMU HID Tablet";
 
 fn mouse(mice: &serde_json::Value, wanted: impl Fn(&serde_json::Value) -> bool) -> Option<u64> {
     mice.as_array()?.iter().find(|m| wanted(m))?["index"].as_u64()
 }
 
 /// The part that changes the mouse, as a process of its own. On Proxmox that takes root, while the one that listens to
-/// viewers has given up root's rights by then. It does what the three words it knows say, and tidies up at the end.
+/// viewers has given up root's rights by then. It does what the four words it knows say, and tidies up at the end.
 pub fn game_mouse(control: &Path) -> Result<()> {
     // It ends with its input, after which there is something left to do.
     // SAFETY: plain system calls.
     unsafe { let _ = [libc::SIGTERM, libc::SIGINT].map(|n| libc::signal(n, libc::SIG_IGN)); };
-    let mut mouse = GameMouse { control: control.to_owned(), tablet: None, plugged: false };
+    let mut mouse = GameMouse { control: control.to_owned(), tablet: None, plugged: false, gave_tablet: false };
     for word in std::io::stdin().lines() {
         let done = match word?.as_str() {
+            "tablet" => mouse.tablet(),
             "start" => mouse.start(),
             "pause" => mouse.pause(),
             "end" => mouse.end(),
@@ -522,7 +541,9 @@ impl Picture {
             }
             "MouseSet" => {
                 let (_, _, on): (i32, i32, i32) = body.deserialize()?;
-                self.cursor_changed |= self.hidden != (on == 0);
+                // Without a pointer of its own the machine paints it into the picture, as VirtIO's Windows driver does. That
+                // it is hidden then says nothing, and least of all that a game wants the mouse for itself.
+                self.cursor_changed |= self.hidden != (on == 0) && self.cursor.is_some();
                 self.hidden = on == 0;
             }
             "CursorDefine" => {
@@ -642,6 +663,7 @@ async fn input(
     let (mut absolute, mut asked) = (true, None::<Instant>);
     let helper = Arc::new(Mutex::new(helper));
     let (mut game, mut tried) = (false, None::<Instant>);
+    change(&helper, "tablet").await;
     while let Some(msg) = rx.recv().await {
         match msg {
             ClientMsg::MouseMotion { dx, dy } => {

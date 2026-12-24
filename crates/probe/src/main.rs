@@ -236,7 +236,7 @@ async fn main() -> Result<()> {
     let end = tokio::time::Instant::now() + Duration::from_secs_f32(a.seconds);
     // The first second holds the opening keyframe and the start of the drag.
     let warm = Instant::now() + Duration::from_secs(1);
-    let (mut count, mut bytes, mut keys, mut cursors) = (0u32, 0usize, 0u32, 0u32);
+    let (mut count, mut bytes, mut keys, mut cursors, mut hidden) = (0u32, 0usize, 0u32, 0u32, 0u32);
     let (mut gaps, mut host, mut last) = (vec![], vec![], None::<Instant>);
     loop {
         tokio::select! {
@@ -256,6 +256,7 @@ async fn main() -> Result<()> {
                 let msg = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))?;
                 match msg {
                     ServerMsg::Cursor(Some(_)) => cursors += 1,
+                    ServerMsg::Cursor(None) => hidden += 1,
                     ServerMsg::Clipboard(t) => println!("copied on the desktop: {} bytes, {:?}", t.len(), t.chars().take(60).collect::<String>()),
                     _ => {}
                 }
@@ -316,7 +317,7 @@ async fn main() -> Result<()> {
         format!("p50 {:.1} p95 {:.1} p99 {:.1} max {:.1}", q(50), q(95), q(99), q(100))
     };
     println!(
-        "fps {:.1} | gap ms {} | drawn-to-sent ms {} | {:.1} Mbps | keyframes {keys} | cursor shapes {cursors} | rtt {:.1} ms",
+        "fps {:.1} | gap ms {} | drawn-to-sent ms {} | {:.1} Mbps | keyframes {keys} | cursor shapes {cursors}, hidden {hidden} | rtt {:.1} ms",
         count as f32 / secs, stat(&mut gaps), stat(&mut host), bytes as f32 * 8e-6 / secs, client.conn.rtt().as_secs_f32() * 1e3,
     );
     println!(
