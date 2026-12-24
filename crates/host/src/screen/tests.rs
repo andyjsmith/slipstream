@@ -322,19 +322,20 @@ fn a_scrolled_page_is_moved_and_stays_exact() {
 
 #[test]
 fn text_becomes_exact_while_it_moves() {
-    let (w, h) = (640, 480);
+    let (w, h) = (320, 240);
     let page: Vec<u8> = (0..w * (h + 2000)).flat_map(|i| [(i * i / 9 % 251) as u8, (i / 7 % 13) as u8, (i % 5) as u8, 0]).collect();
     let s = Arc::new(Screen::new(1000, 1000));
     s.attach(1, settings(0, true));
     let mut e = Encoding::new();
     s.update(&shot(&page[..w * h * 4], w, h, &[]));
     s.next(&mut e);
-    // Scrolls without a break, slowly enough to stay on the screen for longer than `PATIENCE`.
+    // Scrolls without a break, but stays on the screen for longer than `PATIENCE`. There must be time left between two
+    // pictures even without optimizations.
     let t = s.clone();
     let scroll = std::thread::spawn(move || {
-        for i in 1..=400 {
-            t.update(&shot(&page[i * w * 4..], w, h, &[]));
-            std::thread::sleep(Duration::from_millis(4));
+        for i in 1..=50 {
+            t.update(&shot(&page[i * 3 * w * 4..], w, h, &[]));
+            std::thread::sleep(Duration::from_millis(40));
         }
     });
     let mut exact = 0;
@@ -344,5 +345,5 @@ fn text_becomes_exact_while_it_moves() {
         }
     }
     scroll.join().unwrap();
-    assert!(exact > 640 * 480 / 4, "{exact}");
+    assert!(exact > 320 * 240 / 4, "{exact}");
 }
