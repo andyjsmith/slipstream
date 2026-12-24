@@ -50,6 +50,7 @@ At 1080p on a VM with 4 CPUs and no GPU:
 See the documentation for the [architecture](https://andyjsmith.github.io/slipstream/technical/architecture/),
 [protocol](https://andyjsmith.github.io/slipstream/technical/protocol/),
 [library](https://andyjsmith.github.io/slipstream/technical/library/),
+[browser client](https://andyjsmith.github.io/slipstream/technical/web/),
 [build instructions](https://andyjsmith.github.io/slipstream/technical/building/) and
 [roadmap](https://andyjsmith.github.io/slipstream/project/roadmap/). Its source is in `docs/`.
 
@@ -57,6 +58,7 @@ See the documentation for the [architecture](https://andyjsmith.github.io/slipst
 
 - The host is licensed under [GPL-2.0-or-later](LICENSE-GPL), because it contains x264. This covers `crates/host`,
   `crates/gnome-gl`, `crates/smithay-gl`, `driver`, and `packaging/kwin-shaders`, which is adapted from KWin.
-- Everything else is licensed under the [MIT license](LICENSE-MIT), including the protocol, viewer, and libslipstream.
+- Everything else is licensed under the [MIT license](LICENSE-MIT), including the protocol, viewer, libslipstream, and the
+  browser client (`web`, `bridge`).
 - On Linux and macOS, the viewer and libslipstream contain FFmpeg's H.264 decoder, licensed under LGPL 2.1 or later.
   `docker/ffmpeg.sh` downloads and builds its source.

@@ -40,6 +40,7 @@ driver\build.ps1 -Out dist\display
 | `packaging/mac.sh` | macOS viewer |
 | `packaging/windows.sh` | Windows installers (requires NSIS) |
 | `packaging/library.sh` | libslipstream archives |
+| `packaging/web.sh` | Browser client, as an npm package (requires Node.js) |
 
 These scripts expect the tools and paths set up in `.github/workflows/ci.yml`. The workflow builds all packages for each change. Linux packages are built for the processor they are built on. The workflow uses GitHub's arm64 machines for the arm64 packages and for the Windows on Arm viewer.
 
@@ -52,6 +53,19 @@ scripts/dev.sh cargo test --workspace
 ```
 
 Tests that need a desktop are skipped if none is available.
+
+The browser client and its bridge have their own tests:
+
+```bash
+cd web && npm ci && npm test
+cd bridge && go test ./...
+```
+
+They compare their messages with `bridge/testdata/vectors.json`. After a protocol change, update that file, then adapt `bridge` and `web`:
+
+```bash
+UPDATE=1 cargo test -p slip-proto --test vectors
+```
 
 ## Demo environment
 

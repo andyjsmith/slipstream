@@ -5,7 +5,7 @@ description: Licenses of the Slipstream components.
 
 | Component | License |
 | --- | --- |
-| Viewer, protocol, network code, and [libslipstream](/slipstream/technical/library/) | [MIT](https://github.com/andyjsmith/slipstream/blob/main/LICENSE-MIT) |
+| Viewer, protocol, network code, [libslipstream](/slipstream/technical/library/), and [browser client](/slipstream/technical/web/) | [MIT](https://github.com/andyjsmith/slipstream/blob/main/LICENSE-MIT) |
 | Host, software rendering optimizations, `slip-session`, and the Windows display driver | [GPL-2.0-or-later](https://github.com/andyjsmith/slipstream/blob/main/LICENSE-GPL) |
 
 The host is licensed under the GPL because it contains the [x264](https://www.videolan.org/developers/x264.html) encoder. The shaders in `packaging/kwin-shaders` are adapted from KWin, which is also licensed under the GPL.

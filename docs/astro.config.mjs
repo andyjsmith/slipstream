@@ -37,7 +37,7 @@ export default defineConfig({
           label: 'Technical reference',
           items: [
             'technical/architecture', 'technical/protocol', 'technical/video', 'technical/linux', 'technical/software-rendering',
-            'technical/windows', 'technical/library', 'technical/building',
+            'technical/windows', 'technical/library', 'technical/web', 'technical/building',
           ],
         },
         { label: 'Project', items: ['project/roadmap', 'project/license'] },

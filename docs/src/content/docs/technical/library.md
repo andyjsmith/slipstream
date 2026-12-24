@@ -3,15 +3,16 @@ title: libslipstream
 description: Embed a remote desktop in another application, or start the viewer from it.
 ---
 
-There are three ways to integrate Slipstream into another application:
+There are four ways to integrate Slipstream into another application:
 
 | Method | You implement | Use for |
 | --- | --- | --- |
 | Start the viewer | A command | Management tools that open one window per host |
 | C library (`libslipstream`) | Rendering and input | Remote desktops embedded in your own window |
 | Rust crates | Rendering and input | Rust applications, custom decoders, command-line tools |
+| [Browser client](/slipstream/technical/web/) | A web server | Remote desktops in web applications |
 
-All three support Slipstream hosts and VM consoles on Proxmox.
+All of them support Slipstream hosts and VM consoles on Proxmox.
 
 ## Start the viewer
 

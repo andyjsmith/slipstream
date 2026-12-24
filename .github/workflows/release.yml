@@ -14,7 +14,10 @@ jobs:
       - name: The tag must match the version in Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/download-artifact@v8
-        with: { path: files, pattern: "{host-*,windows,viewer-*}", merge-multiple: true }
+        with: { path: files, pattern: "{host-*,windows,viewer-*,web}", merge-multiple: true }
       - run: cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes files/*
+        env: { GH_TOKEN: "${{ github.token }}" }
+      # Go finds the version of a module in a subfolder by a tag of its own.
+      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/bridge/$GITHUB_REF_NAME" -f "sha=$GITHUB_SHA"
         env: { GH_TOKEN: "${{ github.token }}" }

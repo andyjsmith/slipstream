@@ -5,7 +5,7 @@ description: Wire format reference for implementing a compatible client or host.
 
 This page describes protocol version 6. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
-To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/), which implements the protocol.
+To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
 ## Connection
 

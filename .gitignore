@@ -3,3 +3,4 @@ research/
 __pycache__/
 *.key
 dist/
+node_modules/

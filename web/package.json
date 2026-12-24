@@ -1,0 +1,36 @@
+{
+  "name": "slipstream-web",
+  "version": "0.0.0",
+  "description": "Shows a Slipstream remote desktop in the browser",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andyjsmith/slipstream.git",
+    "directory": "web"
+  },
+  "homepage": "https://andyjsmith.github.io/slipstream/technical/web/",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./worker.js": "./dist/worker.js"
+  },
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "check": "tsc",
+    "test": "esbuild test/client.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/client.test.mjs --log-level=warning && node node_modules/.tmp/client.test.mjs",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && sed -i.bak \"s/\\.ts'/.js'/\" dist/*.d.ts && rm dist/*.bak && esbuild src/index.ts src/worker.ts --bundle --format=esm --target=es2022 --outdir=dist --log-level=warning && cp node_modules/zstddec/LICENSE dist/LICENSE-ZSTDDEC"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "zstddec": "^0.3.4"
+  }
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Slipstream</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ccc; font: 14px system-ui; }
+  canvas { display: block; max-width: 100%; max-height: 100%; margin: auto; outline: none; }
+  p { position: fixed; left: 12px; bottom: 0; }
+</style>
+<p id="status">Connecting…</p>
+<script type="module">
+  import { Viewer, unsupported } from '/client/index.js'
+
+  const status = document.getElementById('status')
+  const url = new URL('/desktop', location.href.replace(/^http/, 'ws')).href
+  if (unsupported()) {
+    status.textContent = 'This needs a current browser, and HTTPS or localhost.'
+  } else {
+    const viewer = new Viewer({ url }, {
+      connected({ host, desktop }) {
+        document.title = host
+        status.textContent = ''
+        console.log(`${host}: ${desktop}`)
+        viewer.resize(innerWidth, innerHeight)
+      },
+      stats: (s) => (window.stats = [...(window.stats ?? []), s]),
+      clipboard: (text) => navigator.clipboard.writeText(text).catch(() => {}),
+      closed: ({ reason }) => (status.textContent = reason || 'Connection lost'),
+    })
+    document.body.prepend(viewer.canvas)
+    viewer.focus()
+    let later
+    addEventListener('resize', () => {
+      clearTimeout(later)
+      later = setTimeout(() => viewer.resize(innerWidth, innerHeight), 200)
+    })
+    window.viewer = viewer
+  }
+</script>
