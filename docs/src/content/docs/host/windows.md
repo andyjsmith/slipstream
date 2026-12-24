@@ -21,7 +21,7 @@ The installer is not signed yet. If Windows shows a warning, select **More info*
 Run the installer as administrator with `/S`. Use `/D` to set the install folder.
 
 ```bat
-slip-host-0.2.0-setup.exe /S
+slip-host-0.2.1-setup.exe /S
 ```
 
 ## Session sharing
