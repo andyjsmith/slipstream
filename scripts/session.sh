@@ -334,6 +334,7 @@ kwin_shaders() {
 
 # These make desktops draw faster where the CPU does it. They are for the window managers only.
 gnome_gl=${SLIP_GNOME_GL:-/usr/lib/slip-host/libslip_gnome_gl.so} # GNOME and Cinnamon
+kwin_gl=${SLIP_KWIN_GL:-/usr/lib/slip-host/libslip_kwin_gl.so}
 smithay_gl=${SLIP_SMITHAY_GL:-/usr/lib/slip-host/libslip_smithay_gl.so} # COSMIC and niri
 
 # faster PROGRAM LIBRARY: the session starts its window manager by itself, by name. So this name leads here first.
@@ -363,7 +364,10 @@ case $DESKTOP in
       "$(command -v "$HOST")" > "$data/io.github.slipstream.Host.desktop"
     before=$(ls /tmp/.X11-unix 2>/dev/null || true)
     (
-      if [ -n "${SLIP_CPU_DRAWS:-}" ]; then kwin_shaders; fi
+      if [ -n "${SLIP_CPU_DRAWS:-}" ]; then
+        kwin_shaders
+        if [ -r "$kwin_gl" ]; then export LD_PRELOAD=$kwin_gl; fi
+      fi
       export QT_NO_XDG_DESKTOP_PORTAL=1 KWIN_COMPOSE=${KWIN_COMPOSE:-O2}
       exec kwin_wayland --virtual --width "${SIZE%x*}" --height "${SIZE#*x}" --no-lockscreen --xwayland --socket $SOCKET
     ) >"$LOGS/kwin" 2>&1 &

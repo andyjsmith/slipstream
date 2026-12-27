@@ -36,6 +36,10 @@ Mesa can replace shaders by source hash (`MESA_SHADER_READ_PATH`) and save the s
 
 The session also sets `KWIN_NO_TIMER_QUERY=1`, because KWin's render timing prevents the fast path.
 
+KWin draws every frame twice: once for its virtual output, which nobody sees, and once for screen sharing. The session loads `libslip_kwin_gl.so` into KWin with `LD_PRELOAD`, which skips the first. While dragging a window, this reduced KWin's CPU usage from 222 % to 136 % of a core in our test. If anything reads the skipped picture, the library turns itself off.
+
+From KWin 6.8, the virtual output runs at twice the viewer's frame rate, up to 480 Hz, if the viewer allows 120 FPS or more. A frame that misses its turn then waits half as long for the next one. The [low CPU mode](/slipstream/viewer/settings/#performance-modes) does not do this.
+
 ## GNOME
 
 The session loads `libslip_gnome_gl.so` into `gnome-shell` with `LD_PRELOAD`. The library:
@@ -70,6 +74,7 @@ If a desktop is not drawn correctly, disable the libraries by setting paths that
 
 ```ini
 SLIP_GNOME_GL=/none
+SLIP_KWIN_GL=/none
 SLIP_SMITHAY_GL=/none
 ```
 

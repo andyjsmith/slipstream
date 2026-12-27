@@ -14,7 +14,7 @@ const WORTH: usize = 24;
 const MOST_WAYS: usize = 3;
 const MOST_MOVES: usize = 400;
 /// Pixels to search in at once. A strip of a window is enough to see where all of it went.
-const STRIP_PIXELS: usize = 250_000;
+const STRIP_PIXELS: usize = 100_000;
 /// Strips to try in one picture, before what is left counts as new.
 const MOST_STRIPS: usize = 5;
 const SLOTS: usize = 1 << 16;
@@ -93,8 +93,8 @@ impl Moves {
     }
 
     /// Takes in the next picture, whose changed blocks are in `coming`. Those that the viewer has already, here or elsewhere,
-    /// are no longer `changed` after.
-    pub fn next(&mut self, changed: &mut [bool]) -> Vec<Move> {
+    /// are no longer `changed` after. `surely`: they all differ from the last picture, so there is no need to look.
+    pub fn next(&mut self, changed: &mut [bool], surely: bool) -> Vec<Move> {
         let (w, h) = self.size;
         let bw = w.div_ceil(BLOCK);
         let mut count = 0;
@@ -103,7 +103,7 @@ impl Moves {
             let t = block(i, w, h);
             if *c {
                 // It may have changed back since the last picture.
-                *c = !same(&coming, &self.seen, w, t, (0, 0));
+                *c = surely || !same(&coming, &self.seen, w, t, (0, 0));
                 count += usize::from(*c);
             } else if *stale {
                 copy(&self.seen, &mut coming, w, t);
@@ -143,11 +143,12 @@ impl Moves {
         }
         let (area, y1) = ((x0, x1), y1.min(h));
         let (left, right) = (x0 * BLOCK, (x1 * BLOCK).min(w));
-        let strip = (STRIP_PIXELS / (y1 - y0).max(1)).clamp(256, right - left + 256);
+        let strip = (STRIP_PIXELS / (y1 - y0).max(1)).clamp(160, right - left + 160);
         // After a miss, a glance has to do.
         let strips = (right - left).div_ceil(strip).min(if self.misses == 0 { MOST_STRIPS } else { 2 });
         let mut rest = changed.iter().filter(|c| **c).count();
-        let enough = rest / 5;
+        // Around a moving window, a wide shadow is new in every picture.
+        let enough = rest / 2;
         // The block numbers of one movement in reading order, before they become areas.
         let mut ways: Vec<Option<(i32, i32)>> = vec![None; changed.len()];
         let mut tried: Vec<(i32, i32)> = vec![];
@@ -521,7 +522,7 @@ mod tests {
     fn next(m: &mut Moves, bgra: &[u8], changed: &mut [bool]) -> Vec<Move> {
         let (w, h) = m.size;
         (0..changed.len()).filter(|i| changed[*i]).for_each(|i| copy(bgra, &mut m.coming, w, block(i, w, h)));
-        let moves = m.next(changed);
+        let moves = m.next(changed, false);
         assert!(m.picture() == &bgra[..w * h * 4]);
         moves
     }
@@ -633,7 +634,7 @@ mod tests {
             let time = |m: &mut Moves, bgra: &[u8]| {
                 m.coming.copy_from_slice(&bgra[..w * h * 4]);
                 let t = Instant::now();
-                m.next(&mut vec![true; w.div_ceil(16) * h.div_ceil(16)]);
+                m.next(&mut vec![true; w.div_ceil(16) * h.div_ceil(16)], false);
                 t.elapsed()
             };
             let scroll: Duration = (1..=20).map(|i| time(&mut m, &page[i * 20 * w * 4..])).sum();

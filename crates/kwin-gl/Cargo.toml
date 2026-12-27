@@ -1,0 +1,12 @@
+[package]
+name = "slip-kwin-gl"
+description = "Makes KDE draw faster on computers without a GPU"
+version.workspace = true
+edition.workspace = true
+license = "GPL-2.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

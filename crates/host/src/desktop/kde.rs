@@ -2,7 +2,7 @@
 
 use super::{
     kde_cast::{Cast, Extra},
-    one_screen, scaled_places, Desktop, Mapping, ScreenMode,
+    one_screen, scaled_places, Desktop, Mapping, Rate, ScreenMode,
 };
 use crate::{
     codec::{CaptureSink, Captured},
@@ -43,10 +43,24 @@ struct Mode {
 /// one was drawn, so a 60 Hz screen really gave about 40 FPS. A faster screen makes up for it.
 const STEADY_SINCE: (u32, u32) = (6, 8);
 
+/// The fastest rate that KWin's screens get.
+const TOP_HZ: u32 = 480;
+
+/// How often the screen should show a picture for this viewer.
+fn hz(rate: Rate, steady: bool) -> u32 {
+    match rate.fps {
+        fps if rate.low_cpu => fps,
+        fps if !steady => (fps * 5 / 2).min(240),
+        // A picture that is not done in time waits for the next turn. With shorter turns, less time is lost.
+        fps if fps >= 120 => (fps * 2).min(TOP_HZ),
+        fps => fps,
+    }
+}
+
 pub async fn open(fps: u32) -> Result<Desktop> {
     // KWin fixes a stream's top rate when it starts, so the screen must be at its fastest by then.
     let steady = kwin_version().is_none_or(|v| v >= STEADY_SINCE);
-    if let Err(e) = raise_rate(fps) {
+    if let Err(e) = raise_rate(if steady { hz(Rate { fps, low_cpu: false }, true) } else { fps }) {
         eprintln!("the desktop stays at its own refresh rate: {e:#}");
     }
     // Older portals have no registry. They can still work, but will ask the user.
@@ -75,7 +89,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         node: stream.pipe_wire_node_id(),
         serial: stream.pipewire_serial(),
         // The screen's own rate is the limit; Screen paces what is sent.
-        max_fps: fps.max(240),
+        max_fps: TOP_HZ,
         size: None,
     };
     let mapping = Arc::new(Mutex::new(vec![(stream.mapping_id().map(Into::into), (0, 0))]));
@@ -92,7 +106,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |want, r| screens.set(want, r.fps)),
+        set_mode: Box::new(move |want, r| screens.set(want, r)),
         alone: false,
         keep: Box::new((remote, session)),
     })
@@ -124,10 +138,10 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
     let mut cast = Cast::open()?;
     let size = (1920, 1080);
     let mut screen = cast.add(&format!("{EXTRA}0"), size)?;
-    if let Err(e) = set_mode(&screen.name, Mode { width: size.0, height: size.1, fps }, steady) {
+    if let Err(e) = set_mode(&screen.name, Mode { width: size.0, height: size.1, fps: hz(Rate { fps, low_cpu: false }, steady) }) {
         eprintln!("the screen stays at its own refresh rate: {e:#}");
     }
-    let source = Source { fd: None, node: cast.picture(&mut screen)?, serial: None, max_fps: fps.max(240), size: None };
+    let source = Source { fd: None, node: cast.picture(&mut screen)?, serial: None, max_fps: TOP_HZ, size: None };
     let mapping = Arc::new(Mutex::new(vec![(None, (0, 0))]));
     let first = Shown { control: CaptureControl::default(), size: Default::default() };
     let sinks = Arc::new(OnceLock::new());
@@ -140,7 +154,7 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |want, r| screens.set(want, r.fps)),
+        set_mode: Box::new(move |want, r| screens.set(want, r)),
         alone: true,
         keep: Box::new((remote, session)),
     })
@@ -173,7 +187,7 @@ struct Screens {
 }
 
 impl Screens {
-    fn set(&mut self, want: &[ScreenMode], fps: u32) -> Result<()> {
+    fn set(&mut self, want: &[ScreenMode], rate: Rate) -> Result<()> {
         let sinks = self.sinks.get().context("the capture is not running yet")?.clone();
         let want = &want[..if self.cast.is_some() { want.len() } else { 1 }];
         // How many screens are not in `extra`.
@@ -191,7 +205,7 @@ impl Screens {
         let names: Vec<String> = others.iter().take(given).cloned().chain(self.extra.iter().map(|e| e.name.clone())).collect();
         let mut sizes = vec![];
         for (name, m) in names.iter().zip(want) {
-            sizes.push(set_mode(name, Mode { width: m.width, height: m.height, fps }, self.steady)?);
+            sizes.push(set_mode(name, Mode { width: m.width, height: m.height, fps: hz(rate, self.steady) })?);
         }
         // Where the desktop keeps its own scale, that is the one which says how much room a screen takes.
         let now = if want.len() > 1 && want.iter().any(|m| m.scale == 0) { outputs()? } else { vec![] };
@@ -225,7 +239,7 @@ impl Screens {
         for i in self.shown.len()..want.len() {
             let cast = self.cast.as_mut().context("only one screen")?;
             let node = cast.picture(&mut self.extra[i - given])?;
-            let source = Source { fd: None, node, serial: None, max_fps: fps.max(240), size: None };
+            let source = Source { fd: None, node, serial: None, max_fps: TOP_HZ, size: None };
             let new = Shown { control: CaptureControl::default(), size: Default::default() };
             let (it, sink) = (new.clone(), sinks.on(i));
             // Ends with the screen. The first one's end is the desktop's.
@@ -242,7 +256,7 @@ impl Screens {
             std::thread::sleep(Duration::from_millis(20));
         }
         for (s, size) in self.shown.iter().zip(sizes).filter(|(s, size)| late(s, *size)) {
-            s.control.request(size, fps.max(240));
+            s.control.request(size, TOP_HZ);
         }
         Ok(())
     }
@@ -335,14 +349,11 @@ fn find(o: &Output, m: Mode) -> Option<u32> {
 fn raise_rate(fps: u32) -> Result<()> {
     let o = outputs()?.into_iter().next().context("cannot read the screen list")?;
     let &(_, width, height, _) = o.modes.iter().find(|m| m.0 == o.current).context("no current mode")?;
-    set_mode(&o.name, Mode { width, height, fps }, true).map(drop)
+    set_mode(&o.name, Mode { width, height, fps }).map(drop)
 }
 
 /// Returns the size the screen really got.
-fn set_mode(name: &str, mut m: Mode, steady: bool) -> Result<(u32, u32)> {
-    if !steady {
-        m.fps = (m.fps * 5 / 2).min(240);
-    }
+fn set_mode(name: &str, m: Mode) -> Result<(u32, u32)> {
     let read = || outputs()?.into_iter().find(|o| o.name == name).with_context(|| format!("the screen {name} is gone"));
     let mut o = read()?;
     if find(&o, m).is_none() {
@@ -367,6 +378,14 @@ fn set_mode(name: &str, mut m: Mode, steady: bool) -> Result<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screens_are_faster_than_the_viewer() {
+        let hz = |fps, low_cpu, steady| super::hz(Rate { fps, low_cpu }, steady);
+        assert_eq!([30, 60, 144, 240].map(|fps| hz(fps, false, true)), [30, 60, 288, 480]);
+        assert_eq!([30, 60, 240].map(|fps| hz(fps, false, false)), [75, 150, 240]);
+        assert_eq!([30, 60].map(|fps| hz(fps, true, false)), [30, 60]);
+    }
 
     #[test]
     fn reads_kscreen_output() {

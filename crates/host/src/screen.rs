@@ -69,6 +69,8 @@ struct Inner {
     busy: Instant,
     pts_us: u64,
     captured: u64,
+    /// Pictures that changed something since the encoder took one.
+    updates: u32,
     viewer: Option<Viewer>,
     /// How many frames which viewer got before it was detached.
     before: (u64, u64),
@@ -134,14 +136,14 @@ impl Encoding {
 
     /// Finds out what only moved, and converts the colors of the rest. Also returns the blocks that need no video after all.
     fn prepare(&mut self, t: Taken) -> (Work, Vec<usize>) {
-        let Taken { viewer, seq, keyframe, pts_us, mut changed, settings } = t;
+        let Taken { viewer, seq, keyframe, pts_us, mut changed, surely, settings } = t;
         let width = self.picture.width;
         let (mut moves, mut settled) = (vec![], vec![]);
         if keyframe {
             self.moves.restart();
         } else {
             let before = changed.clone();
-            moves = self.moves.next(&mut changed);
+            moves = self.moves.next(&mut changed, surely);
             // Moves may cover blocks that had not changed, and the viewer has other pixels there now.
             let mut touched: Vec<bool> = before.iter().zip(&changed).map(|(b, c)| *b && !*c).collect();
             moves.iter().flat_map(|m| blocks_in(&m.to, width)).for_each(|i| touched[i] = true);
@@ -212,6 +214,8 @@ struct Taken {
     keyframe: bool,
     pts_us: u64,
     changed: Vec<bool>,
+    /// All of these differ from the picture before.
+    surely: bool,
     settings: Settings,
 }
 
@@ -237,6 +241,7 @@ impl Screen {
                 busy: Instant::now(),
                 pts_us: 0,
                 captured: 0,
+                updates: 0,
                 viewer: None,
                 before: (0, 0),
             }),
@@ -293,6 +298,7 @@ impl Screen {
         }
         if any > 0 || resized {
             s.any_changed = true;
+            s.updates += 1;
             s.pts_us = f.pts_us;
             drop(g);
             self.wake.notify_all();
@@ -489,10 +495,12 @@ impl Inner {
             }
         }
         self.any_changed = false;
+        // With several pictures in between, some of it may have changed back.
+        let surely = std::mem::take(&mut self.updates) == 1;
         let seq = v.sent;
         v.sent += 1;
         v.drawn.push_back((seq, self.pts_us));
-        Taken { viewer: v.id, seq, keyframe, pts_us: self.pts_us, changed, settings: v.settings }
+        Taken { viewer: v.id, seq, keyframe, pts_us: self.pts_us, changed, surely, settings: v.settings }
     }
 
     /// Notes what the viewer has in blocks that turned out to be moved, or not changed after all. Those that changed again

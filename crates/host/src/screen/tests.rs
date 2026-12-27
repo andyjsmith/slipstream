@@ -391,6 +391,17 @@ fn speed_of_a_dragged_window() {
     let draw = |to: &mut [u8], i: usize| {
         to.copy_from_slice(&wall);
         let (x, y) = place(i);
+        // A soft shadow, as most desktops draw it
+        for (r, c) in (0..wh + 80).flat_map(|r| (0..ww + 80).map(move |c| (r, c))) {
+            let (py, px) = (y + r, x + c);
+            if (40..ww + 40).contains(&c) && (40..wh + 40).contains(&r) || py < 40 || px < 40 || py - 40 >= h || px - 40 >= w {
+                continue;
+            }
+            let out = |v: usize, len: usize| 40usize.saturating_sub(v).max((v + 1).saturating_sub(len + 40));
+            let far = (out(c, ww).pow(2) + out(r, wh).pow(2)) as f32;
+            let keep = 1.0 - 0.4 * (1.0 - far.sqrt() / 40.0).max(0.0).powi(2);
+            to[((py - 40) * w + px - 40) * 4..][..3].iter_mut().for_each(|v| *v = (f32::from(*v) * keep) as u8);
+        }
         for r in 0..wh {
             to[((y + r) * w + x) * 4..][..ww * 4].copy_from_slice(&win[r * ww * 4..][..ww * 4]);
         }
@@ -407,7 +418,7 @@ fn speed_of_a_dragged_window() {
     for i in 0..frames {
         draw(&mut px, i);
         let ((x0, y0), (x1, y1)) = (place(i.max(1) - 1), place(i));
-        let r = |x: usize, y: usize| Rect { x: x as i32, y: y as i32, w: ww as i32, h: wh as i32 };
+        let r = |x: usize, y: usize| Rect { x: x as i32 - 40, y: y as i32 - 40, w: ww as i32 + 80, h: wh as i32 + 80 };
         let rects = if i == 0 { vec![] } else { vec![r(x0, y0), r(x1, y1)] };
         let a = Instant::now();
         s.update(&shot(&px, w, h, &rects));

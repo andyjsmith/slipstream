@@ -23,7 +23,7 @@ case ${1:?deb or rpm} in
     x264
     cargo install -q --locked cargo-deb
     # On its own it would build every library here, with all that the viewer needs.
-    cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl
+    cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl -p slip-kwin-gl
     cargo deb -q -p slip-host --no-build -o dist/
     # Proxmox VE only exists for x86-64.
     [ "$(uname -m)" != x86_64 ] || cargo deb -q -p slip-host --variant proxmox --no-build -o dist/ ;;
@@ -36,7 +36,7 @@ case ${1:?deb or rpm} in
     done
     x264
     cargo install -q --locked cargo-generate-rpm
-    cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl
+    cargo build --release --locked -p slip-host -p slip-gnome-gl -p slip-smithay-gl -p slip-kwin-gl
     "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-generate-rpm" -p crates/host --auto-req find-requires -o dist/ ;;
   *) echo "deb or rpm" >&2; exit 2 ;;
 esac
