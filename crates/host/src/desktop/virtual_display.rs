@@ -264,6 +264,11 @@ impl Layout {
         }
     }
 
+    /// Whether no screen is in use, as in a machine without any.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Whether one of our screens is in use.
     pub fn has_ours(&self) -> bool {
         self.0.iter().any(|p| index(p).is_some())

@@ -523,10 +523,9 @@ impl Monitors {
         // Our screens are still there if the previous host crashed, and the desktop may be unlocked.
         let left_over = now.has_ours();
         let real = virtual_display::real_monitors();
-        let resting = !left_over && (local == LocalMonitors::On || local == LocalMonitors::Auto && real);
-        if !resting {
-            stay_awake(true);
-        }
+        // Until the first viewer comes, a virtual machine's console keeps the desktop too: somebody may be installing us there.
+        let resting = !left_over && local != LocalMonitors::Off && !now.is_empty();
+        stay_awake(!resting);
         Ok(Self { local, resting, real, before: (!left_over).then_some(now) })
     }
 
