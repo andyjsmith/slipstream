@@ -83,8 +83,8 @@ fn warnings(text: &str) -> Vec<Warning> {
 }
 
 /// Checks a login for one machine and tells where that is. Nobody learns what exists without a valid login. Blocks.
-pub fn open(user: &str, password: &str, name: &str) -> Result<PathBuf, String> {
-    check_with(user, password, |user, password| {
+pub fn open(from: std::net::IpAddr, user: &str, password: &str, name: &str) -> Result<PathBuf, String> {
+    check_with(from, user, password, |user, password| {
         if is_proxmox() {
             proxmox(user, password, name).map_err(|e| format!("{e:#}"))?;
         } else {

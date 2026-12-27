@@ -696,8 +696,8 @@ async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<H
         Auth::Token(t) => (!id.is_token(t)).then(|| "Wrong pairing key.".to_string()),
         Auth::Password { .. } if host.args.no_login => Some("This host takes only its pairing key.".into()),
         Auth::Password { user, password } => {
-            let (user, password) = (user.clone(), password.clone());
-            tokio::task::spawn_blocking(move || crate::login::check(&user, &password)).await?.map(|g| guest = g).err()
+            let (user, password, from) = (user.clone(), password.clone(), knock.conn.remote_address().ip());
+            tokio::task::spawn_blocking(move || crate::login::check(from, &user, &password)).await?.map(|g| guest = g).err()
         }
     };
     match refused {

@@ -347,3 +347,60 @@ fn text_becomes_exact_while_it_moves() {
     scroll.join().unwrap();
     assert!(exact > 320 * 240 / 4, "{exact}");
 }
+
+/// How long each step takes for a dragged window. Needs pictures: SLIP_BENCH is a folder with wall.bgra, 1920x1080, and
+/// win.bgra, 988x634.
+#[test]
+#[ignore]
+fn speed_of_a_dragged_window() {
+    let (w, h, ww, wh) = (1920usize, 1080usize, 988usize, 634usize);
+    let dir = std::path::PathBuf::from(std::env::var("SLIP_BENCH").unwrap());
+    let (wall, win) = (std::fs::read(dir.join("wall.bgra")).unwrap(), std::fs::read(dir.join("win.bgra")).unwrap());
+    let threads = std::env::var("THREADS").map_or(3, |t| t.parse().unwrap());
+    let place = |i: usize| {
+        let t = i as f32 / 60.0;
+        ((460.0 + 440.0 * t.sin()) as usize, (220.0 + 200.0 * (t * 1.7).sin()) as usize)
+    };
+    let draw = |to: &mut [u8], i: usize| {
+        to.copy_from_slice(&wall);
+        let (x, y) = place(i);
+        for r in 0..wh {
+            to[((y + r) * w + x) * 4..][..ww * 4].copy_from_slice(&win[r * ww * 4..][..ww * 4]);
+        }
+    };
+    let s = Screen::new(1000, 240);
+    let mut e = Encoding::new();
+    s.attach(1, settings(0, false));
+    let mut x = Encoder::new(w, h, &EncoderSettings { fps: 240, threads, quality: 17.5 }, Limit { kbps: 400_000, burst: 4.0 }).unwrap();
+    let mut px = vec![0u8; w * h * 4];
+    let mut t = [0f32; 4];
+    let (mut bytes, mut moved, mut coded) = (0, 0, 0);
+    let frames = 400;
+    for i in 0..frames {
+        draw(&mut px, i);
+        let ((x0, y0), (x1, y1)) = (place(i.max(1) - 1), place(i));
+        let r = |x: usize, y: usize| Rect { x: x as i32, y: y as i32, w: ww as i32, h: wh as i32 };
+        let rects = if i == 0 { vec![] } else { vec![r(x0, y0), r(x1, y1)] };
+        let a = Instant::now();
+        s.update(&shot(&px, w, h, &rects));
+        let b = Instant::now();
+        s.lock().viewer.as_mut().unwrap().next_video = b;
+        if !s.lock().any_changed {
+            continue;
+        }
+        let Work::Video { keyframe, moves, .. } = s.next(&mut e) else { panic!() };
+        let c = Instant::now();
+        let (data, _) = if keyframe || e.unchanged.contains(&0) { x.encode(&mut e.picture, &mut e.unchanged, keyframe).unwrap() } else { (vec![], false) };
+        let d = Instant::now();
+        if i > 5 {
+            for (t, v) in t.iter_mut().zip([b - a, e.prepared, d - c]) {
+                *t += v.as_secs_f32() * 1e3;
+            }
+            bytes += data.len();
+            moved += usize::from(!moves.is_empty());
+            coded += e.unchanged.iter().filter(|u| **u == 0).count();
+        }
+    }
+    let n = (frames - 6) as f32;
+    println!("update {:.2} prepare {:.2} encode {:.2} ms | {:.1} kB, {:.0} blocks a frame, {moved} moved", t[0] / n, t[1] / n, t[2] / n, bytes as f32 / n / 1e3, coded as f32 / n);
+}

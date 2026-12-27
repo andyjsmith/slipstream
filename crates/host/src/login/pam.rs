@@ -1,7 +1,7 @@
 //! Accounts on Linux, through PAM. The library is loaded when needed, so the host also runs where there is none.
 
 use std::{
-    ffi::{c_char, c_int, c_void, CStr, CString},
+    ffi::{c_char, c_int, c_uint, c_void, CStr, CString},
     path::Path,
     ptr::null_mut,
 };
@@ -39,6 +39,7 @@ struct Lib {
     put_env: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     env_list: unsafe extern "C" fn(*mut c_void) -> *mut *mut c_char,
     get_item: unsafe extern "C" fn(*const c_void, c_int, *mut *const c_void) -> c_int,
+    set_item: unsafe extern "C" fn(*mut c_void, c_int, *const c_void) -> c_int,
 }
 
 fn lib() -> Option<&'static Lib> {
@@ -70,6 +71,7 @@ fn lib() -> Option<&'static Lib> {
                 put_env: f!(c"pam_putenv"),
                 env_list: f!(c"pam_getenvlist"),
                 get_item: f!(c"pam_get_item"),
+                set_item: f!(c"pam_set_item"),
             })
         }
     }).as_ref()
@@ -101,6 +103,12 @@ extern "C" fn answer(n: c_int, messages: *mut *const Message, out: *mut *mut Res
     SUCCESS
 }
 
+/// PAM would wait here after a wrong password, and everyone else with it. `check_with` does that better.
+extern "C" fn no_delay(_: c_int, _: c_uint, _: *mut c_void) {}
+
+/// PAM's modules are not all made for several threads.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A login that PAM has accepted. With root's rights a session can be opened for it.
 pub struct Login {
     lib: &'static Lib,
@@ -124,12 +132,15 @@ impl Login {
         let password = CString::new(password).map_err(|_| wrong())?;
         let conv = Box::new(Conversation { ask: answer, data: password.as_ptr() as *mut c_void });
         let mut handle = null_mut();
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: every pointer lives until `pam_end`, which Drop calls.
         unsafe {
             if (lib.start)(service.as_ptr(), user.as_ptr(), &*conv, &mut handle) != SUCCESS {
                 return Err("This host cannot check passwords: PAM does not start.".into());
             }
             let mut me = Self { lib, handle, _keep: (password, conv), session: false, user: String::new() };
+            const FAIL_DELAY: c_int = 10;
+            (lib.set_item)(handle, FAIL_DELAY, no_delay as extern "C" fn(c_int, c_uint, *mut c_void) as *const c_void);
             if (lib.authenticate)(handle, 0) != SUCCESS {
                 return Err(wrong());
             }
