@@ -49,7 +49,7 @@ The session loads `libslip_gnome_gl.so` into `gnome-shell` with `LD_PRELOAD`. Th
 - Rewrites the texture coordinates in Cogl's shaders.
 - Attaches the depth and stencil buffer only while depth or stencil testing is enabled.
 - Creates a second version of each shader program with a single color, and uses it when all vertices have the same color.
-- Copies the finished screen for screen recording. Without a GPU, GNOME would otherwise render the whole desktop again for each recorded frame. GNOME 50.7 changed how it records the screen, so it needs a Slipstream host newer than 0.4.0 for this.
+- Copies the finished screen for screen recording. Without a GPU, GNOME would otherwise render the whole desktop again for each recorded frame. GNOME 50.7 changed how it records the screen, so it needs Slipstream host 0.5.0 or later for this.
 
 ## Cinnamon
 

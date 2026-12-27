@@ -85,7 +85,7 @@ What the numbers show:
 | **Network** | Virtual network between VM and viewer (VirtIO with vhost), not limited, less than 1 ms |
 | **Windows** | Windows 11 Enterprise 24H2 (26100), standard desktop effects. Windows Update and the search index were off |
 | **Linux** | Fedora 44: GNOME 50 and KDE Plasma 6.8.4 on Wayland, XFCE 4.20 on X11 with compositing on (TightVNC: off, not supported by the server) |
-| **Slipstream** | Development version of December 27, 2026, newer than 0.4.0. Host and viewer in 0.4.0 and earlier are slower. Quality 75, viewer limit 240 FPS, automatic bandwidth |
+| **Slipstream** | 0.5.0. Earlier versions are slower. Quality 75, viewer limit 240 FPS, automatic bandwidth |
 | **Windows RDP** | Built-in server, FreeRDP 3.34 client, H.264 (AVC420), LAN profile, all visual effects on. `DWMFRAMEINTERVAL=15` in the registry of the VM raises the limit from 30 to 60 FPS |
 | **xrdp** | 0.10.7 with H.264 (x264), same client and settings as Windows RDP. A shorter `h264_frame_interval` made no clear difference |
 | **GNOME Remote Desktop** | 50.2, headless session, same client and settings as Windows RDP. Without a GPU, it chose RemoteFX Progressive instead of H.264 |
