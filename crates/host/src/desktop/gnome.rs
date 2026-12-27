@@ -41,7 +41,7 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let cast = Proxy::new(&bus, CAST, "/org/gnome/Mutter/ScreenCast", CAST).await?;
     let options = Options::from([("remote-desktop-session-id", Variant::from(id.as_str()))]);
     let casting = new_session(&bus, &cast, options).await?;
-    let first = Stream::record(&bus, &casting).await?;
+    let mut first = Stream::record(&bus, &casting).await?;
     let mut added = first.proxy.receive_signal("PipeWireStreamAdded").await?;
     session.call::<_, _, ()>("Start", &()).await.context("GNOME did not start sharing")?;
     let node = node(&mut added).await?;
@@ -54,14 +54,16 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
 
     let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
     let size = (1920, 1080);
-    let source = Source { fd: None, node, serial: None, max_fps: Rate { fps, low_cpu: false }.turns(), size: Some(size) };
+    let turns = Rate { fps, low_cpu: false }.turns();
+    first.mode = Some((size, turns));
+    let source = Source { fd: None, node, serial: None, max_fps: turns, size: Some(size) };
     let mapping = Mapping::new(Mutex::new(vec![(first.mapping_id.clone(), (0, 0))]));
     let (c, map) = (first.control.clone(), mapping.clone());
     let places = Places::default();
     let by_calls = Input::new(session.clone(), first.proxy.path().to_string(), places.clone());
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, top_fps: Rate { fps, low_cpu: false }.turns(), borrowed, opened: Instant::now() };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, borrowed, opened: Instant::now() };
     let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
@@ -98,6 +100,8 @@ struct Stream {
     proxy: Proxy<'static>,
     mapping_id: Option<String>,
     control: CaptureControl,
+    /// The size and rate that were asked for last.
+    mode: Option<((u32, u32), u32)>,
     /// Before GNOME 45, only whole sessions can be stopped, so every further screen gets one.
     own_session: Option<Proxy<'static>>,
 }
@@ -110,7 +114,7 @@ impl Stream {
         let proxy = Proxy::new(bus, CAST, path, "org.gnome.Mutter.ScreenCast.Stream").await?;
         let params: HashMap<String, OwnedVariant> = proxy.get_property("Parameters").await.unwrap_or_default();
         let mapping_id = params.get("mapping-id").and_then(|v| String::try_from(v.clone()).ok());
-        Ok(Self { proxy, mapping_id, control: CaptureControl::default(), own_session: None })
+        Ok(Self { proxy, mapping_id, control: CaptureControl::default(), mode: None, own_session: None })
     }
 }
 
@@ -125,7 +129,6 @@ struct Screens {
     places: Places,
     sinks: Arc<OnceLock<Sinks>>,
     /// GNOME never changes the rate that a screen starts with.
-    top_fps: u32,
     borrowed: bool,
     opened: Instant,
 }
@@ -180,8 +183,17 @@ impl Screens {
                 old.own_session.as_ref().unwrap_or(&old.proxy).call::<_, _, ()>("Stop", &()).await.context("GNOME kept a screen")?;
             }
         }
-        for (s, m) in self.streams.iter().zip(want) {
+        // GNOME only looks at the rate when the size changes too.
+        let rate_alone = |s: &Stream, m: &ScreenMode| s.mode.is_some_and(|(size, was)| size == (m.width, m.height) && was != fps);
+        if self.streams.iter().zip(want).any(|(s, m)| rate_alone(s, m)) {
+            for (s, m) in self.streams.iter().zip(want).filter(|(s, m)| rate_alone(s, m)) {
+                s.control.request((m.width, m.height + 2), fps);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        for (s, m) in self.streams.iter_mut().zip(want) {
             ensure!(s.control.request((m.width, m.height), fps), "the capture is not running yet");
+            s.mode = Some(((m.width, m.height), fps));
         }
         // One after another, as GNOME numbers them in this order.
         for (i, m) in want.iter().enumerate().skip(self.streams.len()) {
@@ -196,7 +208,8 @@ impl Screens {
             let mut added = s.proxy.receive_signal("PipeWireStreamAdded").await?;
             own_session.as_ref().unwrap_or(&s.proxy).call::<_, _, ()>("Start", &()).await.context("GNOME did not share another screen")?;
             s.own_session = own_session;
-            let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: self.top_fps, size: Some((m.width, m.height)) };
+            let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: fps, size: Some((m.width, m.height)) };
+            s.mode = Some(((m.width, m.height), fps));
             let (control, mut sink) = (s.control.clone(), sinks.on(i));
             std::thread::Builder::new().name(format!("capture {i}")).spawn(move || {
                 // Ends when GNOME stops the stream. The first screen's end is the desktop's.

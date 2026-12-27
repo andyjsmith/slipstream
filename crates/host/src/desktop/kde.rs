@@ -89,7 +89,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let sinks = Arc::new(OnceLock::new());
     let cast = Cast::open().map_err(|e| eprintln!("only one screen: {e:#}")).ok();
     let max_screens = if cast.is_some() { slip_proto::MAX_SCREENS } else { 1 };
-    let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], borrowed: false, mapping: mapping.clone(), sinks: sinks.clone(), steady };
+    let mut screens = Screens { cast, shown: vec![first.clone()], extra: vec![], borrowed: false, mapping: mapping.clone(), sinks: sinks.clone(), steady, most: TOP_HZ };
     Ok(Desktop {
         name: "KDE Plasma (Wayland)".into(),
         screens: one_screen(u32::try_from(w)?, u32::try_from(h)?),
@@ -137,7 +137,7 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
     let first = Shown { control: CaptureControl::default(), size: Default::default() };
     let sinks = Arc::new(OnceLock::new());
     let mut screens =
-        Screens { cast: Some(cast), shown: vec![first.clone()], extra: vec![screen], borrowed: true, mapping: mapping.clone(), sinks: sinks.clone(), steady };
+        Screens { cast: Some(cast), shown: vec![first.clone()], extra: vec![screen], borrowed: true, mapping: mapping.clone(), sinks: sinks.clone(), steady, most: TOP_HZ };
     Ok(Desktop {
         name: "KDE Plasma (Wayland)".into(),
         screens: one_screen(size.0, size.1),
@@ -175,6 +175,8 @@ struct Screens {
     mapping: Mapping,
     sinks: Arc<OnceLock<Sinks>>,
     steady: bool,
+    /// How often the streams take a picture at most.
+    most: u32,
 }
 
 impl Screens {
@@ -237,8 +239,19 @@ impl Screens {
             std::thread::Builder::new().name(format!("capture {i}")).spawn(move || drop(it.watch(source, sink)))?;
             self.shown.push(new);
         }
+        // KWin draws for a stream as often as that allows, whatever the rate of the screen is.
+        let most = rate.turns();
         // Older versions move a running stream to the new size by themselves, and end it if asked to.
         // KWin 6.8 leaves it at the old size until asked.
+        if self.steady {
+            for (s, size) in self.shown.iter().zip(&sizes) {
+                if self.most != most || *size != *s.size.lock().unwrap_or_else(|e| e.into_inner()) {
+                    s.control.request(*size, most);
+                }
+            }
+            self.most = most;
+            return Ok(());
+        }
         let late = |s: &Shown, size| *s.size.lock().unwrap_or_else(|e| e.into_inner()) != size;
         for _ in 0..15 {
             if !self.shown.iter().zip(&sizes).any(|(s, size)| late(s, *size)) {
