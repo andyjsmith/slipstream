@@ -2,7 +2,7 @@
 
 use super::{
     kde_cast::{Cast, Extra},
-    one_screen, scaled_places, Desktop, Mapping, Rate, ScreenMode,
+    one_screen, scaled_places, Desktop, Mapping, Rate, ScreenMode, TOP_HZ,
 };
 use crate::{
     codec::{CaptureSink, Captured},
@@ -43,18 +43,9 @@ struct Mode {
 /// one was drawn, so a 60 Hz screen really gave about 40 FPS. A faster screen makes up for it.
 const STEADY_SINCE: (u32, u32) = (6, 8);
 
-/// The fastest rate that KWin's screens get.
-const TOP_HZ: u32 = 480;
-
 /// How often the screen should show a picture for this viewer.
 fn hz(rate: Rate, steady: bool) -> u32 {
-    match rate.fps {
-        fps if rate.low_cpu => fps,
-        fps if !steady => (fps * 5 / 2).min(240),
-        // A picture that is not done in time waits for the next turn. With shorter turns, less time is lost.
-        fps if fps >= 120 => (fps * 2).min(TOP_HZ),
-        fps => fps,
-    }
+    if steady || rate.low_cpu { rate.turns() } else { (rate.fps * 5 / 2).min(240) }
 }
 
 pub async fn open(fps: u32) -> Result<Desktop> {

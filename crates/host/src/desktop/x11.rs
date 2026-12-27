@@ -73,7 +73,7 @@ pub fn open(kind: Kind) -> Result<Desktop> {
         clipboard: if nested { Box::new(slip_clipboard::wayland::run) } else { Box::new(slip_clipboard::x11::run) },
         set_mode: Box::new(move |screens, r| {
             let hz = r.fps;
-            fps.store(hz, Relaxed);
+            fps.store(r.turns(), Relaxed);
             let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
             *asked = (screens.to_vec(), hz, 0);
             arranged.set(set_screens(screens, hz)?);
@@ -132,8 +132,7 @@ fn borrow() -> Result<Desktop> {
         input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: Box::new(slip_clipboard::x11::run),
         set_mode: Box::new(move |want, r| {
-            let hz = r.fps;
-            fps.store(hz, Relaxed);
+            fps.store(r.turns(), Relaxed);
             if let Some(m) = want.first() {
                 arranged.set(one_of_its_sizes(m)?);
             }

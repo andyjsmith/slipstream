@@ -3,7 +3,7 @@
 
 use super::{
     gnome_input::{Input, Place, Places},
-    nearest_scale, one_screen, scaled_places, Desktop, Mapping, ScreenMode,
+    nearest_scale, one_screen, scaled_places, Desktop, Mapping, Rate, ScreenMode,
 };
 use crate::{
     native::{self, CaptureControl, Source},
@@ -54,14 +54,14 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
 
     let (clip, rt) = (session.clone(), tokio::runtime::Handle::current());
     let size = (1920, 1080);
-    let source = Source { fd: None, node, serial: None, max_fps: fps, size: Some(size) };
+    let source = Source { fd: None, node, serial: None, max_fps: Rate { fps, low_cpu: false }.turns(), size: Some(size) };
     let mapping = Mapping::new(Mutex::new(vec![(first.mapping_id.clone(), (0, 0))]));
     let (c, map) = (first.control.clone(), mapping.clone());
     let places = Places::default();
     let by_calls = Input::new(session.clone(), first.proxy.path().to_string(), places.clone());
     let sinks = Arc::new(OnceLock::new());
     let for_more = sinks.clone();
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, top_fps: fps, borrowed, opened: Instant::now() };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, top_fps: Rate { fps, low_cpu: false }.turns(), borrowed, opened: Instant::now() };
     let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
@@ -77,7 +77,7 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
             }
         }),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
-        set_mode: Box::new(move |want, r| rt.block_on(screens.set(want, r.fps))),
+        set_mode: Box::new(move |want, r| rt.block_on(screens.set(want, r.turns()))),
         alone: borrowed,
         keep: Box::new((bus, session, casting)),
     })

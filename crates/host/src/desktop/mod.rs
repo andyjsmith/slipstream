@@ -37,6 +37,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub type Clipboard = Box<dyn FnOnce(slip_clipboard::Incoming, slip_clipboard::Changed) -> Result<()> + Send>;
 type Job<T> = Box<dyn FnOnce(T) -> Result<()> + Send>;
 
+/// The fastest rate that virtual screens get.
+#[allow(dead_code)]
+pub const TOP_HZ: u32 = 480;
+
 /// How often the viewer wants a picture.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rate {
@@ -50,6 +54,13 @@ impl Rate {
     #[allow(dead_code)]
     pub fn hz(&self) -> u32 {
         self.fps.max(if self.low_cpu { 24 } else { 60 })
+    }
+
+    /// The rate for a virtual screen of a desktop that draws in fixed turns. A picture that is not done in time waits for the
+    /// next turn, so with shorter turns, less time is lost.
+    #[allow(dead_code)]
+    pub fn turns(&self) -> u32 {
+        if self.low_cpu || self.fps < 120 { self.fps } else { (self.fps * 2).min(TOP_HZ) }
     }
 }
 

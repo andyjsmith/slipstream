@@ -286,8 +286,9 @@ start_x() {
   local n cookie; cookie=$(mcookie)
   # The server accepts only programs that know the cookie, not every user on the machine.
   xauth -q -f "$XAUTHORITY" add :0 . "$cookie" 2>/dev/null
-  # Window managers draw once per tick of the server's clock, 60 Hz by default. The host limits what is sent.
-  local tick=(); Xvfb -help 2>&1 | grep -q -- -fakescreenfps && tick=(-fakescreenfps 240)
+  # Window managers draw once per tick of the server's clock, 60 Hz by default. What is not done in time waits for the next
+  # tick, so many of them lose less. The host limits what is sent.
+  local tick=(); Xvfb -help 2>&1 | grep -q -- -fakescreenfps && tick=(-fakescreenfps 480)
   Xvfb "${tick[@]}" -displayfd 5 -screen 0 "${SLIP_MAX_SIZE:-7680x4320}x24" -auth "$XAUTHORITY" -nolisten tcp -dpi 96 \
     5>"$SLIP_DIR/display" >"$LOGS/xvfb" 2>&1 &
   for _ in $(seq 40); do n=$(cat "$SLIP_DIR/display"); [ -n "$n" ] && break; sleep 0.25; done
