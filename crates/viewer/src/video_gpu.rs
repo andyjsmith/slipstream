@@ -44,13 +44,39 @@ struct Canvas {
 pub struct Surface {
     instance: Instance,
     surface: wgpu::Surface<'static>,
+    #[cfg(target_os = "linux")]
+    x11: Option<u32>,
+}
+
+/// A window that gets its pictures from us, not from the graphics driver.
+#[cfg(target_os = "linux")]
+struct Direct {
+    window: crate::window_x11::Window,
+    /// As large as the window. For what is not just a part of the canvas.
+    whole: Option<Texture>,
+    /// How the pictures get out of the textures.
+    out: Option<Buffer>,
 }
 
 impl Surface {
     pub fn new(window: &Arc<winit::window::Window>, display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>) -> Result<Self> {
         let instance = Instance::new(InstanceDescriptor::new_with_display_handle_from_env(display));
         let surface = instance.create_surface(window.clone()).context("no graphics interface for this window")?;
-        Ok(Self { instance, surface })
+        #[cfg(target_os = "linux")]
+        let x11 = {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match window.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Xlib(h)) => Some(h.window as u32),
+                Ok(RawWindowHandle::Xcb(h)) => Some(h.window.get()),
+                _ => None,
+            }
+        };
+        Ok(Self {
+            instance,
+            surface,
+            #[cfg(target_os = "linux")]
+            x11,
+        })
     }
 }
 
@@ -74,6 +100,12 @@ pub struct Video {
     chroma: Vec<u8>,
     /// The window takes the canvas as it is.
     plain: bool,
+    #[cfg(target_os = "linux")]
+    direct: Option<Direct>,
+    /// What changed on the canvas since it was last shown.
+    changed: Vec<Tile>,
+    /// More than that looks different now.
+    anew: bool,
 }
 
 const CANVAS: TextureFormat = TextureFormat::Bgra8Unorm;
@@ -84,7 +116,9 @@ fn extent((width, height): (u32, u32)) -> Extent3d {
 
 impl Video {
     pub fn new(s: Surface, window: (u32, u32), no_gpu: bool) -> Result<Self> {
-        let Surface { instance, surface } = s;
+        #[cfg(target_os = "linux")]
+        let x11 = s.x11;
+        let Surface { instance, surface, .. } = s;
         let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
             power_preference: PowerPreference::LowPower,
             compatible_surface: Some(&surface),
@@ -92,6 +126,11 @@ impl Video {
             ..Default::default()
         }))
         .context("no way to draw was found")?;
+        #[cfg(target_os = "linux")]
+        let direct = x11.filter(|_| adapter.get_info().device_type == DeviceType::Cpu).and_then(|w| {
+            let window = crate::window_x11::Window::new(w).inspect_err(|e| eprintln!("pictures go through the driver: {e:#}")).ok()?;
+            Some(Direct { window, whole: None, out: None })
+        });
         println!("drawing with {} ({})", adapter.get_info().name, adapter.get_info().backend);
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             required_limits: Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
@@ -111,7 +150,13 @@ impl Video {
         }
         config.present_mode = mode.unwrap_or(PresentMode::Fifo);
         config.desired_maximum_frame_latency = 1;
-        surface.configure(&device, &config);
+        #[cfg(target_os = "linux")]
+        let (is_direct, format, plain) = if direct.is_some() { (true, CANVAS, true) } else { (false, format, plain) };
+        #[cfg(not(target_os = "linux"))]
+        let is_direct = false;
+        if !is_direct {
+            surface.configure(&device, &config);
+        }
 
         let texture = |binding| BindGroupLayoutEntry {
             binding,
@@ -154,6 +199,9 @@ impl Video {
         Ok(Self {
             device, queue, surface, config, layout, sampler, video_pipeline, copy_pipeline, ui, overlay: None, decoder: Decoder::new(!no_gpu),
             canvas: None, lifted: None, pending: vec![], chroma: vec![], plain,
+            #[cfg(target_os = "linux")]
+            direct,
+            changed: vec![], anew: true,
         })
     }
 
@@ -171,6 +219,7 @@ impl Video {
         self.reset();
         self.lifted = None;
         self.canvas = None;
+        self.anew = true;
     }
 
     pub fn size(&self) -> Option<(u32, u32)> {
@@ -210,6 +259,7 @@ impl Video {
         };
         let (y, uv) = (luma.create_view(&Default::default()), chroma.create_view(&Default::default()));
         let (from_video, to_window) = (group(&y, &uv), group(&view, &uv));
+        self.anew = true;
         self.canvas = Some(Canvas { size, tex, view, luma, chroma, from_video, to_window });
         Ok(())
     }
@@ -251,6 +301,7 @@ impl Video {
             for t in merge_rows(std::mem::take(&mut self.pending)) {
                 pass.set_scissor_rect(t.x, t.y, t.w, t.h);
                 pass.draw(0..3, 0..1);
+                self.changed.push(t);
             }
         }
         // Right away: exact pixels written next must come after this.
@@ -280,6 +331,7 @@ impl Video {
         };
         moves.iter().for_each(|m| copy(&c.tex, lifted, m.from(), m.from()));
         moves.iter().for_each(|m| copy(lifted, &c.tex, m.from(), m.to));
+        self.changed.extend(moves.iter().map(|m| m.to));
         self.queue.submit([e.finish()]);
         Ok(())
     }
@@ -293,6 +345,7 @@ impl Video {
             let (now, after) = rest.split_at_checked((t.w * t.h * 4) as usize).context("exact pixels are missing")?;
             rest = after;
             Self::write(&self.queue, &c.tex, (t.x, t.y), (t.w, t.h), now, t.w * 4);
+            self.changed.push(*t);
         }
         Ok(())
     }
@@ -304,6 +357,7 @@ impl Video {
         for (t, at) in &s.parts {
             ensure!(t.x + t.w <= c.size.0 && t.y + t.h <= c.size.1, "still image outside the picture");
             Self::write(&self.queue, &c.tex, (t.x, t.y), (t.w, t.h), &s.bgra[*at..], s.stride as u32);
+            self.changed.push(*t);
         }
         Ok(())
     }
@@ -311,13 +365,25 @@ impl Video {
     pub fn resize(&mut self, window: (u32, u32)) -> Result<()> {
         if window != (self.config.width, self.config.height) && window.0 > 0 && window.1 > 0 {
             (self.config.width, self.config.height) = window;
-            self.surface.configure(&self.device, &self.config);
+            if !self.is_direct() {
+                self.surface.configure(&self.device, &self.config);
+            }
         }
+        // Also comes when parts of the window were lost.
+        self.anew = true;
         Ok(())
     }
 
-    /// Takes the controls to draw on top from now on.
-    pub fn overlay(&mut self, mut o: Overlay) -> Result<()> {
+    fn is_direct(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.direct.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Takes the controls to draw on top from now on. Returns whether they look different.
+    pub fn overlay(&mut self, mut o: Overlay) -> Result<bool> {
+        let same = o.textures.set.is_empty() && self.overlay.as_ref().is_some_and(|was| was.looks_like(&o));
         for (id, deltas) in o.textures.set.drain() {
             for d in deltas {
                 self.ui.update_texture(&self.device, &self.queue, id, &d);
@@ -328,11 +394,19 @@ impl Video {
             self.ui.free_texture(&id);
         }
         self.overlay = Some(o);
-        Ok(())
+        self.anew |= !same;
+        Ok(!same)
     }
 
     /// Draws the canvas and shows it without waiting for the display.
     pub fn present(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(mut d) = self.direct.take() {
+            let r = self.present_directly(&mut d);
+            self.direct = Some(d);
+            return r;
+        }
+        self.changed.clear();
         let mut tries = 0;
         let frame = loop {
             match self.surface.get_current_texture() {
@@ -347,25 +421,92 @@ impl Video {
                 }
             }
         };
+        self.draw(&frame.texture);
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    /// Hands over what changed, or everything if that is not only on the canvas.
+    #[cfg(target_os = "linux")]
+    fn present_directly(&mut self, d: &mut Direct) -> Result<()> {
+        let (width, height) = (self.config.width, self.config.height);
+        let stride = (width * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+        if d.whole.as_ref().is_none_or(|t| (t.width(), t.height()) != (width, height)) {
+            d.whole = Some(self.texture((width, height), CANVAS, TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC));
+            d.out = Some(self.device.create_buffer(&BufferDescriptor {
+                label: None, size: u64::from(stride * height), usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
+            }));
+            self.anew = true;
+        }
+        let (whole, out) = (d.whole.as_ref().context("no texture")?, d.out.as_ref().context("no buffer")?);
+        let changed = merge_rows(std::mem::take(&mut self.changed));
+        let parts = if std::mem::take(&mut self.anew) || changed.is_empty() { None } else { self.parts(&changed) };
+        let (from, by, areas) = match (parts, &self.canvas) {
+            (Some((areas, by)), Some(c)) => (&c.tex, by, areas),
+            _ => {
+                self.draw(whole);
+                (whole, (0, 0), vec![Area { x: 0, y: 0, w: width as i32, h: height as i32 }])
+            }
+        };
+        let mut e = self.device.create_command_encoder(&Default::default());
+        for a in &areas {
+            let origin = Origin3d { x: (a.x - by.0) as u32, y: (a.y - by.1) as u32, z: 0 };
+            let layout = TexelCopyBufferLayout {
+                offset: a.y as u64 * u64::from(stride) + a.x as u64 * 4, bytes_per_row: Some(stride), rows_per_image: None,
+            };
+            e.copy_texture_to_buffer(
+                TexelCopyTextureInfo { origin, ..from.as_image_copy() }, TexelCopyBufferInfo { buffer: out, layout }, extent((a.w as u32, a.h as u32)),
+            );
+        }
+        self.queue.submit([e.finish()]);
+        out.slice(..).map_async(MapMode::Read, |_| {});
+        self.device.poll(PollType::wait_indefinitely())?;
+        let shown = d.window.show(&out.slice(..).get_mapped_range()?, stride as usize, &areas);
+        out.unmap();
+        shown
+    }
+
+    /// Where these areas of the canvas are in the window, and where the canvas is. None if that takes more than copying them.
+    #[cfg(target_os = "linux")]
+    fn parts(&self, changed: &[Tile]) -> Option<(Vec<Area>, (i32, i32))> {
+        let (at, true) = self.place()? else { return None };
+        let areas: Vec<Area> = changed.iter().map(|t| Area { x: at.x + t.x as i32, y: at.y + t.y as i32, w: t.w as i32, h: t.h as i32 }).collect();
+        let controls = self.overlay.iter().flat_map(|o| o.places());
+        for c in controls {
+            if areas.iter().any(|a| a.x < c.x + c.w && c.x < a.x + a.w && a.y < c.y + c.h && c.y < a.y + a.h) {
+                return None;
+            }
+        }
+        Some((areas, (at.x, at.y)))
+    }
+
+    /// Where the canvas goes in the window, and whether it can be copied there as it is.
+    fn place(&self) -> Option<(Area, bool)> {
+        let (c, size) = (self.canvas.as_ref()?, (self.config.width as i32, self.config.height as i32));
+        let top = self.overlay.as_ref().map_or(0, |o| o.top);
+        let a = fit_below(top as i32, size, (c.size.0 as i32, c.size.1 as i32));
+        let inside = a.x >= 0 && a.y >= 0 && a.x + a.w <= size.0 && a.y + a.h <= size.1;
+        Some((a, self.plain && inside && (a.w, a.h) == (c.size.0 as i32, c.size.1 as i32)))
+    }
+
+    /// Draws everything on a texture as large as the window.
+    fn draw(&mut self, target: &Texture) {
         let size = [self.config.width, self.config.height];
-        let view = frame.texture.create_view(&Default::default());
+        let view = target.create_view(&Default::default());
         let mut e = self.device.create_command_encoder(&Default::default());
         let screen = self.overlay.as_ref().map(|o| ScreenDescriptor { size_in_pixels: size, pixels_per_point: o.pixels_per_point });
         let mut before = vec![];
         if let (Some(o), Some(s)) = (&self.overlay, &screen) {
             before = self.ui.update_buffers(&self.device, &self.queue, &mut e, &o.shapes, s);
         }
-        let top = self.overlay.as_ref().map_or(0, |o| o.top);
-        let area = self.canvas.as_ref().map(|c| (c, fit_below(top as i32, (size[0] as i32, size[1] as i32), (c.size.0 as i32, c.size.1 as i32))));
-        let same = area.as_ref().filter(|(c, a)| {
-            let inside = a.x >= 0 && a.y >= 0 && a.x + a.w <= size[0] as i32 && a.y + a.h <= size[1] as i32;
-            self.plain && inside && (a.w, a.h) == (c.size.0 as i32, c.size.1 as i32)
-        });
+        let place = self.place();
+        let area = self.canvas.as_ref().zip(place.map(|p| p.0));
+        let same = area.as_ref().filter(|_| place.is_some_and(|p| p.1));
         if let Some((c, a)) = same {
             if c.size != size.into() {
                 drop(begin(&mut e, &view, LoadOp::Clear(Color::BLACK)));
             }
-            let mut to = frame.texture.as_image_copy();
+            let mut to = target.as_image_copy();
             to.origin = Origin3d { x: a.x as u32, y: a.y as u32, z: 0 };
             e.copy_texture_to_texture(c.tex.as_image_copy(), to, extent(c.size));
         }
@@ -387,8 +528,6 @@ impl Video {
             }
         }
         self.queue.submit(before.into_iter().chain([e.finish()]));
-        self.queue.present(frame);
-        Ok(())
     }
 
     /// Reads back the canvas as raw BGRA, to check the whole chain in tests.

@@ -459,8 +459,9 @@ impl Video {
     }
 
     /// Takes the controls to draw on top from now on.
-    pub fn overlay(&mut self, o: Overlay) -> Result<()> {
-        self.ui.take(&self.device, &self.ctx, o)
+    pub fn overlay(&mut self, o: Overlay) -> Result<bool> {
+        self.ui.take(&self.device, &self.ctx, o)?;
+        Ok(true)
     }
 
     pub fn resize(&mut self, window: (u32, u32)) -> Result<()> {

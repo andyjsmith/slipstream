@@ -15,6 +15,8 @@ mod ui;
 #[cfg_attr(windows, path = "video_windows.rs")]
 #[cfg_attr(not(windows), path = "video_gpu.rs")]
 mod video;
+#[cfg(target_os = "linux")]
+mod window_x11;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;

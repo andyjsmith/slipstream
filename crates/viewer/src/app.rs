@@ -996,7 +996,11 @@ impl App {
         match e {
             WindowEvent::CloseRequested if pane == 0 => el.exit(),
             WindowEvent::CloseRequested => self.full_screen(el, false),
-            WindowEvent::RedrawRequested if pane == 0 => self.repaint_at = Some(Instant::now()),
+            WindowEvent::RedrawRequested => {
+                // Parts of the window were lost, so all of it has to be shown again.
+                let PhysicalSize { width, height } = self.panes[pane].window.inner_size();
+                let _ = self.panes[pane].jobs.send(Job::Resize((width, height)));
+            }
             WindowEvent::Resized(PhysicalSize { width, height }) => {
                 let _ = self.panes[pane].jobs.send(Job::Resize((width, height)));
                 self.resize_at = Some(Instant::now() + Duration::from_millis(120));

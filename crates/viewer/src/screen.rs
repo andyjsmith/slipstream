@@ -27,6 +27,32 @@ pub struct Overlay {
     pub top: u32,
 }
 
+#[cfg(not(windows))]
+impl Overlay {
+    /// Whether drawing the other one gives the same pixels.
+    pub fn looks_like(&self, o: &Self) -> bool {
+        let same = |(a, b): (&egui::ClippedPrimitive, &egui::ClippedPrimitive)| match (&a.primitive, &b.primitive) {
+            (egui::epaint::Primitive::Mesh(m), egui::epaint::Primitive::Mesh(n)) => a.clip_rect == b.clip_rect && m == n,
+            _ => false,
+        };
+        (self.top, self.pixels_per_point, self.shapes.len()) == (o.top, o.pixels_per_point, o.shapes.len()) && self.shapes.iter().zip(&o.shapes).all(same)
+    }
+
+    /// Where something is drawn, in pixels of the window.
+    #[cfg(target_os = "linux")]
+    pub fn places(&self) -> impl Iterator<Item = crate::layout::Area> + '_ {
+        self.shapes.iter().map(|s| {
+            let r = match &s.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.calc_bounds().intersect(s.clip_rect),
+                _ => s.clip_rect,
+            };
+            let (x, y) = ((r.min.x * self.pixels_per_point).floor() as i32 - 1, (r.min.y * self.pixels_per_point).floor() as i32 - 1);
+            let (x1, y1) = ((r.max.x * self.pixels_per_point).ceil() as i32 + 1, (r.max.y * self.pixels_per_point).ceil() as i32 + 1);
+            crate::layout::Area { x, y, w: (x1 - x).max(0), h: (y1 - y).max(0) }
+        })
+    }
+}
+
 #[derive(Debug)]
 pub enum Report {
     /// How pictures are decoded.
@@ -89,8 +115,7 @@ fn show(
                     paint = true;
                 }
                 Job::Overlay(o) => {
-                    video.overlay(o)?;
-                    paint = true;
+                    paint |= video.overlay(o)?;
                 }
                 Job::Picture(Update::Restart) => {
                     video.reset();
