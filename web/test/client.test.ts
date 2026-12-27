@@ -8,7 +8,7 @@ import { straightRgba } from '../src/cursor.ts'
 import { linuxKey } from '../src/keys.ts'
 import { SoundJoiner } from '../src/sound.ts'
 import { Order } from '../src/order.ts'
-import { decode, decodePicture, encode, joinRows, unpackBlocks, type ClientMessage, type Picture } from '../src/protocol.ts'
+import { decode, decodePicture, encode, joinRows, stillPlaces, unpackBlocks, type ClientMessage, type Picture } from '../src/protocol.ts'
 import { codecOf } from '../src/screen.ts'
 
 const vectors: Record<string, string> = JSON.parse(
@@ -29,7 +29,7 @@ test('client messages match Slipstream', () => {
     requestKeyframe: { type: 'requestKeyframe' },
     clientClipboard: { type: 'clipboard', text: 'héllo' },
     screens: { type: 'resize', width: 1920, height: 1080 },
-    settings: { type: 'settings', settings: { fps: 144, quality: 80, bitrateMbps: 300, exact: true, audio: false } },
+    settings: { type: 'settings', settings: { fps: 144, quality: 80, bitrateMbps: 300, exact: true, audio: false, mode: 'speed' } },
   }
   for (const [name, m] of Object.entries(messages)) assert.deepEqual(encode(m), bytes(name), name)
   assert.deepEqual(encode({ type: 'releaseAll' }, [1]), Uint8Array.of(1, 1, 0, 0, 0, 4))
@@ -57,6 +57,8 @@ test('pictures and exact pixels match Slipstream', async () => {
 
   assert.deepEqual(p.moves, [{ x: 16, y: 0, w: 48, h: 32, fromX: 10, fromY: 8 }])
 
+  assert.deepEqual(p.stills, [{ x: 32, y: 0, w: 32, h: 16, fromX: 0, fromY: 0 }])
+
   const want = bytes('exactPixels')
   const got = unpackExact(p.tiles, p.exact).flatMap(({ rgba }) => [...rgba])
   assert.equal(got.length, want.length)
@@ -70,6 +72,14 @@ test('damaged pictures are errors', () => {
   for (const bad of [[0, 0xff], [0, 22], Array(9).fill(0xff)]) {
     assert.throws(() => unpackBlocks(Uint8Array.from(bad), 100, 40))
   }
+})
+
+test('blocks of a still image follow each other', () => {
+  assert.deepEqual(stillPlaces([{ x: 0, y: 0, w: 960, h: 16 }, { x: 1600, y: 1072, w: 88, h: 8 }]), [
+    { x: 0, y: 0, w: 960, h: 16, fromX: 0, fromY: 0 },
+    { x: 1600, y: 1072, w: 64, h: 8, fromX: 960, fromY: 0 },
+    { x: 1664, y: 1072, w: 24, h: 8, fromX: 0, fromY: 16 },
+  ])
 })
 
 test('tiles below each other become one, and only those', async () => {

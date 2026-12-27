@@ -2,7 +2,7 @@
 
 use crate::video::{Surface, Video};
 use anyhow::{Context, Result};
-use slip_client::link::{Shared, Update};
+use slip_client::{link::{Shared, Update}, stills};
 use slip_proto::{tiles, ClientMsg};
 use std::{
     path::PathBuf,
@@ -109,7 +109,7 @@ fn show(
                         video.set_size((h.width, h.height))?;
                         report(Report::Size((h.width, h.height)));
                     }
-                    let (data, pixels) = f.data.split_at(h.video_len as usize);
+                    let (data, image, pixels) = stills::split(h, &f.data)?;
                     if !h.moves.is_empty() && !waiting_for_key && video.behind() {
                         // The decoder still holds part of what would be moved.
                         video.reset();
@@ -120,7 +120,7 @@ fn show(
                         tiles::check_moves(&h.moves, h.width, h.height)?;
                         video.shift(&h.moves)?;
                         paint = true;
-                        if data.is_empty() {
+                        if data.is_empty() && image.is_empty() {
                             arrived = Some(at);
                         }
                     }
@@ -152,6 +152,10 @@ fn show(
                             how = now;
                             report(Report::How(how.clone()));
                         }
+                    }
+                    if !image.is_empty() && !waiting_for_key {
+                        video.stills(&stills::decode(h, image)?)?;
+                        (paint, arrived) = (true, Some(at));
                     }
                     if !h.tiles.is_empty() {
                         video.exact(&h.tiles, &tiles::unpack(&h.tiles, h.width, h.height, pixels)?)?;

@@ -82,6 +82,8 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
 
     let keyboard = proxy(&bus, &format!("Console_{id}"), "Keyboard").await?;
     let mouse = proxy(&bus, &format!("Console_{id}"), "Mouse").await?;
+    let monitor = proxy(&bus, &format!("Console_{id}"), "UIInfo").await?;
+    let mut rated = monitor.get_property::<bool>("Supported").await.unwrap_or(false);
     let fps = Arc::new(AtomicU32::new(60));
     // Now, while this may still have root's rights.
     let helper = MouseHelper::start(control).inspect_err(|e| eprintln!("no mouse for games: {e:#}")).ok();
@@ -95,9 +97,16 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
         capture: Box::new(move |sinks| capture(&sinks, &canvas, &rate)),
         input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input, helper))),
         clipboard: Box::new(move |incoming, changed| clip_rt.block_on(clipboard(&clip_bus, incoming, changed))),
-        set_mode: Box::new(move |screens, hz| {
-            fps.store(hz, Relaxed);
+        set_mode: Box::new(move |screens, r| {
+            fps.store(r.fps, Relaxed);
             let Some(s) = screens.first() else { return Ok(()) };
+            if rated {
+                match rt.block_on(monitor_info(&monitor, s, r.hz())) {
+                    Err(e) => eprintln!("the monitor keeps its refresh rate: {e:#}"),
+                    ok => return ok,
+                }
+                rated = false;
+            }
             match rt.block_on(resize(&console, s)) {
                 // Standard VGA. Asking again would not help, and the viewer scales the picture.
                 Err(e) if format!("{e:#}").contains("Error.Unsupported") => {
@@ -123,11 +132,36 @@ async fn proxy(bus: &Connection, object: &str, interface: &str) -> Result<Proxy<
     Ok(p.build().await?)
 }
 
+/// As on a screen with 96 pixels per inch.
+fn millimeters(pixels: u32) -> u16 {
+    (pixels * 254 / 960).min(u16::MAX.into()) as u16
+}
+
 /// Tells the machine how large its monitor is. Whether it follows is up to its system.
 async fn resize(console: &Proxy<'static>, s: &ScreenMode) -> Result<()> {
-    let mm = |n: u32| (n * 254 / 960).min(u16::MAX.into()) as u16;
-    let info = (mm(s.width), mm(s.height), 0i32, 0i32, s.width, s.height);
+    let info = (millimeters(s.width), millimeters(s.height), 0i32, 0i32, s.width, s.height);
     console.call::<_, _, ()>("SetUIInfo", &info).await.context("set the size of the screen")
+}
+
+/// The same, and how often its monitor shows a picture, which is how often Linux draws one. QEMU can do that since 11.2.
+async fn monitor_info(monitor: &Proxy<'static>, s: &ScreenMode, hz: u32) -> Result<()> {
+    let info = HashMap::from([
+        ("width_mm", Variant::from(millimeters(s.width))),
+        ("height_mm", Variant::from(millimeters(s.height))),
+        ("width", Variant::from(s.width)),
+        ("height", Variant::from(s.height)),
+        ("refresh_rate", Variant::from(rate_for(s, hz) * 1000)),
+    ]);
+    monitor.call::<_, _, ()>("Apply", &(info,)).await.context("set the size and rate of the screen")
+}
+
+/// The highest rate up to `hz` that a monitor's description has room for in its plain form, which every system can read.
+/// Large screens need the other form at any rate.
+fn rate_for(s: &ScreenMode, hz: u32) -> u32 {
+    // QEMU's timings have so many pixels that are never seen.
+    let pixels = u64::from(s.width) * 135 / 100 * (u64::from(s.height) * 1035 / 1000);
+    let room = (655_350_000 / pixels.max(1)) as u32;
+    if room < 60 { hz } else { hz.min(room) }
 }
 
 /// Asks QEMU through its control socket to take one end of a new connection to its display.
@@ -930,6 +964,13 @@ async fn sound(bus: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rates_fit_a_monitors_description() {
+        let s = |width, height| ScreenMode { width, height, ..Default::default() };
+        assert_eq!([60, 144, 240].map(|hz| rate_for(&s(1920, 1080), hz)), [60, 144, 226]);
+        assert_eq!([30, 240].map(|hz| rate_for(&s(3840, 2160), hz)), [30, 240]);
+    }
 
     #[test]
     fn keys_of_later_keyboards_are_marked() {

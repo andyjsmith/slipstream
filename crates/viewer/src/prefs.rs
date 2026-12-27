@@ -53,6 +53,7 @@ impl Prefs {
                 "fps" => set(&mut p.settings.fps, value),
                 "quality" => set(&mut p.settings.quality, value),
                 "bitrate_mbps" => set(&mut p.settings.bitrate_mbps, value),
+                "mode" => set(&mut p.settings.mode, value),
                 "exact" => set(&mut p.settings.exact, value),
                 "sound" => set(&mut p.settings.audio, value),
                 "auto_resize" => set(&mut p.auto_resize, value),
@@ -73,8 +74,8 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "fps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\n",
-            s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
+            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\n",
+            s.mode.name(), s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
             self.microphone, self.printing.name()
         )
     }

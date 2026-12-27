@@ -3,7 +3,7 @@
 use crate::{layout::{self, Area as Place}, prefs::Prefs, saved::Saved};
 use slip_client::{hosts::{readable, Hosts}, link::Answer, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
-use slip_proto::{Accepts, StreamInfo, Warning, NO_LIMIT};
+use slip_proto::{Accepts, Mode, StreamInfo, Warning, NO_LIMIT};
 use std::path::PathBuf;
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
@@ -600,6 +600,16 @@ impl Screen {
                 r if r == view.display_hz => format!("{r} FPS (this display)"),
                 r => format!("{r} FPS"),
             };
+            let mode = |m: Mode| match m {
+                Mode::Speed => "Highest frame rate",
+                Mode::LowCpu => "Low CPU use",
+                Mode::LowBandwidth => "Low bandwidth",
+            };
+            ui.label("Optimize for");
+            ComboBox::from_id_salt("mode").width(170.0).selected_text(mode(s.mode)).show_ui(ui, |ui| {
+                Mode::ALL.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.mode, m, mode(m))));
+            });
+            ui.end_row();
             ui.label("Frame rate");
             ComboBox::from_id_salt("fps").width(170.0).selected_text(rate(s.fps)).show_ui(ui, |ui| {
                 let mut rates = vec![0, 30, 60, 90, 120, 144, 165, 240, view.display_hz, s.fps];

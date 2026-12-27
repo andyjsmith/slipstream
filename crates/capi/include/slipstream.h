@@ -18,11 +18,14 @@ extern "C" {
 #endif
 
 /* Changes whenever programs have to be compiled again. */
-#define SLIP_ABI 1
+#define SLIP_ABI 2
 #define SLIP_NO_LIMIT UINT32_MAX
 #define SLIP_MAX_SCREENS 4
 
 typedef struct slip_client slip_client;
+
+/* What matters most: the highest frame rate, less work for the host, or little bandwidth. */
+enum { SLIP_MODE_SPEED, SLIP_MODE_LOW_CPU, SLIP_MODE_LOW_BANDWIDTH };
 
 /* What to ask the host for. It may cap any of it. */
 typedef struct {
@@ -31,6 +34,7 @@ typedef struct {
     uint32_t bitrate_mbps; /* bandwidth in megabits per second; 0 follows the network, SLIP_NO_LIMIT goes up to the host's limit */
     bool exact;            /* send areas that stopped changing again as exact pixels */
     bool sound;            /* play the host's sound */
+    int mode;              /* one of SLIP_MODE_ */
 } slip_settings;
 
 /* One screen of the desktop: its place among the others and its size, in pixels. */

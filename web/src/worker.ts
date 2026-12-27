@@ -88,6 +88,7 @@ async function start({ url, settings }: Extract<ToWorker, { type: 'start' }>) {
     paint(paint) {
       const parts: Transferable[] = paint.pixels.map((p) => p.rgba.buffer)
       if (paint.frame) parts.push(paint.frame)
+      if (paint.image) parts.push(paint.image)
       scope.postMessage({ type: 'paint', paint }, parts)
     },
     skipped: (seq) => link?.send({ type: 'ack', seq }),
@@ -113,7 +114,7 @@ async function start({ url, settings }: Extract<ToWorker, { type: 'start' }>) {
       try {
         const picture = decodePicture(stream)
         // Others only sharpen what is there already.
-        if (picture.video.length || picture.moves.length) arrived.set(picture.seq, performance.now())
+        if (picture.video.length || picture.still.length || picture.moves.length) arrived.set(picture.seq, performance.now())
         bytes += stream.length
         for (const p of order.add(picture)) show.show(p)
       } catch (e) {

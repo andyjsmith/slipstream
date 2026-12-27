@@ -1,6 +1,6 @@
 //! Ready pictures in ordinary memory, for programs that draw them in their own way.
 
-use crate::decoder::Decoder;
+use crate::{decoder::Decoder, stills::Stills};
 use anyhow::{ensure, Context, Result};
 use slip_proto::tiles::{Move, Tile};
 
@@ -92,6 +92,19 @@ impl Canvas {
             self.pixels[r].copy_from_slice(now);
             rest = after;
         }
+    }
+
+    /// Puts the parts of a still image in place.
+    pub fn stills(&mut self, s: &Stills) -> Result<()> {
+        s.replace(&mut self.pending);
+        let width = self.size.0 as usize;
+        for (t, at) in &s.parts {
+            ensure!(t.x + t.w <= self.size.0 && t.y + t.h <= self.size.1, "still image outside the picture");
+            for (y, row) in s.rows(t, *at).enumerate() {
+                self.pixels[((t.y as usize + y) * width + t.x as usize) * 4..][..row.len()].copy_from_slice(row);
+            }
+        }
+        Ok(())
     }
 
     /// Puts exact pixels in place. `bgra` holds all tiles one after the other, all inside the picture.

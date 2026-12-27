@@ -17,6 +17,7 @@ mod seat;
 #[cfg_attr(windows, path = "service_windows.rs")]
 mod service;
 mod share;
+mod still;
 #[cfg(target_os = "linux")]
 mod usb;
 use share::{Sink, Sinks};
@@ -101,6 +102,10 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long, hide = true)]
     at_screen: bool,
+    /// When to use the computer's own monitors again and lock it, 15 seconds after the viewer left. Only for the service
+    #[cfg(windows)]
+    #[arg(long, value_enum, default_value_t = LocalMonitors::Auto)]
+    local_monitors: LocalMonitors,
     /// Run as the system's service, which lets users log in and gives each a desktop: the one open here, or a new one
     #[cfg(target_os = "linux")]
     #[arg(long)]
@@ -153,6 +158,17 @@ enum LocalDesktop {
     Ignore,
     /// Take it over, and never start a new one
     Only,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum LocalMonitors {
+    /// If there are any, which virtual machines do not have
+    Auto,
+    /// Always
+    On,
+    /// Never. They stay off while the host runs
+    Off,
 }
 
 impl Args {

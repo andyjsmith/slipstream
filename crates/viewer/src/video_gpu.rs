@@ -6,7 +6,7 @@
 use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{ensure, Context, Result};
 use egui_wgpu::{Renderer, ScreenDescriptor};
-use slip_client::{canvas::{merge_rows, Chroma}, decoder::Decoder};
+use slip_client::{canvas::{merge_rows, Chroma}, decoder::Decoder, stills::Stills};
 use slip_proto::tiles::{Move, Tile};
 use std::sync::Arc;
 use wgpu::*;
@@ -72,6 +72,8 @@ pub struct Video {
     /// Changed areas whose picture has not come out of the decoder yet.
     pending: Vec<Tile>,
     chroma: Vec<u8>,
+    /// The window takes the canvas as it is.
+    plain: bool,
 }
 
 const CANVAS: TextureFormat = TextureFormat::Bgra8Unorm;
@@ -102,6 +104,11 @@ impl Video {
         let mode = [PresentMode::Mailbox, PresentMode::Immediate].into_iter().find(|m| caps.present_modes.contains(m));
         let mut config = surface.get_default_config(&adapter, window.0.max(1), window.1.max(1)).context("the window takes no pictures")?;
         (config.format, config.view_formats) = (format, vec![]);
+        // Without a GPU, copying the picture as it is takes far less time than drawing it.
+        let plain = format == CANVAS && caps.usages.contains(TextureUsages::COPY_DST);
+        if plain {
+            config.usage |= TextureUsages::COPY_DST;
+        }
         config.present_mode = mode.unwrap_or(PresentMode::Fifo);
         config.desired_maximum_frame_latency = 1;
         surface.configure(&device, &config);
@@ -146,7 +153,7 @@ impl Video {
         let ui = Renderer::new(&device, format, Default::default());
         Ok(Self {
             device, queue, surface, config, layout, sampler, video_pipeline, copy_pipeline, ui, overlay: None, decoder: Decoder::new(!no_gpu),
-            canvas: None, lifted: None, pending: vec![], chroma: vec![],
+            canvas: None, lifted: None, pending: vec![], chroma: vec![], plain,
         })
     }
 
@@ -290,6 +297,17 @@ impl Video {
         Ok(())
     }
 
+    /// Puts the parts of a still image in place.
+    pub fn stills(&mut self, s: &Stills) -> Result<()> {
+        s.replace(&mut self.pending);
+        let c = self.canvas.as_ref().context("no canvas")?;
+        for (t, at) in &s.parts {
+            ensure!(t.x + t.w <= c.size.0 && t.y + t.h <= c.size.1, "still image outside the picture");
+            Self::write(&self.queue, &c.tex, (t.x, t.y), (t.w, t.h), &s.bgra[*at..], s.stride as u32);
+        }
+        Ok(())
+    }
+
     pub fn resize(&mut self, window: (u32, u32)) -> Result<()> {
         if window != (self.config.width, self.config.height) && window.0 > 0 && window.1 > 0 {
             (self.config.width, self.config.height) = window;
@@ -337,11 +355,26 @@ impl Video {
         if let (Some(o), Some(s)) = (&self.overlay, &screen) {
             before = self.ui.update_buffers(&self.device, &self.queue, &mut e, &o.shapes, s);
         }
-        {
-            let mut pass = begin(&mut e, &view, LoadOp::Clear(Color::BLACK)).forget_lifetime();
-            if let Some(c) = &self.canvas {
-                let top = self.overlay.as_ref().map_or(0, |o| o.top);
-                let Area { x, y, w, h } = fit_below(top as i32, (size[0] as i32, size[1] as i32), (c.size.0 as i32, c.size.1 as i32));
+        let top = self.overlay.as_ref().map_or(0, |o| o.top);
+        let area = self.canvas.as_ref().map(|c| (c, fit_below(top as i32, (size[0] as i32, size[1] as i32), (c.size.0 as i32, c.size.1 as i32))));
+        let same = area.as_ref().filter(|(c, a)| {
+            let inside = a.x >= 0 && a.y >= 0 && a.x + a.w <= size[0] as i32 && a.y + a.h <= size[1] as i32;
+            self.plain && inside && (a.w, a.h) == (c.size.0 as i32, c.size.1 as i32)
+        });
+        if let Some((c, a)) = same {
+            if c.size != size.into() {
+                drop(begin(&mut e, &view, LoadOp::Clear(Color::BLACK)));
+            }
+            let mut to = frame.texture.as_image_copy();
+            to.origin = Origin3d { x: a.x as u32, y: a.y as u32, z: 0 };
+            e.copy_texture_to_texture(c.tex.as_image_copy(), to, extent(c.size));
+        }
+        let controls = self.overlay.as_ref().is_some_and(|o| !o.shapes.is_empty());
+        if same.is_none() || controls {
+            let load = if same.is_some() { LoadOp::Load } else { LoadOp::Clear(Color::BLACK) };
+            let mut pass = begin(&mut e, &view, load).forget_lifetime();
+            if let (Some((c, area)), None) = (&area, same) {
+                let Area { x, y, w, h } = *area;
                 // The area may reach past a small window by a few pixels, which is allowed for the viewport only.
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
                 pass.set_pipeline(&self.copy_pipeline);

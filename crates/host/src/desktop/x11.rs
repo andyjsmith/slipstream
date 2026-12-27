@@ -71,7 +71,8 @@ pub fn open(kind: Kind) -> Result<Desktop> {
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: if nested { Box::new(slip_clipboard::wayland::run) } else { Box::new(slip_clipboard::x11::run) },
-        set_mode: Box::new(move |screens, hz| {
+        set_mode: Box::new(move |screens, r| {
+            let hz = r.fps;
             fps.store(hz, Relaxed);
             let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
             *asked = (screens.to_vec(), hz, 0);
@@ -130,7 +131,8 @@ fn borrow() -> Result<Desktop> {
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: Box::new(slip_clipboard::x11::run),
-        set_mode: Box::new(move |want, hz| {
+        set_mode: Box::new(move |want, r| {
+            let hz = r.fps;
             fps.store(hz, Relaxed);
             if let Some(m) = want.first() {
                 arranged.set(one_of_its_sizes(m)?);
@@ -448,6 +450,7 @@ fn capture(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()>
             whole |= screens.len() > 1;
             sink.frame(Captured { bgra: bytes, stride, width: size.0, height: size.1, first_row: top as usize, rects: &rects, pts_us });
             shown.clear();
+            sink.until_taken();
             continue;
         }
         if shown != screens {

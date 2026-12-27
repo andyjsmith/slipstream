@@ -21,14 +21,14 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         encode(&m).unwrap()
     }
     let t = |x, y, w, h| Tile { x, y, w, h };
-    let settings = |fps, quality, bitrate_mbps| Settings { fps, quality, bitrate_mbps, exact: true, audio: false };
+    let settings = |fps, quality, bitrate_mbps| Settings { fps, quality, bitrate_mbps, exact: true, audio: false, mode: Mode::Speed };
     let hello = ClientHello {
         version: PROTOCOL_VERSION, machine: "231".into(), auth: Auth::Password { user: "ann@pve!quicksand".into(), password: "s3cret".into() },
         codecs: vec![Codec::H264], settings: settings(60, 75, 0), screens: vec![],
     };
     let header = FrameHeader {
         screen: 0, seq: 300, keyframe: false, host_us: 70_000, width: 100, height: 40, moves: vec![Move { to: t(16, 0, 48, 32), x: 10, y: 8 }],
-        video_len: 0, changed: vec![0, 2, 4, 3, 11, 1], tiles: vec![t(0, 0, 16, 16), t(90, 32, 10, 8)],
+        video_len: 0, changed: vec![0, 2, 4, 3, 11, 1], stills_len: 0, stills: vec![2, 2], tiles: vec![t(0, 0, 16, 16), t(90, 32, 10, 8)],
     };
     // Every value once, and steps that run over in the differences.
     let pixels: Vec<u8> = (0..(16 * 16 + 10 * 8) * 4u32).map(|i| (i * i / 7 + i) as u8).collect();

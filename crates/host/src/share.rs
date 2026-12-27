@@ -1,15 +1,16 @@
 use crate::{
-    desktop::{self, Desktop, ScreenMode},
+    desktop::{self, Desktop, Rate, ScreenMode},
     devices::Microphone,
     codec::{CaptureSink, Captured, Encoder, EncoderSettings, Limit},
     native::{self, monotonic_us},
+    still::{Look, Still},
     screen::{that_fit, Encoding, Pace, Screen, Work},
     Args,
 };
 use anyhow::{Context, Result};
 use slip_net::{quinn::Connection, Identity};
 use slip_proto::{
-    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Offer, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Mode, Offer, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -45,6 +46,9 @@ pub struct Sink {
 impl CaptureSink for Sink {
     fn frame(&mut self, f: Captured<'_>) {
         self.all.screens[self.index].update(&f);
+    }
+    fn until_taken(&mut self) {
+        self.all.screens[self.index].until_taken();
     }
     fn cursor(&mut self, c: Option<CursorImage>) {
         // A screen the pointer has left reports it as hidden.
@@ -83,11 +87,14 @@ struct Viewer {
     offer: Offer,
 }
 
+/// The most frames per second for viewers that want to save something.
+const FRUGAL_FPS: u32 = 60;
+
 /// What the desktop should be, kept for when it has to be opened again.
 #[derive(Clone, PartialEq)]
 struct Wanted {
     screens: Vec<ScreenMode>,
-    fps: u32,
+    rate: Rate,
 }
 
 /// Shared by every part of the host.
@@ -122,6 +129,15 @@ impl Host {
         self.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.conn.clone())
     }
 
+    fn send(&self, rt: &tokio::runtime::Handle, viewer: u64, header: FrameHeader, body: Vec<u8>) {
+        if let Some(conn) = self.conn(viewer) {
+            rt.spawn(async move {
+                // A failure here means the connection is ending, which `serve` handles.
+                let _ = slip_net::send_frame(&conn, &header, &body).await;
+            });
+        }
+    }
+
     /// The connection of the viewer that is there now, and its devices.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn printer(&self) -> Option<(Connection, Offer)> {
@@ -129,7 +145,8 @@ impl Host {
     }
 
     fn fps(&self, s: &Settings) -> u32 {
-        if s.fps == 0 { self.args.fps } else { s.fps.min(self.args.fps) }
+        let most = if s.mode == Mode::Speed { self.args.fps } else { self.args.fps.min(FRUGAL_FPS) };
+        if s.fps == 0 { most } else { s.fps.min(most) }
     }
 
     /// Asks the desktop for screens and for the refresh rate the viewer can use, and sends the viewer those screens.
@@ -147,7 +164,7 @@ impl Host {
             }
             m.screens = new;
         }
-        m.fps = self.fps(settings);
+        m.rate = Rate { fps: self.fps(settings), low_cpu: settings.mode == Mode::LowCpu };
         let _ = self.mode.lock().unwrap_or_else(|e| e.into_inner()).send(m.clone());
         for (i, s) in self.screens.iter().enumerate() {
             match (i < m.screens.len(), s.has(viewer)) {
@@ -187,6 +204,7 @@ impl Host {
         EncoderSettings {
             fps: self.fps(s),
             threads,
+            thorough: s.mode == Mode::LowBandwidth,
             // Quality 1 to 100 becomes x264's CRF 40 to 10. Lower is sharper.
             quality: 40.0 - f32::from(s.quality.clamp(1, 100)) * 0.3,
         }
@@ -253,10 +271,10 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
             }
             if last.as_ref() != Some(&m) {
                 let sizes = || m.screens.iter().map(|s| format!("{}x{}", s.width, s.height)).collect::<Vec<_>>().join(" + ");
-                match set_mode(&m.screens, m.fps) {
+                match set_mode(&m.screens, m.rate) {
                     Ok(()) => last = Some(m),
                     // A desktop that was just opened may not be ready yet.
-                    Err(e) if tries < 10 => {
+                    Err(e) if tries < 10 && !m.screens.is_empty() => {
                         if tries == 0 {
                             eprintln!("trying {} again: {e:#}", sizes());
                         }
@@ -265,7 +283,8 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
                         next = Some(m);
                         continue;
                     }
-                    Err(e) => eprintln!("could not change to {} at {} Hz: {e:#}", sizes(), m.fps),
+                    Err(e) if m.screens.is_empty() => eprintln!("the computer's own monitors stay off: {e:#}"),
+                    Err(e) => eprintln!("could not change to {} at {} Hz: {e:#}", sizes(), m.rate.fps),
                 }
             }
             tries = 0;
@@ -284,7 +303,7 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
 /// Waits for the next wish. Meanwhile it sees to it that the computer's own screens stay off: a monitor that is plugged
 /// in, or that comes back after losing its signal, makes the desktop use it again.
 fn wait_or_darken(
-    wishes: &std::sync::mpsc::Receiver<Wanted>, last: &Option<Wanted>, set_mode: &mut dyn FnMut(&[ScreenMode], u32) -> Result<()>,
+    wishes: &std::sync::mpsc::Receiver<Wanted>, last: &Option<Wanted>, set_mode: &mut dyn FnMut(&[ScreenMode], Rate) -> Result<()>,
 ) -> Option<Wanted> {
     let mut tries = 0;
     loop {
@@ -296,7 +315,7 @@ fn wait_or_darken(
         #[cfg(target_os = "linux")]
         if let (true, Some(m)) = (crate::seat::screens_on(), last) {
             if tries < 5 {
-                let _ = set_mode(&m.screens, m.fps);
+                let _ = set_mode(&m.screens, m.rate);
             } else if tries == 5 {
                 eprintln!("a screen of the computer cannot be turned off, so the desktop may be seen there");
             }
@@ -319,6 +338,9 @@ async fn open(args: &Args) -> Result<Desktop> {
         }
         return Ok(desktop);
     }
+    #[cfg(windows)]
+    return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off });
+    #[cfg(not(windows))]
     desktop::open(args.fps, args.borrowed().is_some()).await
 }
 
@@ -375,7 +397,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         next_viewer: AtomicU64::new(1),
         stats: Mutex::default(),
         info: Mutex::new(StreamInfo { max_fps: args.fps, codec: Codec::H264, max_screens: 1, host: host_name(), desktop: String::new() }),
-        wanted: Mutex::new(Wanted { screens: desktop.screens.clone(), fps: args.fps.min(60) }),
+        wanted: Mutex::new(Wanted { screens: desktop.screens.clone(), rate: Rate { fps: args.fps.min(60), low_cpu: false } }),
         mode: Mutex::new(std::sync::mpsc::channel().0),
         input: Mutex::new(mpsc::unbounded_channel().0),
         paste: Mutex::new(mpsc::unbounded_channel().0),
@@ -483,7 +505,15 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 eprintln!("ready again");
             }
             _ = tick.tick() => {
-                alone = if host.viewer().is_some() { 0 } else { alone + 1 };
+                {
+                    let viewer = host.viewer();
+                    alone = if viewer.is_some() { 0 } else { alone + 1 };
+                    if cfg!(windows) && alone == 15 {
+                        // While no new viewer can get in between. No screens means that the desktop is not needed.
+                        let rate = Rate { fps: 60, low_cpu: false };
+                        let _ = host.mode.lock().unwrap_or_else(|e| e.into_inner()).send(Wanted { screens: vec![], rate });
+                    }
+                }
                 if alone > 30 && host.args.is_served_machine() {
                     return Ok(());
                 }
@@ -568,7 +598,7 @@ async fn told_to_stop(args: &Args) {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Handle) -> Result<()> {
+fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtime::Handle) -> Result<()> {
     let mut enc = Encoding::new();
     let mut encoder: Option<(Encoder, (usize, usize), EncoderSettings)> = None;
     let mut packer = Packer::new()?;
@@ -578,25 +608,18 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
     // What the network takes in one second.
     let mut bytes_per_second = 0u64;
     let mut automatic = false;
-    let send = |viewer: u64, header: FrameHeader, body: Vec<u8>| {
-        if let Some(conn) = host.conn(viewer) {
-            rt.spawn(async move {
-                // A failure here means the connection is ending, which `serve` handles.
-                let _ = slip_net::send_frame(&conn, &header, &body).await;
-            });
-        }
-    };
     loop {
         let work = source.next(&mut enc);
         let (width, height) = (enc.picture.width as u32, enc.picture.height as u32);
         match work {
-            Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, mut moves, settings } => {
+            Work::Video { viewer, seq, mut keyframe, pts_us, mut changed, mut moves, mut stills, settings } => {
                 let t = Instant::now();
                 let (size, wanted) = ((enc.picture.width, enc.picture.height), host.encoder_settings(&settings, threads));
                 let (new, pace) = host.allowance(viewer, index, &settings, width * height);
                 source.pace(viewer, pace);
                 bytes_per_second = u64::from(new.kbps) * 125 * u64::from(pace.fps.min(wanted.fps)) / u64::from(wanted.fps);
                 // Small changes are not worth the encoder's trouble.
+                enc.room = (bytes_per_second / u64::from(pace.fps.min(wanted.fps)).max(1)) as usize;
                 let changed_much = !(0.9..1.1).contains(&(new.kbps as f32 / limit.kbps as f32)) || new.burst != limit.burst;
                 if changed_much {
                     limit = new;
@@ -606,7 +629,7 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
                     drop(encoder.take());
                     encoder = Some((Encoder::new(size.0, size.1, &wanted, limit)?, size, wanted));
                     if !keyframe {
-                        (keyframe, changed, moves) = (true, enc.whole(), vec![]);
+                        (keyframe, changed, moves, stills) = (true, enc.whole(), vec![], vec![]);
                     }
                 }
                 let (x, ..) = encoder.as_mut().expect("just made");
@@ -617,17 +640,38 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
                 } else {
                     (vec![], false)
                 };
-                {
-                    let mut s = host.stats.lock().unwrap();
-                    s.frames += 1;
-                    s.bytes += data.len();
-                    s.encode_ms.push((enc.prepared + t.elapsed()).as_secs_f32() * 1e3);
-                }
                 automatic = settings.bitrate_mbps == 0;
-                source.sent(viewer, false, Duration::from_micros(data.len() as u64 * 1_000_000 / bytes_per_second.max(1)), automatic);
-                let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
-                let video_len = data.len() as u32;
-                send(viewer, FrameHeader { screen, seq, keyframe, host_us, width, height, video_len, changed, moves, tiles: vec![] }, data);
+                let still = if stills.is_empty() { None } else { Some(Still::new(enc.bgra(), size, &stills)?) };
+                // Text needs all of its colors. Larger changes are mostly pictures and shadows, and are made exact later.
+                let look = Look { quality: 30 + settings.quality.clamp(1, 100) / 3 * 2, full_color: settings.mode == Mode::Speed && still.as_ref().is_some_and(|s| s.blocks() <= 256) };
+                let (host, tokio, took, bytes_per_second) = (host.clone(), rt.clone(), enc.prepared + t.elapsed(), bytes_per_second.max(1));
+                let finish = move |mut data: Vec<u8>| -> Result<()> {
+                    let t = Instant::now();
+                    let video_len = data.len() as u32;
+                    if let Some(s) = &still {
+                        data.extend(s.encode(look)?);
+                    }
+                    {
+                        let mut s = host.stats.lock().unwrap();
+                        s.frames += 1;
+                        s.bytes += data.len();
+                        s.encode_ms.push((took + t.elapsed()).as_secs_f32() * 1e3);
+                    }
+                    host.screens[index].sent(viewer, false, Duration::from_micros(data.len() as u64 * 1_000_000 / bytes_per_second), automatic);
+                    let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
+                    let stills_len = data.len() as u32 - video_len;
+                    let header = FrameHeader {
+                        screen, seq, keyframe, host_us, width, height, video_len, changed, moves, stills_len, stills, tiles: vec![],
+                    };
+                    host.send(&tokio, viewer, header, data);
+                    Ok(())
+                };
+                if data.is_empty() {
+                    // Meanwhile the next picture can be prepared. Viewers put them in order.
+                    rt.spawn_blocking(move || if let Err(e) = finish(data) { eprintln!("{e:#}") });
+                } else {
+                    finish(data)?;
+                }
             }
             Work::Exact { viewer, seq, mut tiles } => {
                 let per_second = if bytes_per_second == 0 { 12_500_000 } else { bytes_per_second };
@@ -645,7 +689,7 @@ fn encode_loop(host: &Host, screen: usize, threads: u32, rt: &tokio::runtime::Ha
                 enc.packed(data.len(), most);
                 host.stats.lock().unwrap().exact_bytes += data.len();
                 source.sent(viewer, true, Duration::from_micros(data.len() as u64 * 1_000_000 / per_second), automatic);
-                send(viewer, FrameHeader { screen, seq, width, height, tiles, ..Default::default() }, data);
+                host.send(rt, viewer, FrameHeader { screen, seq, width, height, tiles, ..Default::default() }, data);
             }
         }
     }

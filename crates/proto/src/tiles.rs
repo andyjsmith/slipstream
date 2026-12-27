@@ -97,6 +97,25 @@ pub fn unpack_blocks(packed: &[u8], width: u32, height: u32) -> Result<Vec<Tile>
     Ok(out)
 }
 
+/// How many blocks lie side by side in a still image. Rows of blocks follow each other.
+pub const STILLS_ACROSS: u32 = 64;
+
+/// Where the blocks of a list are in a still image, which has them one after the other. Returns parts of the picture, each
+/// with its place in the image, and the image's size.
+pub fn still_places(strips: &[Tile]) -> (Vec<(Tile, u32, u32)>, (u32, u32)) {
+    let (mut out, mut n) = (Vec::with_capacity(strips.len()), 0);
+    for s in strips {
+        let mut x = s.x;
+        while x < s.x + s.w {
+            let len = (s.x + s.w - x).div_ceil(BLOCK).min(STILLS_ACROSS - n % STILLS_ACROSS);
+            let w = (len * BLOCK).min(s.x + s.w - x);
+            out.push((Tile { x, w, ..*s }, n % STILLS_ACROSS * BLOCK, n / STILLS_ACROSS * BLOCK));
+            (x, n) = (x + w, n + len);
+        }
+    }
+    (out, (n.min(STILLS_ACROSS) * BLOCK, n.div_ceil(STILLS_ACROSS) * BLOCK))
+}
+
 /// Compresses BGRA pixels, given as rows of `width * 4` bytes for each tile in turn.
 pub struct Packer(zstd::bulk::Compressor<'static>, Vec<u8>);
 
@@ -143,6 +162,16 @@ pub fn unpack(tiles: &[Tile], width: u32, height: u32, data: &[u8]) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_of_a_still_image_follow_each_other() {
+        let t = |x, y, w, h| Tile { x, y, w, h };
+        // 60 blocks, then a strip that has to go on in the next row, whose last block is cut off by the picture's edge.
+        let (places, size) = still_places(&[t(0, 0, 960, 16), t(1600, 1072, 88, 8)]);
+        assert_eq!(places, [(t(0, 0, 960, 16), 0, 0), (t(1600, 1072, 64, 8), 960, 0), (t(1664, 1072, 24, 8), 0, 16)]);
+        assert_eq!(size, (1024, 32));
+        assert_eq!(still_places(&[t(16, 16, 16, 16)]).1, (16, 16));
+    }
 
     #[test]
     fn block_lists_round_trip() {

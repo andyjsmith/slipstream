@@ -5,7 +5,7 @@
 //! ones. Blocks that have stopped changing are sent once more as exact pixels.
 
 use crate::{codec::{Captured, Picture, Rect}, moves::{same_colors, Moves}};
-use slip_proto::{tiles, tiles::{Move, Tile}, Settings};
+use slip_proto::{tiles, tiles::{Move, Tile}, Mode, Settings};
 use std::{
     sync::{Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -29,6 +29,8 @@ const BLOCK: usize = tiles::BLOCK as usize;
 pub struct Screen {
     inner: Mutex<Inner>,
     wake: Condvar,
+    /// The encoder has what there was.
+    taken: Condvar,
     max_in_flight: u64,
     max_fps: u32,
 }
@@ -111,13 +113,23 @@ pub struct Encoding {
     pub pixels: Vec<u8>,
     /// How long the last video picture took to prepare: finding moves and converting colors.
     pub prepared: Duration,
+    /// How many bytes a frame may have before the network holds up the next ones. Beyond that, video does better.
+    pub room: usize,
     moves: Moves,
     batch: usize,
+    /// How steadily each block has been changing.
+    heat: Vec<u8>,
 }
+
+/// So many changed blocks are always sent as a still image.
+const FEW: usize = 32;
+/// A block has this much heat after changing in eight pictures in a row. That is how films and animations look, and video
+/// needs far fewer bytes for them.
+const HOT: u8 = 16;
 
 impl Encoding {
     pub fn new() -> Self {
-        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, moves: Moves::new(), batch: 128 }
+        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, room: usize::MAX, moves: Moves::new(), batch: 128, heat: vec![] }
     }
 
     /// Finds out what only moved, and converts the colors of the rest. Also returns the blocks that need no video after all.
@@ -135,6 +147,13 @@ impl Encoding {
             moves.iter().flat_map(|m| blocks_in(&m.to, width)).for_each(|i| touched[i] = true);
             settled = (0..touched.len()).filter(|i| touched[*i]).collect();
         }
+        let mut stills = vec![];
+        // A film or an animation changes in place. What a movement leaves over is new every time.
+        let in_place = moves.is_empty();
+        if self.suits_stills(&changed, keyframe, in_place, settings.mode) {
+            stills = tiles::pack_blocks(changed.iter().copied());
+            changed.fill(false);
+        }
         for (row, changed) in changed.chunks(width.div_ceil(BLOCK)).enumerate() {
             for run in runs(changed) {
                 self.picture.convert(self.moves.picture(), run, row);
@@ -144,7 +163,27 @@ impl Encoding {
             *u = !*c as u8;
         }
         let changed = tiles::pack_blocks(changed.into_iter());
-        (Work::Video { viewer, seq, keyframe, pts_us, changed, moves, settings }, settled)
+        (Work::Video { viewer, seq, keyframe, pts_us, changed, moves, stills, settings }, settled)
+    }
+
+    /// Whether these blocks are better sent as a still image than as video.
+    fn suits_stills(&mut self, changed: &[bool], keyframe: bool, in_place: bool, mode: Mode) -> bool {
+        self.heat.resize(changed.len(), 0);
+        let (mut n, mut hot) = (0, 0);
+        for (h, c) in self.heat.iter_mut().zip(changed) {
+            *h = if *c && in_place { (*h + 2).min(HOT * 3 / 2) } else { h.saturating_sub(1) };
+            n += usize::from(*c);
+            hot += usize::from(*c && *h >= HOT);
+        }
+        // What a block of an image takes, roughly.
+        const BYTES: usize = 40;
+        let most = if mode == Mode::LowBandwidth { FEW } else { changed.len() / 7 };
+        !keyframe && n > 0 && (n <= FEW || n <= most && hot * 2 < n && n * BYTES < self.room.saturating_mul(3))
+    }
+
+    /// The last picture that was taken in, whose size is that of [`Encoding::picture`].
+    pub fn bgra(&self) -> &[u8] {
+        self.moves.picture()
     }
 
     /// Turns the last work into one that needs nothing from before.
@@ -182,7 +221,7 @@ pub fn that_fit(tiles: &[Tile], bytes: usize, most: usize) -> usize {
 }
 
 pub enum Work {
-    Video { viewer: u64, seq: u64, keyframe: bool, pts_us: u64, changed: Vec<u8>, moves: Vec<Move>, settings: Settings },
+    Video { viewer: u64, seq: u64, keyframe: bool, pts_us: u64, changed: Vec<u8>, moves: Vec<Move>, stills: Vec<u8>, settings: Settings },
     Exact { viewer: u64, seq: u64, tiles: Vec<Tile> },
 }
 
@@ -202,6 +241,7 @@ impl Screen {
                 before: (0, 0),
             }),
             wake: Condvar::new(),
+            taken: Condvar::new(),
             max_in_flight: max_in_flight.max(2),
             max_fps,
         }
@@ -257,6 +297,11 @@ impl Screen {
             drop(g);
             self.wake.notify_all();
         }
+    }
+
+    /// Waits until the encoder has taken the last picture, but not for long. Until then, another one would be work for nothing.
+    pub fn until_taken(&self) {
+        let _ = self.taken.wait_timeout_while(self.lock(), Duration::from_millis(50), |s| s.any_changed);
     }
 
     /// Starts over with this viewer, replacing any other. For a viewer that was here before, the count of frames goes on:
@@ -376,6 +421,7 @@ impl Screen {
                         let start = Instant::now();
                         let taken = s.take_video(enc);
                         drop(g);
+                        self.taken.notify_all();
                         let (work, settled) = enc.prepare(taken);
                         if !settled.is_empty() {
                             self.lock().settle(enc, &settled);

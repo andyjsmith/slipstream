@@ -80,6 +80,7 @@ These options require administrator rights. The installer uses them automaticall
 
 | Option | Description |
 | --- | --- |
+| `--local-monitors auto\|on\|off` | Whether to lock Windows and turn the [physical monitors](/slipstream/host/windows/#virtual-display) back on when no viewer is connected. `auto` does so if there are any. Default: `auto`. Service only |
 | `--install-service` | Install the service or change its options. All other options are passed to the host |
 | `--remove-service` | Stop and remove the service |
 | `--install-display FOLDER` | Install the virtual display driver from a folder |

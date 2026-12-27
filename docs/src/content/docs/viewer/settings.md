@@ -11,6 +11,7 @@ Changes apply immediately. Settings are saved and used for all hosts. To use dif
 
 | Setting | Description | Default |
 | --- | --- | --- |
+| **Optimize for** | See [Performance modes](#performance-modes) | Highest frame rate |
 | **Frame rate** | Maximum frame rate. "As fast as possible" uses the host's limit, which is 240 by default | 60 |
 | **Quality** | Video quality from 1 to 100. Applies to moving content | 75 |
 | **Bandwidth** | See [Bandwidth](#bandwidth) | Automatic |
@@ -26,6 +27,12 @@ Changes apply immediately. Settings are saved and used for all hosts. To use dif
 :::note
 The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.
 :::
+
+## Performance modes
+
+- **Highest frame rate**: uses the CPU time and bandwidth it needs.
+- **Low CPU use**: less work for the host. The frame rate is limited to 60 FPS, and Linux desktops draw no more frames than you set in **Frame rate**. For even less CPU usage, set it to 30.
+- **Low bandwidth**: for slow connections. The host spends more CPU time on each frame to make it smaller. The frame rate is limited to 60 FPS.
 
 ## Bandwidth
 

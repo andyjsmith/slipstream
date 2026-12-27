@@ -1,5 +1,5 @@
 import type { Pixels } from './exact.ts'
-import type { Move, Rect } from './protocol.ts'
+import type { Move, Rect, StillPart } from './protocol.ts'
 
 /** What to change on the canvas for one picture. */
 export interface Paint {
@@ -11,6 +11,9 @@ export interface Paint {
   /** The whole picture as the video has it, of which only `changed` counts. */
   frame?: VideoFrame
   changed: Rect[]
+  /** Small changes, each of whose parts belongs somewhere else. */
+  image?: ImageBitmap
+  stills: StillPart[]
   /** Exact pixels, which go on top. */
   pixels: Pixels[]
 }
@@ -36,7 +39,7 @@ export class Painter {
   }
 
   /** Draws a picture. Returns whether it has another size than the last. */
-  paint({ width, height, moves, frame, changed, pixels }: Paint): boolean {
+  paint({ width, height, moves, frame, changed, image, stills, pixels }: Paint): boolean {
     const resized = this.canvas.width !== width || this.canvas.height !== height
     if (resized) {
       this.canvas.width = width
@@ -46,6 +49,10 @@ export class Painter {
     if (frame) {
       this.paintVideo(frame, changed, width * height)
       frame.close()
+    }
+    if (image) {
+      for (const { x, y, w, h, fromX, fromY } of stills) this.context.drawImage(image, fromX, fromY, w, h, x, y, w, h)
+      image.close()
     }
     for (const { rgba, w, h, x, y } of pixels) this.context.putImageData(new ImageData(rgba, w, h), x, y)
     return resized

@@ -8,6 +8,7 @@ description.workspace = true
 [dependencies]
 slip-proto.workspace = true
 slip-net.workspace = true
+slip-client.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 clap.workspace = true

@@ -92,7 +92,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |want, fps| screens.set(want, fps)),
+        set_mode: Box::new(move |want, r| screens.set(want, r.fps)),
         alone: false,
         keep: Box::new((remote, session)),
     })
@@ -140,7 +140,7 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(slip_clipboard::wayland::run),
-        set_mode: Box::new(move |want, fps| screens.set(want, fps)),
+        set_mode: Box::new(move |want, r| screens.set(want, r.fps)),
         alone: true,
         keep: Box::new((remote, session)),
     })

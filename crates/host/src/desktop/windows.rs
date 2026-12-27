@@ -6,22 +6,22 @@ use super::{
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::{counter_us, monotonic_us},
-    Sink, Sinks,
+    LocalMonitors, Sink, Sinks,
 };
 use anyhow::{ensure, Context, Result};
 use slip_proto::{keys, ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::BTreeSet,
-    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc},
+    sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use windows::{
-    core::{Interface, HSTRING, PCWSTR},
+    core::{Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{GENERIC_ALL, HMODULE, RECT},
         Graphics::{Direct3D::D3D_DRIVER_TYPE_UNKNOWN, Direct3D11::*, Dxgi::{Common::*, *}, Gdi::*},
-        System::{Power::*, StationsAndDesktops::*},
+        System::{Power::*, RemoteDesktop::*, Shutdown::LockWorkStation, StationsAndDesktops::*},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
@@ -29,18 +29,20 @@ use windows::{
 /// Windows refuses to go from here to a lower rate. For fewer frames than that, only capture slows down.
 const LEAST_HZ: u32 = 60;
 
-pub fn open() -> Result<Desktop> {
-    let keep = Box::new(Restore(Layout::current()?));
+pub fn open(local: LocalMonitors) -> Result<Desktop> {
     let ours = virtual_display::installed();
     let mut scales = Scales::default();
-    if ours {
+    let monitors = Arc::new(Mutex::new(Monitors::new(if ours { local } else { LocalMonitors::Off })?));
+    let keep = Box::new(Restore(monitors.clone()));
+    let resting = lock(&monitors).resting;
+    if ours && !resting {
         // Tried again as soon as a viewer says which size it wants.
         if let Err(e) = virtual_display::set(&one_screen(1920, 1080), LEAST_HZ, &mut scales) {
             eprintln!("cannot use the virtual display: {e:#}");
         }
     }
-    let screens = outputs()?;
-    let arranged = Arrangement::new(screens.clone());
+    let screens = if resting { one_screen(1920, 1080).to_vec() } else { outputs()? };
+    let arranged = Arrangement::new(if resting { vec![] } else { screens.clone() });
     let (for_capture, for_input) = (arranged.clone(), arranged.clone());
     let fps = Arc::new(AtomicU32::new(60));
     let rate = fps.clone();
@@ -52,9 +54,13 @@ pub fn open() -> Result<Desktop> {
         capture: Box::new(move |sinks| capture_all(&sinks, &rate, &for_capture)),
         clipboard: Box::new(slip_clipboard::windows::run),
         input: Box::new(move |rx| input(rx, &for_input)),
-        set_mode: Box::new(move |want, hz| {
-            fps.store(hz, Relaxed);
-            let hz = hz.max(LEAST_HZ);
+        set_mode: Box::new(move |want, r| {
+            if want.is_empty() {
+                return lock(&monitors).rest(|| arranged.set(vec![]));
+            }
+            fps.store(r.fps, Relaxed);
+            let hz = r.fps.max(LEAST_HZ);
+            lock(&monitors).leave()?;
             if virtual_display::installed() {
                 virtual_display::set(want, hz, &mut scales)?;
             } else if let [one] = want {
@@ -228,8 +234,8 @@ impl Duplication {
 }
 
 fn capture_all(sinks: &Sinks, fps: &AtomicU32, arranged: &Arrangement) -> Result<()> {
-    // SAFETY: no preconditions. A sleeping screen has no picture to share.
-    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+    // SAFETY: no preconditions. Nobody can connect to a sleeping computer.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
     std::thread::scope(|s| {
         for i in 0..slip_proto::MAX_SCREENS {
             s.spawn(move || capture(sinks.on(i), fps, arranged, i));
@@ -331,6 +337,7 @@ fn duplicate(d: &mut Duplication, sink: &mut Sink, fps: &AtomicU32, shape: &mut 
             let (now, interval) = (Instant::now(), Duration::from_secs(1).mul_f32(0.93) / fps);
             next = if next + interval < now { now } else { next + interval };
             std::thread::sleep(next.saturating_duration_since(now));
+            sink.until_taken();
         }
         if hold {
             // SAFETY: as above.
@@ -498,16 +505,123 @@ fn apply_mode(name: &HSTRING, mut m: DEVMODEW) -> Result<()> {
     Ok(())
 }
 
-/// Puts the screens back as they were when dropped.
-struct Restore(Layout);
-impl Drop for Restore {
-    fn drop(&mut self) {
+/// Who has the desktop: the computer's own monitors, or our virtual screens.
+struct Monitors {
+    /// When to give the desktop back to them.
+    local: LocalMonitors,
+    /// They have it.
+    resting: bool,
+    /// There were real ones. Some disappear while they are not used.
+    real: bool,
+    /// How they were arranged.
+    before: Option<Layout>,
+}
+
+impl Monitors {
+    fn new(local: LocalMonitors) -> Result<Self> {
+        let now = Layout::current()?;
+        // Our screens are still there if the previous host crashed, and the desktop may be unlocked.
+        let left_over = now.has_ours();
+        let real = virtual_display::real_monitors();
+        let resting = !left_over && (local == LocalMonitors::On || local == LocalMonitors::Auto && real);
+        if !resting {
+            stay_awake(true);
+        }
+        Ok(Self { local, resting, real, before: (!left_over).then_some(now) })
+    }
+
+    /// A viewer needs the desktop.
+    fn leave(&mut self) -> Result<()> {
+        if self.resting {
+            (self.before, self.real) = (Some(Layout::current()?), virtual_display::real_monitors());
+            self.resting = false;
+        }
+        stay_awake(true);
+        Ok(())
+    }
+
+    /// Nobody needs it anymore. Whoever sits at the computer must not find it open.
+    fn rest(&mut self, stop_capture: impl FnOnce()) -> Result<()> {
+        self.real |= virtual_display::real_monitors();
+        if self.resting || self.local == LocalMonitors::Off || self.local == LocalMonitors::Auto && !self.real {
+            return Ok(());
+        }
+        ensure!(lock_computer(), "Windows did not lock the computer");
+        stop_capture();
+        self.give_back();
+        stay_awake(false);
+        Ok(())
+    }
+
+    fn give_back(&mut self) {
         follow_desktop();
         // SAFETY: no arguments means the saved settings.
         unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
-        if let Err(e) = self.0.apply(false) {
+        if let Some(Err(e)) = self.before.take().map(|l| l.apply(false)) {
             eprintln!("could not bring the screens back: {e:#}");
         }
         virtual_display::off();
+        self.resting = true;
+    }
+}
+
+/// Puts everything back as it was when the host ends.
+struct Restore(Arc<Mutex<Monitors>>);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let mut m = lock(&self.0);
+        if !m.resting {
+            if m.local != LocalMonitors::Off && (m.real || m.local == LocalMonitors::On) && !lock_computer() {
+                eprintln!("Windows did not lock the computer");
+            }
+            m.give_back();
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the screens on, or lets them sleep. It counts for the calling thread, until that asks again.
+fn stay_awake(screens: bool) {
+    let more = if screens { ES_DISPLAY_REQUIRED } else { EXECUTION_STATE(0) };
+    // SAFETY: no preconditions.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | more) };
+    if screens {
+        // Screens that sleep already need somebody to move the mouse.
+        follow_desktop();
+        let mi = MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() };
+        // SAFETY: one valid event of the stated size.
+        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], size_of::<INPUT>() as i32) };
+    }
+}
+
+/// Locks the computer and waits until it is. True as well if nobody is logged in.
+fn lock_computer() -> bool {
+    let start = Instant::now();
+    loop {
+        match locked() {
+            Some(true) => return true,
+            // SAFETY: no preconditions.
+            Some(false) => drop(unsafe { LockWorkStation() }),
+            None => {}
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn locked() -> Option<bool> {
+    let (mut p, mut n) = (PWSTR::null(), 0);
+    // SAFETY: Windows returns this structure for this question, and it is freed after its last use.
+    unsafe {
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut p, &mut n).ok()?;
+        let i = *p.0.cast::<WTSINFOEXW>();
+        WTSFreeMemory(p.0.cast());
+        let i = (i.Level == 1).then_some(i.Data.WTSInfoExLevel1)?;
+        Some(i.UserName[0] == 0 || i.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK)
     }
 }

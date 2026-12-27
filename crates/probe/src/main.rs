@@ -226,7 +226,7 @@ async fn main() -> Result<()> {
     });
 
     let mut sound = (0u32, 0i16);
-    let mut exact = (0usize, 0usize);
+    let (mut exact, mut still) = ((0usize, 0usize), (0usize, 0usize));
     // Frames with moves, areas and pixels; and pixels that came as video.
     let (mut moved, mut painted) = ((0usize, 0usize, 0usize), 0usize);
     let mut pictures: Vec<((u32, u32), Vec<u8>)> = vec![((0, 0), vec![]); MAX_SCREENS];
@@ -266,7 +266,7 @@ async fn main() -> Result<()> {
                 let f = f.context("connection lost")?;
                 let now = Instant::now();
                 let h = &f.header;
-                let (video, px) = f.data.split_at(h.video_len as usize);
+                let (video, image, px) = slip_client::stills::split(h, &f.data)?;
                 let (shape, canvas) = &mut pictures[usize::from(h.screen)];
                 if *shape != (h.width, h.height) {
                     *shape = (h.width, h.height);
@@ -289,6 +289,15 @@ async fn main() -> Result<()> {
                         canvas[at..at + t.w as usize * 3].chunks_exact_mut(3).for_each(|p| p.copy_from_slice(&[255, 0, 255]));
                     }
                 }
+                let s = slip_client::stills::decode(h, image)?;
+                for (t, at) in &s.parts {
+                    still = (still.0 + (t.w * t.h) as usize, still.1);
+                    for (y, row) in s.rows(t, *at).enumerate() {
+                        let at = ((t.y as usize + y) * h.width as usize + t.x as usize) * 3;
+                        canvas[at..].chunks_exact_mut(3).zip(row.chunks_exact(4)).for_each(|(to, p)| to.copy_from_slice(&[p[2], p[1], p[0]]));
+                    }
+                }
+                still.1 += image.len();
                 if !h.tiles.is_empty() {
                     let bgra = tiles::unpack(&h.tiles, h.width, h.height, px)?;
                     exact = (exact.0 + bgra.len() / 4, exact.1 + px.len());
@@ -306,7 +315,7 @@ async fn main() -> Result<()> {
                 if a.ack_delay_ms > 0 { tokio::time::sleep(Duration::from_millis(a.ack_delay_ms)).await; }
                 write_msg(&mut acks, &ClientMsg::Ack { screen: f.header.screen, seq: f.header.seq }).await?;
                 keys += f.header.keyframe as u32;
-                if f.header.video_len == 0 && f.header.moves.is_empty() { continue }
+                if f.header.video_len == 0 && f.header.stills_len == 0 && f.header.moves.is_empty() { continue }
                 if now < warm { continue }
                 count += 1;
                 bytes += f.data.len();
@@ -336,6 +345,7 @@ async fn main() -> Result<()> {
         count as f32 / secs, stat(&mut gaps), stat(&mut host), bytes as f32 * 8e-6 / secs, client.conn.rtt().as_secs_f32() * 1e3,
     );
     println!("moved: {:.1} Mpixel in {} areas of {} frames | video: {:.1} Mpixel", moved.2 as f32 / 1e6, moved.1, moved.0, painted as f32 / 1e6);
+    println!("still images: {:.1} Mpixel in {:.2} MB", still.0 as f32 / 1e6, still.1 as f32 / 1e6);
     println!(
         "exact: {:.1} Mpixel in {:.2} MB | sound: {} packets, loudest {}",
         exact.0 as f32 / 1e6, exact.1 as f32 / 1e6, sound.0, sound.1

@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 7. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 8. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
@@ -20,10 +20,10 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/7` | Protocol version 7 |
+| `slip/8` | Protocol version 8 |
 | `slip-version` | Fallback if there is no common version |
 
-If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `7 0.4.0`. This mechanism stays the same in all protocol versions.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `8 0.5.0`. This mechanism stays the same in all protocol versions.
 
 ## Message encoding
 
@@ -63,13 +63,15 @@ On Proxmox, the password can also be a login ticket (`PVE:…`), or an API token
 
 ## Frames
 
-Each frame stream contains a `FrameHeader`, `video_len` bytes of video, and compressed lossless pixels. The maximum total size is 64 MiB.
+Each frame stream contains a `FrameHeader`, `video_len` bytes of video, `stills_len` bytes of a still image, and compressed lossless pixels. The client draws them in this order, after the moved areas. The maximum total size is 64 MiB.
 
-**Video.** H.264 High profile, 4:2:0, BT.709 limited range, as an Annex B byte stream. Keyframes include SPS and PPS. There are no B-frames, so each frame can be displayed as soon as it is decoded. A frame can also contain only moved areas or lossless pixels. H.264 is currently the only codec. `ClientHello` and `Welcome` contain codec fields so that others can be added.
+**Video.** H.264 High profile, 4:2:0, BT.709 limited range, as an Annex B byte stream. Keyframes include SPS and PPS. There are no B-frames, so each frame can be displayed as soon as it is decoded. A frame can also have no video. H.264 is currently the only codec. `ClientHello` and `Welcome` contain codec fields so that others can be added.
 
 **Moved areas.** `moves` lists areas to copy within the displayed picture, for example when a window is dragged or a page is scrolled. The client must do this before it draws the rest of the frame. All areas are read from the picture as it was before the frame, so read all of them before writing any. An area can overlap its own source.
 
 **Changed blocks.** The frame is divided into 16×16 pixel blocks, in row order. `changed` contains run lengths as LEB128 integers, alternating between unchanged and changed blocks and starting with unchanged. The client must copy only the changed blocks from the decoded video. Other blocks may already contain lossless pixels, and after a move the video still shows their old content. Do not draw them from the video.
+
+**Still image.** A JPEG image with small changes. `stills` lists its blocks in the same format as `changed`, and no block is in both lists. The image contains these blocks one after the other, 64 in each row, without gaps. A block at the right or bottom edge of the screen can be smaller than 16×16. Its place in the image is still 16×16, and the rest is padding.
 
 **Lossless pixels.** Contains the pixels of all areas in `tiles`, in order, row by row, as 8-bit BGRA. In each row, the first pixel is stored unchanged. Each following pixel is stored as the bytewise difference (modulo 256) from its left neighbor. The data for all areas is compressed together with zstd.
 
@@ -123,7 +125,7 @@ The host sends `Accepts` after `Welcome`. The client sends `Offer` after that an
 | 3 | Error | Reconnect |
 | 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
 | 5 | Access is no longer allowed | Show the reason and stop |
-| 6 | No common protocol version. The reason contains the host's version, such as `7 0.4.0` | Show which side to update |
+| 6 | No common protocol version. The reason contains the host's version, such as `8 0.5.0` | Show which side to update |
 
 If the connection is lost without a close code, reconnect with the same credentials.
 
@@ -135,11 +137,11 @@ Fields are listed in the order they are sent. `[…]` is a list.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | u32 | 7 |
+| `version` | u32 | 8 |
 | `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
-| `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool |
+| `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool, `mode` (0 `Speed`, 1 `LowCpu`, 2 `LowBandwidth`) |
 | `screens` | [`ScreenMode`] | `x` i32, `y` i32, `width` u32, `height` u32, `scale` u32 in percent. An empty list keeps the current screens |
 
 ### ServerMsg (host)
@@ -192,6 +194,8 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | `moves` | [`Move`] | Moved areas: `to` (a `Tile`, see below), then `x` u32 and `y` u32 of the source |
 | `video_len` | u32 | Size of the video data in bytes |
 | `changed` | bytes | Changed blocks, see [Frames](#frames) |
+| `stills_len` | u32 | Size of the still image in bytes, or 0 |
+| `stills` | bytes | Blocks in the still image, see [Frames](#frames) |
 | `tiles` | [`Tile`] | Lossless areas: `x` u32, `y` u32, `w` u32, `h` u32 |
 
 ### Limits

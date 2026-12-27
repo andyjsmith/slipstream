@@ -14,4 +14,5 @@ pub mod print;
 #[cfg_attr(windows, path = "record_windows.rs")]
 mod record;
 pub mod sound;
+pub mod stills;
 pub mod usb;

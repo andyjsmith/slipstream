@@ -2,7 +2,7 @@
 
 use crate::{Program, SlipPicture, SlipRect};
 use anyhow::Result;
-use slip_client::{canvas::Canvas, link::{Shared, Update}};
+use slip_client::{canvas::Canvas, link::{Shared, Update}, stills};
 use slip_proto::{tiles::{self, Tile}, ClientMsg};
 use std::{
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc},
@@ -69,7 +69,7 @@ fn run(screen: u8, shared: &Shared, program: Program, gpu: bool, state: &State, 
                             state.size.store(u64::from(h.width) << 32 | u64::from(h.height), Relaxed);
                             changed = vec![Tile { x: 0, y: 0, w: h.width, h: h.height }];
                         }
-                        let (data, pixels) = f.data.split_at(h.video_len as usize);
+                        let (data, image, pixels) = stills::split(h, &f.data)?;
                         if !waiting_for_key {
                             tiles::check_moves(&h.moves, h.width, h.height)?;
                             canvas.shift(&h.moves);
@@ -79,6 +79,11 @@ fn run(screen: u8, shared: &Shared, program: Program, gpu: bool, state: &State, 
                             let blocks = tiles::unpack_blocks(&h.changed, h.width, h.height)?;
                             changed.extend(canvas.decode(data, blocks)?);
                             waiting_for_key = false;
+                        }
+                        if !image.is_empty() && !waiting_for_key {
+                            let s = stills::decode(h, image)?;
+                            canvas.stills(&s)?;
+                            changed.extend(s.parts.iter().map(|p| p.0));
                         }
                         if !h.tiles.is_empty() {
                             canvas.exact(&h.tiles, &tiles::unpack(&h.tiles, h.width, h.height, pixels)?)?;

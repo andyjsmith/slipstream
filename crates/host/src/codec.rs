@@ -20,6 +20,7 @@ struct EncoderConfig {
     threads: c_int,
     max_kbps: c_int,
     buffer_kbit: c_int,
+    thorough: c_int,
     quality: f32,
 }
 
@@ -55,6 +56,8 @@ pub struct Captured<'a> {
 pub trait CaptureSink {
     fn frame(&mut self, frame: Captured<'_>);
     fn cursor(&mut self, cursor: Option<slip_proto::CursorImage>);
+    /// Waits for a moment if the last picture is still waiting for the encoder. Fetching another would be work for nothing.
+    fn until_taken(&mut self) {}
 }
 
 /// An NV12 picture, padded to whole 16x16 macroblocks.
@@ -105,6 +108,8 @@ pub struct EncoderSettings {
     pub fps: u32,
     pub threads: u32,
     pub quality: f32,
+    /// Spends far more time on each picture to make it smaller.
+    pub thorough: bool,
 }
 
 /// How much an encoder may put out. Unlike its other settings this can change at any time.
@@ -140,6 +145,7 @@ impl Encoder {
             threads: s.threads as c_int,
             max_kbps,
             buffer_kbit,
+            thorough: s.thorough.into(),
             quality: s.quality,
         };
         // SAFETY: plain configuration, copied by the callee.

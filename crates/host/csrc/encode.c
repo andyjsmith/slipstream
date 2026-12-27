@@ -56,7 +56,7 @@ struct slip_encoder { x264_t *x; int64_t frame; int max_kbps, buffer_kbit; };
 struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
 {
 	x264_param_t p;
-	if (x264_param_default_preset(&p, "ultrafast", "zerolatency") < 0)
+	if (x264_param_default_preset(&p, c->thorough ? "fast" : "ultrafast", "zerolatency") < 0)
 		return NULL;
 	p.i_log_level = X264_LOG_WARNING;
 	p.i_width = c->width;
@@ -72,6 +72,11 @@ struct slip_encoder *slip_encoder_new(const struct slip_encoder_config *c)
 	p.b_repeat_headers = 1;
 	p.b_annexb = 1;
 	p.analyse.b_mb_info = 1;
+	if (c->thorough) {
+		/* What moves on a desktop often goes much further than in films. */
+		p.analyse.i_me_method = X264_ME_UMH;
+		p.analyse.i_me_range = 64;
+	}
 	p.rc.i_rc_method = X264_RC_CRF;
 	p.rc.f_rf_constant = c->quality;
 	/* Whatever slip_encoder_limit says later. There has to be a limit now for it to be changeable. */

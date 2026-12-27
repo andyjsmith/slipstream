@@ -77,7 +77,7 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
             }
         }),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
-        set_mode: Box::new(move |want, fps| rt.block_on(screens.set(want, fps))),
+        set_mode: Box::new(move |want, r| rt.block_on(screens.set(want, r.fps))),
         alone: borrowed,
         keep: Box::new((bus, session, casting)),
     })

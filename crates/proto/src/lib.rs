@@ -4,7 +4,7 @@
 //! - one bidirectional control stream opened by the client: [`ClientHello`], then [`ServerMsg`]s back. The first is
 //!   [`ServerMsg::Welcome`], [`ServerMsg::Rejected`] or [`ServerMsg::Handoff`], after any number of [`ServerMsg::Wait`]
 //! - unidirectional client streams carrying [`ClientMsg`]s (input and feedback travel separately)
-//! - one unidirectional server stream per picture update: [`FrameHeader`] with moved areas, video bytes, exact pixels.
+//! - one unidirectional server stream per picture update: [`FrameHeader`] with moved areas, video bytes, a still image, exact pixels.
 //!   Every screen has its own sequence of updates
 //! - datagrams carry sound, see [`audio`]: what the desktop plays from the server, and the microphone from the client
 //! - more bidirectional streams for devices: the server opens one for each [`PrintJob`],
@@ -18,9 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/7";
+pub const ALPN: &[u8] = b"slip/8";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -39,6 +39,38 @@ pub enum Codec {
     H264,
 }
 
+/// What matters most to the viewer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    /// The highest frame rate.
+    #[default]
+    Speed,
+    /// Less work for the host: the desktop draws no more than the frame rate limit, and less is spent on each picture.
+    LowCpu,
+    /// As few bytes as possible, for more work.
+    LowBandwidth,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Speed, Mode::LowCpu, Mode::LowBandwidth];
+
+    /// As it is written on command lines and in files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Speed => "speed",
+            Mode::LowCpu => "low-cpu",
+            Mode::LowBandwidth => "low-bandwidth",
+        }
+    }
+}
+
+impl std::str::FromStr for Mode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Mode::ALL.into_iter().find(|m| m.name() == s).ok_or_else(|| "use speed, low-cpu, or low-bandwidth".into())
+    }
+}
+
 /// As [`Settings::bitrate_mbps`]: as much as the host allows, whatever the network does.
 pub const NO_LIMIT: u32 = u32::MAX;
 
@@ -55,11 +87,12 @@ pub struct Settings {
     /// Resend areas that stopped changing as exact pixels.
     pub exact: bool,
     pub audio: bool,
+    pub mode: Mode,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { fps: 60, quality: 75, bitrate_mbps: 0, exact: true, audio: true }
+        Self { fps: 60, quality: 75, bitrate_mbps: 0, exact: true, audio: true, mode: Mode::Speed }
     }
 }
 
@@ -323,10 +356,15 @@ pub struct FrameHeader {
     /// Areas to copy within the picture shown now, before anything else in this update is drawn. All of them read what was
     /// there before the first is written.
     pub moves: Vec<tiles::Move>,
-    /// Bytes of video at the start of the body. The rest is compressed exact pixels for `tiles`.
+    /// Bytes of video at the start of the body. After it come `stills_len` bytes of a still image, and compressed exact
+    /// pixels for `tiles`.
     pub video_len: u32,
     /// Blocks this video frame changes, see [`tiles::pack_blocks`]. Others keep what they show now.
     pub changed: Vec<u8>,
+    /// Bytes of a JPEG image with the blocks in `stills`, which are none of those in `changed`.
+    pub stills_len: u32,
+    /// Blocks to draw from the still image, as a list like `changed`. [`tiles::still_places`] tells where each one is.
+    pub stills: Vec<u8>,
     pub tiles: Vec<tiles::Tile>,
 }
 

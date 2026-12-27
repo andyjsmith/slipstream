@@ -264,6 +264,11 @@ impl Layout {
         }
     }
 
+    /// Whether one of our screens is in use.
+    pub fn has_ours(&self) -> bool {
+        self.0.iter().any(|p| index(p).is_some())
+    }
+
     /// Whether these are exactly our screens, as wanted.
     fn is(&self, want: &[ScreenMode], hz: u32) -> bool {
         self.0.len() == want.len()
@@ -275,6 +280,23 @@ impl Layout {
                 })
             })
     }
+}
+
+/// Whether a monitor is connected to a real graphics card, used or not.
+pub fn real_monitors() -> bool {
+    let connected = |p: &&DISPLAYCONFIG_PATH_INFO| p.targetInfo.targetAvailable.as_bool();
+    Layout::query(QDC_ALL_PATHS).is_ok_and(|all| all.0.iter().filter(connected).any(|p| {
+        let a: Option<DISPLAYCONFIG_ADAPTER_NAME> = info(DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME.0, p.targetInfo.adapterId, p.targetInfo.id);
+        a.is_some_and(|a| is_real(&text(&a.adapterDevicePath)))
+    }))
+}
+
+/// Whether this is the path of a graphics card, rather than one that a virtual machine or a program made up.
+fn is_real(adapter: &str) -> bool {
+    // Red Hat (two), Bochs, VMware, VirtualBox, and Microsoft
+    let virtual_makers = ["1AF4", "1B36", "1234", "15AD", "80EE", "1414"];
+    let maker = adapter.to_uppercase().split_once("PCI#VEN_").and_then(|(_, m)| m.get(..4).map(String::from));
+    maker.is_some_and(|m| !virtual_makers.contains(&&m[..]))
 }
 
 /// Asks Windows for one of its display structures.

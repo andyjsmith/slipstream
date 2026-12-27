@@ -2,7 +2,7 @@ import { cursorStyle } from './cursor.ts'
 import { linuxKey } from './keys.ts'
 import { Painter } from './painter.ts'
 import { Player, type PlayerStatus } from './player.ts'
-import { Close, MAX_CLIPBOARD, type ClientMessage, type MouseButton, type Settings } from './protocol.ts'
+import { Close, MAX_CLIPBOARD, type ClientMessage, type Mode, type MouseButton, type Settings } from './protocol.ts'
 import type { FromWorker, Stats, ToWorker } from './worker.ts'
 
 /** Pictures per second until the screen's own rate is known, and at least. */
@@ -26,6 +26,8 @@ export interface VideoSettings {
   bitrateMbps: number
   /** Resend areas that stopped changing without loss. */
   exact: boolean
+  /** What matters most: the highest frame rate, less work for the host, or as few bytes as possible. */
+  mode: Mode
 }
 
 export interface AudioSettings {
@@ -88,7 +90,7 @@ export class Viewer {
 
   constructor(options: ViewerOptions, events: ViewerEvents = {}) {
     this.events = events
-    this.video = { fps: 0, quality: 75, bitrateMbps: 0, exact: true, ...options.video }
+    this.video = { fps: 0, quality: 75, bitrateMbps: 0, exact: true, mode: 'speed', ...options.video }
     this.audio = { muted: false, volume: 1, ...options.audio }
     this.canvas = options.canvas ?? document.createElement('canvas')
     this.canvas.tabIndex = 0

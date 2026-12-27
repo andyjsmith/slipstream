@@ -18,15 +18,29 @@ The host uses [x264](https://www.videolan.org/developers/x264.html) with the pre
 
 Only changed blocks are converted from BGRA to NV12. The conversion has AVX2 and SSE4.2 versions, selected at runtime, because many VMs do not expose AVX2.
 
-Newer codecs were also tested at 1080p on four cores:
+In the low-bandwidth mode, the host uses the preset `fast` with a motion search of 64 pixels in each direction (`umh`). Newer codecs were also tested, with real-time settings at 1080p and 60 FPS on four CPU threads:
 
-| Codec | Bandwidth compared to x264 | Time per frame |
-| --- | --- | --- |
-| x264 | 100 % | 2 ms |
-| VP9 | 60 to 80 % | 5 to 7 ms |
-| AV1 (libaom) | 20 to 50 % | 7 to 9 ms |
+| Encoder | Dragged window | Scrolled page | Typing | Video | Time per frame |
+| --- | --- | --- | --- | --- | --- |
+| x264 `ultrafast` | 11.7 Mbps | 4.7 Mbps | 3.0 Mbps | 2.5 Mbps | 2.0 to 2.4 ms |
+| x264 `fast`, wide motion search | 2.7 Mbps | 1.7 Mbps | 1.3 Mbps | 3.0 Mbps | 5.4 to 9.4 ms |
+| AV1 (libaom, speed 7) | 6.6 Mbps | 2.6 Mbps | 1.0 Mbps | 0.7 Mbps | 6.1 to 10.5 ms |
+| AV1 (SVT-AV1, preset 10) | 9.8 Mbps | 5.9 Mbps | 1.3 Mbps | 0.8 Mbps | 4.5 to 8.2 ms |
 
-The protocol supports adding other codecs later.
+These are the encoders alone, without the host's own handling of moved areas. The quality was similar but not identical. In the video test, x264 `fast` had 4 to 5 dB more PSNR than AV1, so the real difference there is smaller.
+
+On desktop content, x264 with a wide motion search needs about as little bandwidth as AV1, and often less. Every viewer and browser can decode it, usually in hardware. AV1 is better for films. The protocol supports adding it later.
+
+## Still images
+
+x264 processes the whole frame each time, even if only a few blocks changed. Small changes are therefore sent as a JPEG image that contains only the changed blocks. It is created on another thread while the host prepares the next frame.
+
+A frame uses a still image if one of these applies:
+
+- At most 32 blocks changed.
+- At most one seventh of the screen changed, the network has enough bandwidth, and most of these blocks did not change in place in the previous frames. Videos and animations do that, and H.264 needs far less bandwidth for them. In the low-bandwidth mode, only the first rule applies.
+
+Images of up to 256 blocks have full color resolution (4:4:4), so text is sharp immediately. Larger images and the other modes use 4:2:0. Lossless updates later replace both.
 
 ## Moved areas
 
@@ -36,7 +50,7 @@ Most desktops do not report such movements, so the host compares pictures:
 
 1. If at least 24 blocks changed, the host computes hashes of small pixel patterns in the previous and the new picture. It keeps about one in 32, selected by the hash value, so the same pattern is selected at any position.
 2. Patterns that occur in both pictures vote for a distance. The three most common distances are used, for example when two areas scroll at once.
-3. For each distance, the host compares every block with the previous picture. Only identical blocks are moved. All others are encoded as video.
+3. For each distance, the host compares every block with the previous picture. Only identical blocks are moved. All others are encoded.
 
 If several pictures in a row contain no movement, such as a video, the host searches less often.
 

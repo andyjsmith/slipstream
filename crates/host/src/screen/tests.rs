@@ -43,9 +43,10 @@ fn only_real_changes_count_and_skipped_frames_add_up() {
     s.update(&shot(&px, W, H, &[]));
     px[(47 * W + 63) * 4] = 1;
     s.update(&shot(&px, W, H, &[Rect { x: 63, y: 47, w: 1, h: 1 }]));
-    let Work::Video { seq: 1, keyframe: false, changed, .. } = s.next(&mut e) else { panic!() };
-    assert_eq!(e.unchanged, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
-    let t = tiles::unpack_blocks(&changed, W as u32, H as u32).unwrap();
+    let Work::Video { seq: 1, keyframe: false, changed, stills, .. } = s.next(&mut e) else { panic!() };
+    // So little goes as a still image, and the video leaves it alone.
+    assert!(changed.is_empty() && !e.unchanged.contains(&0));
+    let t = tiles::unpack_blocks(&stills, W as u32, H as u32).unwrap();
     assert_eq!(t.iter().map(|t| (t.x, t.y)).collect::<Vec<_>>(), [(0, 0), (48, 32)]);
 }
 
@@ -172,7 +173,7 @@ fn encodes_a_keyframe_then_a_small_update() {
     let mut px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 + i / 977) as u8).collect();
     let s = Screen::new(3, 240);
     let mut e = Encoding::new();
-    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0 };
+    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0, thorough: false };
     let mut x = Encoder::new(w, h, &cfg, Limit { kbps: 100_000, burst: 4.0 }).unwrap();
     s.attach(1, settings(0, false));
     s.update(&shot(&px, w, h, &[]));
@@ -215,7 +216,7 @@ fn a_screen_that_comes_back_counts_on() {
 #[test]
 fn the_limit_changes_without_a_new_start() {
     let (w, h) = (640, 480);
-    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0 };
+    let cfg = EncoderSettings { fps: 60, threads: 2, quality: 20.0, thorough: false };
     let mut x = Encoder::new(w, h, &cfg, Limit { kbps: 200_000, burst: 4.0 }).unwrap();
     let mut p = Picture::black(w, h);
     let (mut noise, mut keys) = (1u32, 0);
@@ -310,14 +311,40 @@ fn a_scrolled_page_is_moved_and_stays_exact() {
         assert!(matches!(s.next(&mut e), Work::Exact { .. }));
     }
     s.update(&shot(&page[64 * w * 4..], w, h, &[]));
-    let Work::Video { changed, moves, keyframe: false, .. } = s.next(&mut e) else { panic!() };
+    let Work::Video { changed, stills, moves, keyframe: false, .. } = s.next(&mut e) else { panic!() };
     assert_eq!(moves, [Move { to: Tile { x: 0, y: 0, w: 640, h: 416 }, x: 0, y: 64 }]);
-    // The new rows at the bottom come as video, and only they need exact pixels later.
-    let video = tiles::unpack_blocks(&changed, w as u32, h as u32).unwrap();
-    assert!(video.iter().all(|t| t.y >= 416) && video.len() == 4);
+    // The new rows at the bottom come as a still image, and only they need exact pixels later.
+    let new = tiles::unpack_blocks(&stills, w as u32, h as u32).unwrap();
+    assert!(changed.is_empty() && new.iter().all(|t| t.y >= 416) && new.len() == 4);
     assert_eq!(s.lock().blocks.iter().filter(|b| !b.exact).count(), 4 * 40);
     let all = e.whole();
     assert!(tiles::unpack_blocks(&all, w as u32, h as u32).unwrap().len() == 30 && !e.unchanged.contains(&1));
+}
+
+#[test]
+fn what_keeps_changing_goes_as_video() {
+    let blocks = |n: usize| (0..1000).map(|i| i < n).collect::<Vec<_>>();
+    let mut e = Encoding::new();
+    let mut stills = |changed: &[bool], in_place, mode| e.suits_stills(changed, false, in_place, mode);
+    assert!(stills(&blocks(100), true, Mode::Speed));
+    assert!(!stills(&blocks(100), true, Mode::LowBandwidth));
+    assert!(!stills(&blocks(500), true, Mode::Speed));
+    // An animation is recognized after a few pictures, and forgotten after it ended.
+    let steady = (0..10).map(|_| stills(&blocks(100), true, Mode::Speed)).collect::<Vec<_>>();
+    assert!(steady[0] && !steady[9], "{steady:?}");
+    // A dragged window is new every time.
+    for _ in 0..30 {
+        stills(&blocks(0), true, Mode::Speed);
+    }
+    assert!((0..20).all(|_| stills(&blocks(100), false, Mode::Speed)));
+    for _ in 0..30 {
+        stills(&blocks(0), true, Mode::Speed);
+    }
+    assert!(stills(&blocks(100), true, Mode::Speed));
+    assert!(!e.suits_stills(&blocks(100), true, true, Mode::Speed));
+    // On a slow network the smaller video is worth its time.
+    e.room = 1000;
+    assert!(!e.suits_stills(&blocks(100), false, true, Mode::Speed));
 }
 
 #[test]
@@ -371,9 +398,10 @@ fn speed_of_a_dragged_window() {
     let s = Screen::new(1000, 240);
     let mut e = Encoding::new();
     s.attach(1, settings(0, false));
-    let mut x = Encoder::new(w, h, &EncoderSettings { fps: 240, threads, quality: 17.5 }, Limit { kbps: 400_000, burst: 4.0 }).unwrap();
+    let mut x = Encoder::new(w, h, &EncoderSettings { fps: 240, threads, quality: 17.5, thorough: false }, Limit { kbps: 400_000, burst: 4.0 }).unwrap();
     let mut px = vec![0u8; w * h * 4];
     let mut t = [0f32; 4];
+    let mut images = 0;
     let (mut bytes, mut moved, mut coded) = (0, 0, 0);
     let frames = 400;
     for i in 0..frames {
@@ -388,9 +416,13 @@ fn speed_of_a_dragged_window() {
         if !s.lock().any_changed {
             continue;
         }
-        let Work::Video { keyframe, moves, .. } = s.next(&mut e) else { panic!() };
+        let Work::Video { keyframe, moves, stills, .. } = s.next(&mut e) else { panic!() };
         let c = Instant::now();
-        let (data, _) = if keyframe || e.unchanged.contains(&0) { x.encode(&mut e.picture, &mut e.unchanged, keyframe).unwrap() } else { (vec![], false) };
+        let (mut data, _) = if keyframe || e.unchanged.contains(&0) { x.encode(&mut e.picture, &mut e.unchanged, keyframe).unwrap() } else { (vec![], false) };
+        if !stills.is_empty() {
+            data.extend(crate::still::Still::new(e.bgra(), (w, h), &stills).unwrap().encode(crate::still::Look { quality: 80, full_color: true }).unwrap());
+            images += 1;
+        }
         let d = Instant::now();
         if i > 5 {
             for (t, v) in t.iter_mut().zip([b - a, e.prepared, d - c]) {
@@ -402,5 +434,5 @@ fn speed_of_a_dragged_window() {
         }
     }
     let n = (frames - 6) as f32;
-    println!("update {:.2} prepare {:.2} encode {:.2} ms | {:.1} kB, {:.0} blocks a frame, {moved} moved", t[0] / n, t[1] / n, t[2] / n, bytes as f32 / n / 1e3, coded as f32 / n);
+    println!("update {:.2} prepare {:.2} encode {:.2} ms | {:.1} kB, {:.0} blocks a frame, {moved} moved, {images} images", t[0] / n, t[1] / n, t[2] / n, bytes as f32 / n / 1e3, coded as f32 / n);
 }

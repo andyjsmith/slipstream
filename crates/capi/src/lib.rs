@@ -4,7 +4,7 @@ mod screen;
 
 use anyhow::{ensure, Context, Result};
 use slip_client::{hosts, link::{self, Answer, Event, Link, Target}, sound};
-use slip_proto::{ClientMsg, MouseButton, ScreenMode, Settings, MAX_SCREENS};
+use slip_proto::{ClientMsg, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
 use std::{
     cell::RefCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const ABI: c_int = 1;
+const ABI: c_int = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ pub struct SlipSettings {
     bitrate_mbps: u32,
     exact: bool,
     sound: bool,
+    mode: c_int,
 }
 
 #[repr(C)]
@@ -222,7 +223,7 @@ unsafe fn modes(p: *const SlipScreen, n: usize) -> Vec<ScreenMode> {
 }
 
 fn settings(s: SlipSettings) -> Settings {
-    Settings { fps: s.fps, quality: s.quality.clamp(1, 100) as u8, bitrate_mbps: s.bitrate_mbps, exact: s.exact, audio: s.sound }
+    Settings { fps: s.fps, quality: s.quality.clamp(1, 100) as u8, bitrate_mbps: s.bitrate_mbps, exact: s.exact, audio: s.sound, mode: usize::try_from(s.mode).ok().and_then(|m| Mode::ALL.get(m)).copied().unwrap_or_default() }
 }
 
 /// # Safety
@@ -270,7 +271,7 @@ pub extern "C" fn slip_version() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn slip_default_settings() -> SlipSettings {
     let s = Settings::default();
-    SlipSettings { fps: s.fps, quality: s.quality.into(), bitrate_mbps: s.bitrate_mbps, exact: s.exact, sound: s.audio }
+    SlipSettings { fps: s.fps, quality: s.quality.into(), bitrate_mbps: s.bitrate_mbps, exact: s.exact, sound: s.audio, mode: s.mode as c_int }
 }
 
 /// # Safety

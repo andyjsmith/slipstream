@@ -58,6 +58,9 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.receive_window((64u32 << 20).into());
     t.send_window(64 << 20);
     t.initial_rtt(Duration::from_millis(5));
+    // The VirtIO network driver for Windows leaves the length out of bundled packets. Linux then drops them, if it is the
+    // computer the virtual machine runs on.
+    t.enable_segmentation_offload(!cfg!(windows));
     let mut cc = quinn::congestion::CubicConfig::default();
     cc.initial_window(1 << 20);
     t.congestion_controller_factory(Arc::new(speed::MeasuredConfig(Arc::new(cc))));

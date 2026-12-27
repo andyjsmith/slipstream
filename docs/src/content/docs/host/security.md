@@ -38,7 +38,7 @@ When a viewer uses an [existing local session](/slipstream/host/local-desktop/) 
 - On GNOME and KDE, the desktop is visible for about one second when the viewer connects.
 - X11 desktops without a running screen locker are not locked.
 
-On Windows, physical monitors stay off while the service is running, if the virtual display is installed.
+On Windows, physical monitors are off while a viewer is connected, if the virtual display is installed. Windows is locked before they turn back on. If it cannot be locked, for example because a policy forbids it, they stay off. The computer's keyboards and mice are not blocked.
 
 ## Restrict access
 

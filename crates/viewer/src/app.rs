@@ -183,6 +183,7 @@ struct App {
 /// Settings of the command line take the place of others.
 fn from_command_line(args: &Args, prefs: &mut Prefs) {
     let s = &mut prefs.settings;
+    s.mode = args.mode.unwrap_or(s.mode);
     s.fps = args.fps.unwrap_or(s.fps);
     s.quality = args.quality.unwrap_or(s.quality);
     s.bitrate_mbps = args.bitrate_mbps.unwrap_or(s.bitrate_mbps);

@@ -53,6 +53,9 @@ pub struct Args {
     /// Do not ask about hosts that were never used before. One that has changed is still asked about
     #[arg(long)]
     accept_new: bool,
+    /// What matters most: speed (the highest frame rate), low-cpu (less work for the host), or low-bandwidth
+    #[arg(long)]
+    mode: Option<slip_proto::Mode>,
     /// Frames per second, up to what the host allows; 0 takes the host's limit
     #[arg(long)]
     fps: Option<u32>,

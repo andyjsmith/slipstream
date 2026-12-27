@@ -19,7 +19,7 @@ pub mod qemu;
 #[cfg(windows)]
 pub mod virtual_display;
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
@@ -37,6 +37,22 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub type Clipboard = Box<dyn FnOnce(slip_clipboard::Incoming, slip_clipboard::Changed) -> Result<()> + Send>;
 type Job<T> = Box<dyn FnOnce(T) -> Result<()> + Send>;
 
+/// How often the viewer wants a picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rate {
+    pub fps: u32,
+    /// The desktop should draw no more than that, even if it feels slower.
+    pub low_cpu: bool,
+}
+
+impl Rate {
+    /// How often the desktop should draw. More than the viewer gets makes a slow stream feel faster.
+    #[allow(dead_code)]
+    pub fn hz(&self) -> u32 {
+        self.fps.max(if self.low_cpu { 24 } else { 60 })
+    }
+}
+
 /// An open desktop. The jobs block and get a thread each.
 pub struct Desktop {
     pub name: std::borrow::Cow<'static, str>,
@@ -48,7 +64,7 @@ pub struct Desktop {
     /// Passes text between the clipboard and the viewer.
     pub clipboard: Clipboard,
     /// Changes the screens and their refresh rate. May take a moment.
-    pub set_mode: Box<dyn FnMut(&[ScreenMode], u32) -> Result<()> + Send>,
+    pub set_mode: Box<dyn FnMut(&[ScreenMode], Rate) -> Result<()> + Send>,
     /// The desktop has moved to screens of ours, and [`Desktop::set_mode`] turns the computer's own off.
     pub alone: bool,
     /// Whatever must stay alive for as long as the desktop is shared.
@@ -90,11 +106,6 @@ fn nearest_scale(wanted: u32, offered: &[f64], own: f64) -> f64 {
 /// A single screen of this size.
 pub fn one_screen(width: u32, height: u32) -> Vec<ScreenMode> {
     vec![ScreenMode { width, height, ..Default::default() }]
-}
-
-#[cfg(windows)]
-pub async fn open(_fps: u32, _borrowed: bool) -> Result<Desktop> {
-    windows::open()
 }
 
 #[cfg(target_os = "linux")]

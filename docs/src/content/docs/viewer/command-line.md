@@ -41,6 +41,7 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--key KEY` | Pairing key from `slip-host --show-key`. Also read from `SLIP_KEY` |
 | `--fingerprint HEX` | Only accept the host with this SHA-256 fingerprint. Colons are allowed |
 | `--accept-new` | Accept unknown hosts without asking. The viewer still asks if a known host's fingerprint changed |
+| `--mode MODE` | [Performance mode](/slipstream/viewer/settings/#performance-modes): `speed`, `low-cpu`, or `low-bandwidth` |
 | `--fps N` | Maximum frame rate. 0 uses the host's limit |
 | `--quality N` | Video quality, 1 to 100 |
 | `--bitrate-mbps N` | Maximum bandwidth. 0 is automatic, 4294967295 is no limit |

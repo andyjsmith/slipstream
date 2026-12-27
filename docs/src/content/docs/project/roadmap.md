@@ -12,7 +12,6 @@ In approximate order of priority:
   - Support for Wayland desktops other than GNOME and KDE.
   - Hide the desktop on the local monitor during the first second of a connection.
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
-- **Windows physical monitors**: turn them on when the viewer disconnects, and lock the computer at that moment. They currently stay off until the service stops.
 - **Networks with packet loss**: recover without waiting for a round trip.
 - **Display scaling**: labwc, Budgie, and COSMIC.
 - **Devices**: file transfer, touch, and pen input. Microphone, printers, and USB devices on Windows hosts, which need signed drivers.
@@ -37,5 +36,6 @@ In approximate order of priority:
 - Hardware video decoding on Linux
 - USB passthrough with real devices, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
+- Windows hosts with physical monitors. Turning them on and locking Windows has only been tested in a VM
 - Windows 11 guests with the Proxmox console
 - Proxmox clusters and Proxmox VE 8

@@ -5,7 +5,7 @@
 
 use crate::{layout::{fit_below, Area}, screen::Overlay};
 use anyhow::{bail, ensure, Context, Result};
-use slip_client::{canvas::merge_rows, decoder::{new_decoder, set_output}};
+use slip_client::{canvas::merge_rows, decoder::{new_decoder, set_output}, stills::Stills};
 use slip_proto::tiles::{Move, Tile};
 use std::{collections::HashMap, mem::{offset_of, ManuallyDrop}, sync::Arc};
 use windows::{
@@ -439,6 +439,21 @@ impl Video {
             let to = D3D11_BOX { left: t.x, top: t.y, front: 0, right: t.x + t.w, bottom: t.y + t.h, back: 1 };
             // SAFETY: the area is inside the canvas and `now` holds all its rows, both checked above.
             unsafe { self.ctx.UpdateSubresource(&c.tex, 0, Some(&to), now.as_ptr().cast(), t.w * 4, 0) };
+        }
+        Ok(())
+    }
+
+    /// Puts the parts of a still image in place.
+    pub fn stills(&mut self, s: &Stills) -> Result<()> {
+        s.replace(&mut self.pending);
+        let c = self.canvas.as_ref().context("no canvas")?;
+        for (t, at) in &s.parts {
+            ensure!(t.x + t.w <= c.size.0 && t.y + t.h <= c.size.1, "still image outside the picture");
+            let from = &s.bgra[*at..];
+            ensure!(from.len() >= (t.h as usize - 1) * s.stride + t.w as usize * 4, "the still image is cut short");
+            let to = D3D11_BOX { left: t.x, top: t.y, front: 0, right: t.x + t.w, bottom: t.y + t.h, back: 1 };
+            // SAFETY: the area is inside the canvas and `from` holds all its rows, both checked above.
+            unsafe { self.ctx.UpdateSubresource(&c.tex, 0, Some(&to), from.as_ptr().cast(), s.stride as u32, 0) };
         }
         Ok(())
     }

@@ -245,7 +245,7 @@ impl Client {
 async fn read_frame(mut s: RecvStream) -> Result<Frame> {
     let header: FrameHeader = read_msg(&mut s).await?.context("empty frame stream")?;
     let data = s.read_to_end(MAX_FRAME).await?;
-    ensure!(header.video_len as usize <= data.len(), "frame {} is cut short", header.seq);
+    ensure!(header.video_len as usize + header.stills_len as usize <= data.len(), "frame {} is cut short", header.seq);
     Ok(Frame { header, data })
 }
 

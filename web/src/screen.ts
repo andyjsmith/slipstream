@@ -7,6 +7,8 @@ interface Pending {
   picture: Picture
   /** What the decoder made of its video. */
   frame?: VideoFrame
+  /** Small changes, once decoded. */
+  image?: ImageBitmap
   pixels: Pixels[]
 }
 
@@ -51,6 +53,7 @@ export class Screen {
       }
       this.needKeyframe = false
       this.queue.push(pending)
+      if (picture.still.length) this.decodeStill(pending)
       this.advance()
     } catch (e) {
       this.lose(e)
@@ -91,12 +94,24 @@ export class Screen {
     this.advance()
   }
 
+  private decodeStill(pending: Pending): void {
+    const file = new Blob([pending.picture.still as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' })
+    createImageBitmap(file, { colorSpaceConversion: 'none' }).then(
+      (image) => {
+        if (!this.queue.includes(pending)) return image.close()
+        pending.image = image
+        this.advance()
+      },
+      (e) => this.queue.includes(pending) && this.lose(e),
+    )
+  }
+
   /** Hands on everything whose turn it is. */
   private advance(): void {
-    for (let p; (p = this.queue[0]) && (p.frame || !p.picture.video.length); this.queue.shift()) {
-      const { seq, width, height, moves, changed } = p.picture
+    for (let p; (p = this.queue[0]) && (p.frame || !p.picture.video.length) && (p.image || !p.picture.still.length); this.queue.shift()) {
+      const { seq, width, height, moves, changed, stills } = p.picture
       this.failures = 0
-      this.events.paint({ seq, width, height, moves, frame: p.frame, changed, pixels: p.pixels })
+      this.events.paint({ seq, width, height, moves, frame: p.frame, changed, image: p.image, stills, pixels: p.pixels })
     }
   }
 
@@ -113,7 +128,10 @@ export class Screen {
   }
 
   private reset(): void {
-    for (const p of this.queue) p.frame?.close()
+    for (const p of this.queue) {
+      p.frame?.close()
+      p.image?.close()
+    }
     this.queue = []
     if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
     this.decoder = undefined

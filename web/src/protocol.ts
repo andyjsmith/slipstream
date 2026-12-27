@@ -3,10 +3,14 @@
 import { Reader, Writer } from './wire.ts'
 
 /** The protocol version spoken here. The bridge has its own (bridge/wire.go), and both must be the same. */
-export const PROTOCOL_VERSION = 7
+export const PROTOCOL_VERSION = 8
 
 /** Why a host closes the connection. */
 export const Close = { done: 0, refused: 1, replaced: 2, error: 3, stopped: 4, notAllowed: 5, version: 6 } as const
+
+/** What matters most: the highest frame rate, less work for the host, or as few bytes as possible. */
+export type Mode = 'speed' | 'lowCpu' | 'lowBandwidth'
+const MODES: Mode[] = ['speed', 'lowCpu', 'lowBandwidth']
 
 export interface Settings {
   /** Highest frame rate; 0 means as fast as the host allows. */
@@ -18,6 +22,7 @@ export interface Settings {
   /** Resend areas that stopped changing as exact pixels. */
   exact: boolean
   audio: boolean
+  mode: Mode
 }
 
 export type MouseButton = 'left' | 'right' | 'middle' | 'back' | 'forward'
@@ -80,7 +85,7 @@ export function encode(m: ClientMessage, prefix: number[] = []): Uint8Array<Arra
       break
     case 'settings': {
       const s = m.settings
-      w.uint(7).uint(s.fps).u8(s.quality).uint(s.bitrateMbps).bool(s.exact).bool(s.audio)
+      w.uint(7).uint(s.fps).u8(s.quality).uint(s.bitrateMbps).bool(s.exact).bool(s.audio).uint(MODES.indexOf(s.mode))
       break
     }
   }
@@ -139,6 +144,12 @@ export interface Move extends Rect {
   fromY: number
 }
 
+/** A part of the picture, and where it is in the still image. */
+export interface StillPart extends Rect {
+  fromX: number
+  fromY: number
+}
+
 export interface Picture {
   seq: number
   keyframe: boolean
@@ -150,6 +161,10 @@ export interface Picture {
   video: Uint8Array
   /** What the video changed. The rest may show exact pixels, and must stay. */
   changed: Rect[]
+  /** A JPEG image with small changes, or empty. */
+  still: Uint8Array
+  /** Where its parts belong. */
+  stills: StillPart[]
   /** Areas with exact pixels, which `exact` holds compressed. */
   tiles: Rect[]
   exact: Uint8Array
@@ -182,6 +197,8 @@ export function decodePicture(stream: Uint8Array): Picture {
   })
   const videoLength = r.uint()
   const changed = unpackBlocks(r.blob(), width, height)
+  const stillLength = r.uint()
+  const stills = stillPlaces(unpackBlocks(r.blob(), width, height))
   const tiles = Array.from({ length: r.uint() }, () => {
     const t = { x: r.uint(), y: r.uint(), w: r.uint(), h: r.uint() }
     if (!inside(t.x, t.y, t)) throw new Error('Exact pixels outside the picture')
@@ -191,8 +208,10 @@ export function decodePicture(stream: Uint8Array): Picture {
     seq, keyframe, width, height, moves,
     video: all.take(videoLength),
     changed: joinRows(changed),
+    still: all.take(stillLength),
+    stills,
     tiles,
-    exact: stream.subarray(4 + head + videoLength),
+    exact: stream.subarray(4 + head + videoLength + stillLength),
   }
 }
 
@@ -227,6 +246,26 @@ export function unpackBlocks(packed: Uint8Array, width: number, height: number):
     }
     at = end
     changed = !changed
+  }
+  return out
+}
+
+/** Blocks side by side in a still image. */
+const STILLS_ACROSS = 64
+
+/** Finds each strip of blocks in a still image, which has all blocks one after the other. */
+export function stillPlaces(strips: Rect[]): StillPart[] {
+  const out: StillPart[] = []
+  let n = 0
+  for (const s of strips) {
+    const end = s.x + s.w
+    for (let x = s.x; x < end; ) {
+      const length = Math.min(Math.ceil((end - x) / BLOCK), STILLS_ACROSS - (n % STILLS_ACROSS))
+      const w = Math.min(length * BLOCK, end - x)
+      out.push({ x, y: s.y, w, h: s.h, fromX: (n % STILLS_ACROSS) * BLOCK, fromY: Math.floor(n / STILLS_ACROSS) * BLOCK })
+      x += w
+      n += length
+    }
   }
   return out
 }

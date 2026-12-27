@@ -67,15 +67,19 @@ qm set 101 --vga virtio,clipboard=vnc
 
 ### Frame rate on Linux
 
-With recent kernels, such as 6.19 in Fedora 44, a VM with VirtIO-GPU draws at the refresh rate of its virtual monitor. That is 60 or 75 Hz by default, whatever the viewer's setting. The host inside the VM does not have this limit, because it creates its own display.
+With recent kernels, such as 6.19 in Fedora 44, a VM with VirtIO-GPU draws at the refresh rate of its virtual monitor.
 
-To add a faster mode, add this kernel parameter in the VM and restart it. Then select the mode in the VM's display settings, and turn off *Fit the desktop to this window* in the viewer:
+**QEMU 11.2 or later**: the monitor uses the viewer's frame rate, up to 226 Hz at 1080p. There is nothing to configure. In a test with full-screen changes at 1080p in Fedora 44, the viewer received 160 FPS.
+
+**Older versions**: the refresh rate is 60 or 75 Hz by default, whatever the viewer's setting. `kvm --version` on the node shows the version. The host inside the VM does not have this limit, because it creates its own display.
+
+To add a faster mode with an older version, add this kernel parameter in the VM and restart it. Then select the mode in the VM's display settings, and turn off *Fit the desktop to this window* in the viewer:
 
 ```
 video=Virtual-1:1920x1080@144
 ```
 
-In a test with full-screen changes at 1080p in Fedora 44, the viewer received 60 FPS in the 60 Hz mode and 143 FPS in the 144 Hz mode.
+In the same test, the viewer received 60 FPS in the 60 Hz mode and 143 FPS in the 144 Hz mode.
 
 ### Windows VMs
 

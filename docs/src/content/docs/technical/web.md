@@ -91,7 +91,7 @@ viewer.focus()
 - **Sound.** Browsers block sound until the user clicks or presses a key on the page. The viewer then starts it. The `audio` event reports whether sound is blocked.
 - **Clipboard.** The `clipboard` event contains text copied on the remote desktop. `viewer.sendClipboard(text)` sends text to it. Your application accesses the browser's clipboard.
 - **Reconnecting.** The viewer does not reconnect. If `lost` is true in the `closed` event, create a new `Viewer` to try again.
-- **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, and volume while connected. By default, the frame rate follows the user's screen.
+- **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, performance mode (`mode`: `'speed'`, `'lowCpu'`, or `'lowBandwidth'`), and volume while connected. By default, the frame rate follows the user's screen.
 
 Printing, USB devices, the microphone, and multiple screens are not supported.
 

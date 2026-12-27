@@ -73,7 +73,7 @@ The viewer shows the last line of the session log. Common messages:
   ```
 
 - **The keyboard and mouse do not respond**: a viewer is connected. Press Ctrl+Alt+Del to take the session back.
-- **The monitor is off on Windows**: this is a [known limitation](/slipstream/host/windows/#virtual-display). Run `net stop Slipstream` to turn it back on.
+- **The monitor stays off on Windows after the viewer disconnects**: wait 20 seconds, then move the mouse. If it is still off, check `host.log` for `the computer's own monitors stay off`. `net stop Slipstream` turns the monitor back on.
 
 ## The Windows virtual display is missing
 

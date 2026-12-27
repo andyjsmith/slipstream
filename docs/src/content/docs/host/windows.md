@@ -47,12 +47,10 @@ You can also connect with a **pairing key**, which gives full access to the cons
 
 The virtual display driver adds up to four software screens of any size. It is much faster than the emulated graphics cards in VMs.
 
-:::caution[Physical monitors are turned off]
-Physical monitors stay off while the service is running, even when no viewer is connected. The Windows host is currently best suited to VMs and computers without a local user. To turn the monitors back on, stop the service:
+:::note[Physical monitors]
+Physical monitors are off while a viewer is connected. When you disconnect, the host waits 15 seconds in case you reconnect. It then locks Windows and turns the monitors back on. The next viewer sees the lock screen and has to sign in there.
 
-```bat
-net stop Slipstream
-```
+VMs have no physical monitors, so their session stays unlocked for the next viewer. To change either behavior, use the service option [`--local-monitors`](/slipstream/host/options/).
 :::
 
 ### Driver certificate
