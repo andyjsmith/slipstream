@@ -13,13 +13,14 @@ fi
 
 usage() {
     cat <<EOF
-${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--no-sound] VMID...
+${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--clipboard] [--no-sound] VMID...
        slip-proxmox ${cyan}off${plain} VMID...
        slip-proxmox ${cyan}check${plain} VMID...
        slip-proxmox ${cyan}status${plain}
 
 ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
-        the next time the machine is started, not merely restarted from inside.
+        the next time the machine is started, not merely restarted from inside. ${cyan}--clipboard${plain} also changes its display
+        to one that shares the clipboard. SPICE viewers then no longer do.
 ${cyan}off${plain}     takes it away again.
 ${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
 ${cyan}status${plain}  lists all machines.
@@ -38,10 +39,15 @@ fail() {
 display='-display dbus,p2p=yes'
 sound=',audiodev=slipaudio -audiodev dbus,id=slipaudio,out.frequency=48000 -device ich9-intel-hda,id=slipsound -device hda-duplex,audiodev=slipaudio'
 
+# With Proxmox's setting for the clipboard, QEMU hands the mouse to the agent in the machine too. The agent ignores what
+# comes from SPICE viewers, because QEMU does not say which screen that is for. So the mouse stays with the tablet.
+mouse=' -set chardev.vdagent.mouse=off'
+
 # The machine's own extra arguments, without ours.
 others() {
     local args
     args=$(qm config "$1" | sed -n 's/^args: //p')
+    args=${args//"$mouse"/}
     args=${args//"$display$sound"/}
     args=${args//"$display"/}
     echo "$args" | xargs -r
@@ -67,6 +73,9 @@ tell() {
     [ -z "${3:-}" ] || echo "    ${bold}$3${plain}"
 }
 
+# Whether Proxmox connects the agent of a machine with this display.
+has_agent() { [[ $1 =~ ^(type=)?(virtio|qxl) ]] || [[ $1 == *clipboard=vnc* ]]; }
+
 # What works, but not well. Changes nothing.
 check() {
     local id=$1 config vga cpu guest query
@@ -77,14 +86,23 @@ check() {
     [ -n "$for_viewer" ] || heading "$id" "$(setting name)"
     case $vga in
     virtio | virtio,* | type=virtio | type=virtio,*)
-        case $vga in *clipboard=vnc*) ;; *) tell Tip "The clipboard is not shared. That takes this setting, and spice-vdagent in the machine." "qm set $id --vga virtio,clipboard=vnc" ;; esac ;;
-    *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "qm set $id --vga virtio,clipboard=vnc" ;;
+        case $vga in *clipboard=vnc*) ;; *) tell Tip "The clipboard is not shared. That takes this setting, and spice-vdagent in the machine. SPICE viewers then no longer share theirs." "slip-proxmox on --clipboard $id" ;; esac ;;
+    *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "slip-proxmox on --clipboard $id" ;;
     esac
     case ${cpu#cputype=} in
     '' | kvm64* | qemu64* | x86-64-v2*) tell Warning "The CPU type '${cpu:-default}' hides AVX2, which makes drawing slow. If the machine need not move to other kinds of nodes while running, use the node's own type." "qm set $id --cpu host" ;;
     esac
     # The rest is no news to viewers, or takes a program in the machine to find out.
     [ -z "$for_viewer" ] || return 0
+    if [[ $(setting args) == *"$display"* ]]; then
+        local fixed=
+        [[ " $(setting args)" != *"$mouse"* ]] || fixed=1
+        if [[ $vga == *clipboard=vnc* ]] && [ -z "$fixed" ]; then
+            tell Warning "The mouse does not work in SPICE viewers, because of the clipboard setting. To correct this:" "slip-proxmox on $id"
+        elif [ -n "$fixed" ] && ! has_agent "$vga"; then
+            tell Warning "The machine will not start, because its display was changed since Slipstream was turned on. To correct this:" "slip-proxmox on $id"
+        fi
+    fi
     # Proxmox leaves the tablet out with SPICE displays, unless it is asked for.
     if [ "$(setting tablet)" = 0 ] || { [ -z "$(setting tablet)" ] && [[ $vga =~ ^(type=)?qxl ]]; }; then
         tell Warning "There is no USB tablet, so the mouse only knows movements. Slipstream adds one while it is in use. To always have one:" "qm set $id --tablet 1"
@@ -130,13 +148,27 @@ action=${1:-}
 command -v qm > /dev/null || fail "This is not a Proxmox node."
 case $action in
 on)
-    [ "${1:-}" = --no-sound ] && { sound=; shift; }
+    clipboard='' wanted=$sound
+    while [[ ${1:-} == --* ]]; do
+        case $1 in
+        --no-sound) wanted= ;;
+        --clipboard) clipboard=1 ;;
+        *) usage 1 ;;
+        esac
+        shift
+    done
     [ $# -gt 0 ] || usage 1
     for id; do
         vga=$(qm config "$id" | sed -n 's/^vga: //p')
         case $vga in *virtio-gl*) fail "Machine $id has the display VirGL GPU, whose pictures cannot be shared. VirtIO-GPU works." ;; esac
         old=$(others "$id")
-        qm set "$id" --args "${old:+$old }$display$sound" > /dev/null
+        if [ -n "$clipboard" ]; then
+            vga=virtio,clipboard=vnc
+            qm set "$id" --vga "$vga" > /dev/null
+        fi
+        ours=$display$wanted
+        [[ $vga != *clipboard=vnc* ]] || ours+=$mouse
+        qm set "$id" --args "${old:+$old }$ours" > /dev/null
         check "$id"
         good "Slipstream is on."
         [ "$(qm status "$id")" = "status: stopped" ] || echo "  ${yellow}${bold}Next:${plain} shut the machine down and start it again. Restarting from inside is not enough."

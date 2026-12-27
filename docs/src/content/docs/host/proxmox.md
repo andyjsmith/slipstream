@@ -55,15 +55,20 @@ Each VM accepts one viewer at a time. A new viewer replaces the current one.
 | Standard VGA, SPICE (`qxl`), and other types | 33 FPS | No |
 | VirGL (`virtio-gl`) | Not supported | Not supported |
 
+This command changes the display to VirtIO-GPU with a shared clipboard, and enables Slipstream:
+
 ```bash
-qm set 101 --vga virtio,clipboard=vnc
+slip-proxmox on --clipboard 101
 ```
 
-- **Clipboard**: requires `clipboard=vnc` and `spice-vdagent` in the VM. The agent uses the X11 clipboard, so text copied in Wayland applications may not be shared.
+- **Clipboard**: requires `spice-vdagent` in the VM. The agent uses the X11 clipboard, so text copied in Wayland applications may not be shared. It can only serve one kind of viewer, so SPICE viewers no longer share the clipboard.
 - **Audio**: `slip-proxmox on` adds a sound card. Use `--no-sound` to skip it.
 - **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing.
-
 - **Mouse**: keep Proxmox's USB tablet on. Proxmox leaves it out with SPICE displays. Slipstream then adds one while it is in use.
+
+:::caution[Changing the display later]
+If you change the display with `qm set` or in the web interface, run `slip-proxmox on 101` again. With `clipboard=vnc`, the mouse otherwise does not work in SPICE viewers. After changing from `clipboard=vnc` to a display such as Standard VGA, the VM otherwise does not start.
+:::
 
 ### Frame rate on Linux
 
