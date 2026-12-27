@@ -72,12 +72,15 @@ struct Args {
     /// Do not ask for exact pixels
     #[arg(long)]
     no_exact: bool,
-    /// Screens to start with, side by side, as WxH[@SCALE][,WxH...]
+    /// Screens to start with, side by side, as WxH[+DOWN|-UP][@SCALE][,WxH...]
     #[arg(long, value_parser = screens)]
     size: Option<Screens>,
     /// Screens to change to. Can be repeated; the changes are spread evenly over the run
     #[arg(long, value_parser = screens)]
     resize: Vec<Screens>,
+    /// Make the first change halfway, and each further one this many milliseconds later
+    #[arg(long)]
+    resize_ms: Option<u64>,
     /// Put this text on the desktop's clipboard. Texts copied there are always printed
     #[arg(long)]
     copy: Option<String>,
@@ -104,7 +107,9 @@ fn screens(s: &str) -> Result<Screens, String> {
         let (size, scale) = s.split_once('@').unwrap_or((s, "0"));
         let (w, h) = size.split_once('x').ok_or("expected WxH")?;
         let n = |s: &str| s.parse::<u32>().map_err(|_| format!("bad number {s}"));
-        let m = ScreenMode { x, y: 0, width: n(w)?, height: n(h)?, scale: n(scale)? };
+        let (h, y) = h.split_at(h.find(['+', '-']).unwrap_or(h.len()));
+        let y = if y.is_empty() { 0 } else { y.parse().map_err(|_| format!("bad number {y}"))? };
+        let m = ScreenMode { x, y, width: n(w)?, height: n(h)?, scale: n(scale)? };
         x += m.width as i32;
         Ok::<_, String>(m)
     };
@@ -230,8 +235,9 @@ async fn main() -> Result<()> {
     // Frames with moves, areas and pixels; and pixels that came as video.
     let (mut moved, mut painted) = ((0usize, 0usize, 0usize), 0usize);
     let mut pictures: Vec<((u32, u32), Vec<u8>)> = vec![((0, 0), vec![]); MAX_SCREENS];
-    let step = Duration::from_secs_f32(a.seconds / (a.resize.len() + 1) as f32);
-    let mut next_resize = tokio::time::Instant::now() + step;
+    let even = Duration::from_secs_f32(a.seconds / (a.resize.len() + 1) as f32);
+    let (first_step, step) = a.resize_ms.map_or((even, even), |ms| (Duration::from_secs_f32(a.seconds / 2.0), Duration::from_millis(ms)));
+    let mut next_resize = tokio::time::Instant::now() + first_step;
     let mut resize = a.resize.into_iter().peekable();
     let mut asked = None;
     let end = tokio::time::Instant::now() + Duration::from_secs_f32(a.seconds);

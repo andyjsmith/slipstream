@@ -6,6 +6,7 @@ use super::{
     nearest_scale, one_screen, scaled_places, Desktop, Mapping, Rate, ScreenMode,
 };
 use crate::{
+    codec::{CaptureSink, Captured, Rect},
     native::{self, CaptureControl, Source},
     Sinks,
 };
@@ -62,14 +63,14 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let places = Places::default();
     let by_calls = Input::new(session.clone(), first.proxy.path().to_string(), places.clone());
     let sinks = Arc::new(OnceLock::new());
-    let for_more = sinks.clone();
+    let (for_more, for_first) = (sinks.clone(), places.clone());
     let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, borrowed, opened: Instant::now() };
     let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
         screens: one_screen(size.0, size.1),
         max_screens: slip_proto::MAX_SCREENS,
-        capture: Box::new(move |s| native::capture(source, &c, &mut sinks.get_or_init(|| s).on(0))),
+        capture: Box::new(move |s| native::capture(source, &c, &mut Lower { sink: sinks.get_or_init(|| s).on(0), screen: 0, places: for_first })),
         input: Box::new(move |rx| {
             // GNOME 46 crashes if input asks where a screen is that is not there yet.
             let _ = input_rt.block_on(arrival(&input_bus, 1));
@@ -116,6 +117,47 @@ impl Stream {
         let mapping_id = params.get("mapping-id").and_then(|v| String::try_from(v.clone()).ok());
         Ok(Self { proxy, mapping_id, control: CaptureControl::default(), mode: None, own_session: None })
     }
+}
+
+/// From 49.4 to 50.2, GNOME tells the wrong places of changes on screens that begin lower than the highest one: it takes
+/// their width for their height. So this adds the right places, which does no harm in other versions.
+struct Lower<S> {
+    sink: S,
+    screen: usize,
+    places: Places,
+}
+
+impl<S: CaptureSink> CaptureSink for Lower<S> {
+    fn frame(&mut self, f: Captured<'_>) {
+        let off = off_by(&self.places.lock().unwrap_or_else(|e| e.into_inner()), self.screen, f.height);
+        if off == 0 || f.rects.is_empty() {
+            return self.sink.frame(f);
+        }
+        let rects = with_right_places(f.rects, off, f.width as i32, f.height as i32);
+        self.sink.frame(Captured { rects: &rects, ..f });
+    }
+    fn cursor(&mut self, c: Option<slip_proto::CursorImage>) {
+        self.sink.cursor(c);
+    }
+    fn until_taken(&mut self) {
+        self.sink.until_taken();
+    }
+}
+
+/// How many rows too low GNOME says changes on this screen are.
+fn off_by(places: &[Place], screen: usize, rows: usize) -> i32 {
+    let Some(p) = places.get(screen) else { return 0 };
+    let y = p.y - places.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+    let taken = |by: f64| (y * rows as f64 / by).round() as i32;
+    taken(p.height) - taken(p.width)
+}
+
+/// These areas, the same ones where they really are, and the rows whose changes got lost over the edge.
+fn with_right_places(rects: &[Rect], off: i32, w: i32, h: i32) -> Vec<Rect> {
+    // One more row on both sides, as GNOME rounds.
+    let right = rects.iter().map(|r| Rect { y: r.y - off - 1, h: r.h + 2, ..*r });
+    let lost = Rect { x: 0, y: if off > 0 { h - off - 1 } else { 0 }, w, h: off.abs() + 1 };
+    rects.iter().copied().chain(right).chain([lost]).collect()
 }
 
 /// Adds, removes and arranges virtual screens.
@@ -210,7 +252,7 @@ impl Screens {
             s.own_session = own_session;
             let source = Source { fd: None, node: node(&mut added).await?, serial: None, max_fps: fps, size: Some((m.width, m.height)) };
             s.mode = Some(((m.width, m.height), fps));
-            let (control, mut sink) = (s.control.clone(), sinks.on(i));
+            let (control, mut sink) = (s.control.clone(), Lower { sink: sinks.on(i), screen: i, places: self.places.clone() });
             std::thread::Builder::new().name(format!("capture {i}")).spawn(move || {
                 // Ends when GNOME stops the stream. The first screen's end is the desktop's.
                 let _ = native::capture(source, &control, &mut sink);
@@ -351,5 +393,30 @@ async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incomi
                 session.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_are_found_on_lower_screens() {
+        let place = |x, y, width, height| Place { x, y, width, height };
+        // As measured with GNOME 50.1. The second screen may also begin above the first.
+        let two = [place(0.0, 0.0, 1920.0, 1080.0), place(1920.0, 300.0, 1920.0, 1200.0)];
+        assert_eq!([off_by(&two, 0, 1080), off_by(&two, 1, 1200), off_by(&two, 2, 1200)], [0, 112, 0]);
+        let two = [place(0.0, 0.0, 1920.0, 1080.0), place(1920.0, -200.0, 2560.0, 1440.0)];
+        assert_eq!([off_by(&two, 0, 1080) > 0, off_by(&two, 1, 1440) == 0], [true, true]);
+
+        let r = |y, h| Rect { x: 5, y, w: 10, h };
+        let covered = |rects: &[Rect], y| rects.iter().any(|r| r.y <= y && y < r.y + r.h);
+        // Everything changed, but the first rows are missing and the last ones were cut off.
+        let all = with_right_places(&[r(112, 1088)], 112, 1920, 1200);
+        assert!((0..1200).all(|y| covered(&all, y)));
+        // On a turned screen they are too high.
+        let all = with_right_places(&[r(0, 1808)], -112, 1080, 1920);
+        assert!((0..1920).all(|y| covered(&all, y)));
+        assert!(covered(&with_right_places(&[r(300, 20)], 112, 1920, 1200), 188));
     }
 }
