@@ -10,7 +10,7 @@ These optimizations only apply to window managers in Slipstream sessions that us
 | Desktop | Test | Before | After |
 | --- | --- | --- | --- |
 | KDE | Full-page animation in Firefox | 27 FPS | 57 FPS |
-| KDE | Dragging a window | 56 FPS | 170 FPS |
+| KDE | Dragging a window | 56 FPS | 199 FPS |
 | GNOME | Full-page animation in Firefox | 49 FPS | 59 FPS |
 | GNOME | Dragging a window | 75 FPS | 161 to 168 FPS |
 | Cinnamon | Full-page animation in Firefox | 29 FPS | 50 to 54 FPS |
@@ -19,6 +19,10 @@ These optimizations only apply to window managers in Slipstream sessions that us
 | niri | Full-page animation in Firefox | 34 FPS | 39 FPS |
 
 Measured at 1080p with 4 CPUs, at different times and with different software versions. The [desktop comparison](/slipstream/host/linux-desktops/#comparison) has newer results with a faster test program.
+
+## Refresh rate
+
+Desktops draw on a fixed schedule, the refresh rate. A frame that is not ready in time waits for the next turn. If the viewer allows 120 FPS or more, virtual screens on GNOME, KDE (from KWin 6.8), and X11 desktops run at twice the viewer's frame rate, up to 480 Hz, so a late frame waits half as long. Below 120 FPS and in the [low CPU mode](/slipstream/viewer/settings/#performance-modes), they run at the viewer's frame rate, so the desktop does not draw frames that nobody sees.
 
 ## Mesa's fast path
 
@@ -38,8 +42,6 @@ The session also sets `KWIN_NO_TIMER_QUERY=1`, because KWin's render timing prev
 
 KWin draws every frame twice: once for its virtual output, which nobody sees, and once for screen sharing. The session loads `libslip_kwin_gl.so` into KWin with `LD_PRELOAD`, which skips the first. While dragging a window, this reduced KWin's CPU usage from 222 % to 136 % of a core in our test. If anything reads the skipped picture, the library turns itself off.
 
-From KWin 6.8, the virtual output runs at twice the viewer's frame rate, up to 480 Hz, if the viewer allows 120 FPS or more. A frame that misses its turn then waits half as long for the next one. The [low CPU mode](/slipstream/viewer/settings/#performance-modes) does not do this.
-
 ## GNOME
 
 The session loads `libslip_gnome_gl.so` into `gnome-shell` with `LD_PRELOAD`. The library:
@@ -47,7 +49,7 @@ The session loads `libslip_gnome_gl.so` into `gnome-shell` with `LD_PRELOAD`. Th
 - Rewrites the texture coordinates in Cogl's shaders.
 - Attaches the depth and stencil buffer only while depth or stencil testing is enabled.
 - Creates a second version of each shader program with a single color, and uses it when all vertices have the same color.
-- Copies the finished screen for screen recording. Without a GPU, GNOME would otherwise render the whole desktop again for each recorded frame.
+- Copies the finished screen for screen recording. Without a GPU, GNOME would otherwise render the whole desktop again for each recorded frame. GNOME 50.7 changed how it records the screen, so it needs a Slipstream host newer than 0.4.0 for this.
 
 ## Cinnamon
 
@@ -67,6 +69,10 @@ When nested in a window, COSMIC also redraws continuously and reports the whole 
 ## Sway, labwc, and Budgie
 
 These desktops use wlroots, which has a CPU renderer called `pixman`. The session selects it with `WLR_RENDERER=pixman`.
+
+## Viewer
+
+The Linux viewer also works without a GPU, such as in a VM. On X11, it then passes only the changed parts of the picture to the X server, through shared memory. Mesa would send the whole window through a socket for every frame.
 
 ## Disable the optimizations
 

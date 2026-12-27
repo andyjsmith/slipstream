@@ -37,7 +37,8 @@ The host runs as a service. To connect, enter the host's name in the viewer and 
 
 At 1080p on a VM with 4 CPUs and no GPU:
 
-- Dragging a window: KDE 205 FPS, GNOME 189, XFCE 186, COSMIC 36.
+- Dragging a window, counted on the viewer's screen: KDE 199 FPS, XFCE 189, Windows 11 188, and GNOME 162
+  ([comparison with RDP and VNC](https://andyjsmith.github.io/slipstream/host/performance/#comparison-with-rdp-and-vnc)).
 - Scrolling text: most Linux desktops 130–225 FPS, COSMIC 46
   ([all desktops](https://andyjsmith.github.io/slipstream/host/performance/#frame-rate-by-desktop)).
 
