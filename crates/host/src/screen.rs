@@ -121,6 +121,8 @@ pub struct Encoding {
     batch: usize,
     /// How steadily each block has been changing.
     heat: Vec<u8>,
+    /// Blocks where `picture` is older than what the viewer has, because they did not come as video.
+    outdated: Vec<bool>,
 }
 
 /// So many changed blocks are always sent as a still image.
@@ -131,7 +133,7 @@ const HOT: u8 = 16;
 
 impl Encoding {
     pub fn new() -> Self {
-        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, room: usize::MAX, moves: Moves::new(), batch: 128, heat: vec![] }
+        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, room: usize::MAX, moves: Moves::new(), batch: 128, heat: vec![], outdated: vec![] }
     }
 
     /// Finds out what only moved, and converts the colors of the rest. Also returns the blocks that need no video after all.
@@ -149,13 +151,18 @@ impl Encoding {
             moves.iter().flat_map(|m| blocks_in(&m.to, width)).for_each(|i| touched[i] = true);
             settled = (0..touched.len()).filter(|i| touched[*i]).collect();
         }
+        self.outdated.resize(changed.len(), false);
+        settled.iter().for_each(|i| self.outdated[*i] = true);
         let mut stills = vec![];
         // A film or an animation changes in place. What a movement leaves over is new every time.
         let in_place = moves.is_empty();
         if self.suits_stills(&changed, keyframe, in_place, settings.mode) {
             stills = tiles::pack_blocks(changed.iter().copied());
+            self.outdated.iter_mut().zip(&changed).for_each(|(o, c)| *o |= *c);
             changed.fill(false);
         }
+        let shown = tiles::pack_blocks(changed.iter().copied());
+        self.refresh_around(&mut changed, width.div_ceil(BLOCK));
         for (row, changed) in changed.chunks(width.div_ceil(BLOCK)).enumerate() {
             for run in runs(changed) {
                 self.picture.convert(self.moves.picture(), run, row);
@@ -164,8 +171,22 @@ impl Encoding {
         for (u, c) in self.unchanged.iter_mut().zip(&changed) {
             *u = !*c as u8;
         }
-        let changed = tiles::pack_blocks(changed.into_iter());
-        (Work::Video { viewer, seq, keyframe, pts_us, changed, moves, stills, settings }, settled)
+        (Work::Video { viewer, seq, keyframe, pts_us, changed: shown, moves, stills, settings }, settled)
+    }
+
+    /// Adds the outdated neighbors of these blocks. Video has fewer colors than pixels, so viewers blend them, also with
+    /// those next to the areas they show. Old ones there gave edges in wrong colors.
+    fn refresh_around(&mut self, changed: &mut [bool], bw: usize) {
+        let video: Vec<usize> = (0..changed.len()).filter(|i| changed[*i]).collect();
+        for i in video {
+            let (x, y) = (i % bw, i / bw);
+            for y in y.saturating_sub(1)..(y + 2).min(changed.len() / bw) {
+                for x in x.saturating_sub(1)..(x + 2).min(bw) {
+                    changed[y * bw + x] |= self.outdated[y * bw + x];
+                }
+            }
+        }
+        self.outdated.iter_mut().zip(&*changed).for_each(|(o, c)| *o &= !*c);
     }
 
     /// Whether these blocks are better sent as a still image than as video.
@@ -193,6 +214,7 @@ impl Encoding {
         let (bw, bh) = self.picture.blocks();
         (0..bh).for_each(|row| self.picture.convert(self.moves.picture(), (0, bw), row));
         self.unchanged.fill(0);
+        self.outdated.fill(false);
         tiles::pack_blocks(self.unchanged.iter().map(|_| true))
     }
 

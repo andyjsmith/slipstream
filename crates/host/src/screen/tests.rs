@@ -322,6 +322,34 @@ fn a_scrolled_page_is_moved_and_stays_exact() {
 }
 
 #[test]
+fn video_brings_outdated_neighbors_along() {
+    // Ten rows of ten blocks.
+    let (w, h) = (160, 160);
+    let s = Screen::new(1000, 1000);
+    let mut e = Encoding::new();
+    s.attach(1, settings(0, false));
+    let mut px = vec![10u8; w * h * 4];
+    s.update(&shot(&px, w, h, &[]));
+    s.next(&mut e);
+    let fill = |px: &mut [u8], (x, y): (usize, usize), v: u8| (0..16).for_each(|r| px[((y * 16 + r) * w + x * 16) * 4..][..64].fill(v));
+    // Two blocks come as a still image, which leaves the video behind.
+    fill(&mut px, (3, 3), 200);
+    fill(&mut px, (8, 8), 200);
+    s.update(&shot(&px, w, h, &[]));
+    assert!(matches!(s.next(&mut e), Work::Video { stills, .. } if !stills.is_empty()));
+    assert!(!e.unchanged.contains(&0));
+    // Then more changes at once than fit an image.
+    (4..8).flat_map(|x| (0..10).map(move |y| (x, y))).filter(|b| *b != (7, 8)).for_each(|b| fill(&mut px, b, 90));
+    s.update(&shot(&px, w, h, &[]));
+    let Work::Video { changed, stills, .. } = s.next(&mut e) else { panic!() };
+    assert!(stills.is_empty());
+    let shown = tiles::unpack_blocks(&changed, w as u32, h as u32).unwrap().iter().map(|t| t.w * t.h / 256).sum::<u32>();
+    // The viewer does not show the neighbors, as it has better ones.
+    assert_eq!((shown, e.unchanged.iter().filter(|u| **u == 0).count()), (39, 41));
+    assert!(e.unchanged[3 * 10 + 3] == 0 && e.unchanged[8 * 10 + 8] == 0 && !e.outdated.contains(&true));
+}
+
+#[test]
 fn what_keeps_changing_goes_as_video() {
     let blocks = |n: usize| (0..1000).map(|i| i < n).collect::<Vec<_>>();
     let mut e = Encoding::new();

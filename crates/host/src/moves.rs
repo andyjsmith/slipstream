@@ -236,11 +236,13 @@ impl Moves {
         let bw = w.div_ceil(BLOCK);
         let fits = |i: &usize| {
             let t = block(*i, w, h);
-            // Blocks that look the same after the move as before keep areas in one piece, unless they get worse.
+            // Blocks that look the same after the move as before keep areas in one piece, unless they get worse. Plain ones
+            // cost next to nothing to send and come out right. Copies would spread the errors that edges leave around
+            // them: a dragged window drew colored lines across itself that way.
             taken[*i].is_none()
                 && source(&t, way, (w, h))
                 && same(bgra, &self.seen, w, t, way)
-                && (changed[*i] || !self.is_crisp(t, (0, 0)) || self.is_crisp(t, way))
+                && (self.is_crisp(t, way) || if changed[*i] { !plain(bgra, w, t) } else { !self.is_crisp(t, (0, 0)) })
         };
         (y0 / BLOCK..y1.div_ceil(BLOCK)).flat_map(|by| by * bw + xs.0..by * bw + xs.1).filter(fits).collect()
     }
@@ -375,6 +377,13 @@ fn same(now: &[u8], was: &[u8], w: usize, t: Tile, (dx, dy): (i32, i32)) -> bool
     (0..t.h as usize).all(|row| {
         same_colors(&now[((t.y as usize + row) * w + t.x as usize) * 4..][..len], &was[((y + row) * w + x) * 4..][..len])
     })
+}
+
+/// Whether an area has only one color.
+fn plain(bgra: &[u8], w: usize, t: Tile) -> bool {
+    let row = |y: usize| &bgra[((t.y as usize + y) * w + t.x as usize) * 4..][..t.w as usize * 4];
+    let first = row(0);
+    same_colors(&first[4..], &first[..first.len() - 4]) && (1..t.h as usize).all(|y| same_colors(row(y), first))
 }
 
 /// Makes a second version of a function for processors with AVX2, which most have, and picks one at run time.
@@ -576,6 +585,33 @@ mod tests {
         assert!(blocks > 40 * 330, "{blocks}");
         let inside = block((at.1 as usize / 16 + 9) * w.div_ceil(16) + at.0 as usize / 16 + 12, w, h);
         assert!(m.is_crisp(inside, (0, 0)));
+    }
+
+    /// Next to an edge, plain areas are a little off at the viewer. Copies must not spread that across a window.
+    #[test]
+    fn plain_areas_are_not_copied_from_where_they_are_off() {
+        let (w, h) = (640, 480);
+        let mut r = Rng(5);
+        let wall = text(w, h, &mut r);
+        let mut window = [250u8; 4].repeat(300 * 200);
+        put(&mut window, 300, 200, &text(300, 30, &mut r), 300, (0, 0));
+        let mut m = Moves::new();
+        let mut before = wall.clone();
+        put(&mut before, w, h, &window, 300, (40, 40));
+        start(&mut m, &before, (w, h));
+        let mut moved = 0;
+        for i in 1..20 {
+            let mut now = wall.clone();
+            put(&mut now, w, h, &window, 300, (40 + i * 7, 40 + i * 5));
+            let was: Vec<bool> = (0..40 * 30).map(|i| !same(&now, &before, w, block(i, w, h), (0, 0))).collect();
+            let mut changed = was.clone();
+            moved += next(&mut m, &now, &mut changed).len();
+            for i in (0..was.len()).filter(|i| was[*i] && plain(&now, w, block(*i, w, h))) {
+                assert!(changed[i]);
+            }
+            before = now;
+        }
+        assert!(moved > 0);
     }
 
     #[test]
