@@ -429,7 +429,10 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    if !host.args.no_microphone && !host.args.is_machine() {
+    if host.args.no_microphone {
+    } else if host.args.is_machine() {
+        let _ = crate::desktop::qemu::MICROPHONE.set(host.microphone.clone());
+    } else {
         let m = host.microphone.clone();
         std::thread::Builder::new().name("microphone".into()).spawn(move || {
             if let Err(e) = m.run() {
@@ -769,7 +772,7 @@ async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<H
 fn accepts(args: &Args) -> slip_proto::Accepts {
     #[cfg(target_os = "linux")]
     return slip_proto::Accepts {
-        microphone: !args.no_microphone && !args.is_machine(),
+        microphone: !args.no_microphone && (!args.is_machine() || crate::desktop::qemu::RECORDS.load(Relaxed)),
         printer: args.inner.is_some() && !args.no_printer && !args.is_machine() && crate::printer::possible(),
         usb: !args.is_machine() && crate::usb::possible(),
     };
@@ -852,8 +855,8 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                 }
                 r = recording.changed() => {
                     r?;
-                    let on = *recording.borrow_and_update();
-                    slip_net::write_msg(&mut control, &ServerMsg::Microphone(on)).await?;
+                    recording.mark_unchanged();
+                    slip_net::write_msg(&mut control, &ServerMsg::Microphone(host.microphone.in_use())).await?;
                 }
             }
         }

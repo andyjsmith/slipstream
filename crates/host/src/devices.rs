@@ -34,13 +34,29 @@ impl Microphone {
             // Every viewer counts its packets from its own start.
             *self.sound() = Jitter::default();
             self.changed.notify_all();
+            // A virtual machine may have been recording all along.
+            self.recording.send_modify(|_| ());
         }
+    }
+
+    /// Whether a program records what the viewer shares.
+    pub fn in_use(&self) -> bool {
+        *self.offered() && *self.recording.borrow()
     }
 
     pub fn heard(&self, packet: &[u8]) {
         if let (Some((seq, samples)), true) = (slip_proto::audio::decode(packet), *self.recording.borrow()) {
             self.sound().push(seq, &samples);
         }
+    }
+
+    /// Takes sound out, silence if there is none.
+    pub fn pull(&self, samples: &mut [i16]) {
+        self.sound().pull(samples);
+    }
+
+    pub fn set_recording(&self, on: bool) {
+        self.recording.send_if_modified(|was| std::mem::replace(was, on) != on);
     }
 
     /// Shows programs a microphone whenever there is one. Does not return unless that fails.
@@ -58,10 +74,10 @@ impl Microphone {
 #[cfg(target_os = "linux")]
 impl crate::native::Microphone for Microphone {
     fn fill(&self, samples: &mut [i16]) {
-        self.sound().pull(samples);
+        self.pull(samples);
     }
     fn recording(&self, on: bool) {
-        self.recording.send_if_modified(|was| std::mem::replace(was, on) != on);
+        self.set_recording(on);
     }
     fn wanted(&self) -> bool {
         *self.offered()

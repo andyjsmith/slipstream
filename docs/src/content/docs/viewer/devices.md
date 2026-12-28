@@ -7,7 +7,7 @@ All of these are off by default. To turn them on, connect to a host and open the
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |
-| Microphone | Yes | No | No |
+| Microphone | Yes | No | Yes |
 | Printers | Yes, with CUPS | No | No |
 | USB devices | Yes, if the administrator allows it | No | No |
 
@@ -17,6 +17,8 @@ Windows hosts need signed drivers for these features, which Slipstream does not 
 
 1. Turn on **Share the microphone** in the viewer.
 2. In the remote program, select the microphone **Slipstream microphone**. It is usually selected automatically.
+
+In a [Proxmox VM console](/slipstream/host/proxmox/), the microphone is the input of the sound card that `slip-proxmox on` adds. Nothing needs to be installed in the VM. Windows calls it **Line In (High Definition Audio Device)**.
 
 The viewer records only while a program on the remote desktop is recording. A red microphone in the toolbar shows when it does. The sound is not compressed and uses about 1.5 Mbps.
 

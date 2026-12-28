@@ -16,12 +16,12 @@ use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use slip_proto::{ClientMsg, CursorImage, MouseButton};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{BufRead, BufReader, Write},
     os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
-    sync::{atomic::{AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard},
+    sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -69,7 +69,7 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     let draw = move |m: &Message| {
         let r = on.lock().message(m);
         on.wake.notify_all();
-        r
+        r.map(|()| None)
     };
     let ended = move |e| {
         end.lock().ended = Some(e);
@@ -78,6 +78,10 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     listen(&console, "RegisterListener", draw, ended).await?;
     if let Err(e) = sound(&bus).await {
         eprintln!("no sound from the virtual machine: {e:#}");
+    } else if let Err(e) = microphone(&bus).await {
+        eprintln!("no microphone for the virtual machine: {e:#}");
+    } else {
+        RECORDS.store(true, Relaxed);
     }
 
     let keyboard = proxy(&bus, &format!("Console_{id}"), "Keyboard").await?;
@@ -371,7 +375,7 @@ fn send_with(to: &UnixStream, data: &[u8], fd: i32) -> Result<()> {
 /// Gives QEMU a connection of its own and handles what it sends there. The whole machine stands still until QEMU has got
 /// the greeting and its first answers on it, so that starts before the call. `ended` learns why nothing more comes.
 async fn listen(
-    object: &Proxy<'static>, method: &'static str, mut on: impl FnMut(&Message) -> Result<()> + Send + 'static,
+    object: &Proxy<'static>, method: &'static str, mut on: impl FnMut(&Message) -> Result<Option<Vec<u8>>> + Send + 'static,
     ended: impl FnOnce(anyhow::Error) + Send + 'static,
 ) -> Result<()> {
     let (ours, theirs) = UnixStream::pair()?;
@@ -394,10 +398,12 @@ async fn listen(
                         Some("GetAll") => bus.reply(&h, &(HashMap::from([("Interfaces", Variant::from(more))]),)).await?,
                         _ => bus.reply(&h, &(Variant::from(more),)).await?,
                     };
-                } else if let Err(e) = on(&m) {
-                    bus.reply_error(&h, "org.freedesktop.DBus.Error.Failed", &(format!("{e:#}"),)).await?;
                 } else {
-                    bus.reply(&h, &()).await?;
+                    match on(&m) {
+                        Err(e) => bus.reply_error(&h, "org.freedesktop.DBus.Error.Failed", &(format!("{e:#}"),)).await?,
+                        Ok(None) => bus.reply(&h, &()).await?,
+                        Ok(Some(data)) => bus.reply(&h, &(data,)).await?,
+                    }
                 }
             }
             Ok::<_, anyhow::Error>(())
@@ -938,7 +944,7 @@ impl Track {
 async fn sound(bus: &Connection) -> Result<()> {
     let audio = proxy(bus, "Audio", "Audio").await?;
     let mut tracks = HashMap::<u64, Track>::new();
-    let on = move |m: &Message| -> Result<()> {
+    let on = move |m: &Message| -> Result<Option<Vec<u8>>> {
         let (h, body) = (m.header(), m.body());
         match h.member().map_or("", |m| m.as_str()) {
             "Init" => {
@@ -956,9 +962,118 @@ async fn sound(bus: &Connection) -> Result<()> {
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     };
     listen(&audio, "RegisterOutListener", on, |_| ()).await
+}
+
+/// The viewer's microphone, for whichever machine is connected.
+pub static MICROPHONE: OnceLock<Arc<crate::devices::Microphone>> = OnceLock::new();
+/// Whether the machine has a sound card that can record.
+pub static RECORDS: AtomicBool = AtomicBool::new(false);
+
+/// What the machine's sound card records, in the form it wants.
+struct Recorder {
+    rate: u32,
+    channels: usize,
+    /// Where the next sample is taken, in the viewer's frames.
+    at: f64,
+    last: [f32; 2],
+    now: [f32; 2],
+    /// Since when it records without a pause, and how many frames it got since then.
+    since: Option<(Instant, u64)>,
+}
+
+/// No more than this at once, in bytes. QEMU asks about every 10 ms.
+const MOST_RECORDED: u64 = 1 << 20;
+
+impl Recorder {
+    /// How many bytes of those asked for are due by now. QEMU asks for more than plays in the time, and leaves it to this
+    /// side to keep the pace. With all it wants, the viewer's sound would run out about twice a second.
+    fn due(&mut self, now: Instant, asked: usize) -> usize {
+        let (since, given) = self.since.get_or_insert((now, 0));
+        let played = (now.duration_since(*since).as_secs_f64() * f64::from(self.rate)) as u64;
+        let due = played.saturating_sub(*given);
+        // After a pause, it goes on from here.
+        if due > u64::from(self.rate) / 10 {
+            self.since = Some((now, 0));
+            return 0;
+        }
+        let frames = due.min((asked / (2 * self.channels)) as u64);
+        *given += frames;
+        frames as usize * 2 * self.channels
+    }
+
+    /// Takes as much of the viewer's sound as it takes to fill so many bytes.
+    fn fill(&mut self, bytes: usize, pull: impl FnOnce(&mut [i16])) -> Vec<u8> {
+        let frames = bytes / (2 * self.channels);
+        let step = f64::from(slip_proto::audio::RATE) / f64::from(self.rate);
+        let mut input = vec![0i16; (self.at + step * frames as f64) as usize * 2];
+        pull(&mut input);
+        let mut input = input.as_chunks::<2>().0.iter();
+        let mut out = Vec::with_capacity(bytes);
+        for _ in 0..frames {
+            self.at += step;
+            while self.at >= 1.0 {
+                let Some(f) = input.next() else { break };
+                (self.last, self.now) = (self.now, f.map(f32::from));
+                self.at -= 1.0;
+            }
+            let v: [f32; 2] = std::array::from_fn(|c| self.last[c] + (self.now[c] - self.last[c]) * self.at.min(1.0) as f32);
+            match self.channels {
+                1 => out.extend((((v[0] + v[1]) / 2.0) as i16).to_le_bytes()),
+                n => (0..n).for_each(|c| out.extend((v.get(c).map_or(0, |v| *v as i16)).to_le_bytes())),
+            }
+        }
+        out
+    }
+}
+
+/// Offers the viewer's microphone to the machine's sound card, for as long as something in the machine records.
+async fn microphone(bus: &Connection) -> Result<()> {
+    let audio = proxy(bus, "Audio", "Audio").await?;
+    let mut recorders = HashMap::<u64, Recorder>::new();
+    let mut on_now = HashSet::new();
+    let on = move |m: &Message| -> Result<Option<Vec<u8>>> {
+        let (h, body) = (m.header(), m.body());
+        let mut data = None;
+        match h.member().map_or("", |m| m.as_str()) {
+            "Init" => {
+                type Format = (u64, u8, bool, bool, u32, u8, u32, u32, bool);
+                let (id, bits, signed, float, rate, channels, _, _, big): Format = body.deserialize()?;
+                ensure!((bits, signed, float, big) == (16, true, false, false) && channels > 0 && rate > 0, "only 16-bit sound is supported");
+                recorders.insert(id, Recorder { rate, channels: channels.into(), at: 0.0, last: [0.0; 2], now: [0.0; 2], since: None });
+            }
+            "Fini" => {
+                let (id,) = body.deserialize::<(u64,)>()?;
+                recorders.remove(&id);
+                on_now.remove(&id);
+            }
+            "SetEnabled" => match body.deserialize::<(u64, bool)>()? {
+                (id, true) => drop(on_now.insert(id)),
+                (id, false) => drop(on_now.remove(&id)),
+            },
+            // QEMU stands still until it has the answer.
+            "Read" => {
+                let (id, size): (u64, u64) = body.deserialize()?;
+                let r = recorders.get_mut(&id).context("there is no such recording")?;
+                // It may have begun before anybody listened.
+                on_now.insert(id);
+                let size = r.due(Instant::now(), size.min(MOST_RECORDED) as usize);
+                data = Some(r.fill(size, |s| {
+                    if let Some(m) = MICROPHONE.get() {
+                        m.pull(s);
+                    }
+                }));
+            }
+            _ => {}
+        }
+        if let Some(m) = MICROPHONE.get() {
+            m.set_recording(!on_now.is_empty());
+        }
+        Ok(data)
+    };
+    listen(&audio, "RegisterInListener", on, |_| ()).await
 }
 
 #[cfg(test)]
@@ -995,6 +1110,50 @@ mod tests {
         let second = [0x10u8, 0x20].repeat(44_100);
         let n: usize = second.chunks(882).map(|c| t.convert(c).len()).sum();
         assert!((95_990..=96_010).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn recordings_get_what_was_asked_for() {
+        for (rate, channels) in [(44_100, 2), (48_000, 2), (16_000, 1), (96_000, 2)] {
+            let mut r = Recorder { rate, channels, at: 0.0, last: [0.0; 2], now: [0.0; 2], since: None };
+            let (mut taken, mut heard) = (0, vec![]);
+            // A tone, in uneven parts of altogether one second.
+            let frames = [441, 100, 1, 899].into_iter().cycle();
+            let mut left = rate as usize;
+            for n in frames {
+                let n = n.min(left);
+                let part = r.fill(n * 2 * channels, |s| {
+                    for f in s.chunks_exact_mut(2) {
+                        f.fill(((f64::from(taken) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 10_000.0) as i16);
+                        taken += 1;
+                    }
+                });
+                assert_eq!(part.len(), n * 2 * channels);
+                heard.extend(part.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).step_by(channels));
+                left -= n;
+                if left == 0 {
+                    break;
+                }
+            }
+            assert!((47_999..=48_001).contains(&taken), "{taken} at {rate}");
+            // Still the same tone, without clicks between the parts.
+            let crossed = heard.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+            assert!((438..=441).contains(&crossed), "{crossed} at {rate}");
+            let most = 10_000.0 * std::f32::consts::TAU * 440.0 / rate as f32 + 3.0;
+            assert!(heard.windows(2).all(|w| f32::from(w[1]) - f32::from(w[0]) <= most), "clicks at {rate}");
+        }
+    }
+
+    #[test]
+    fn recordings_keep_the_pace() {
+        let mut r = Recorder { rate: 44_100, channels: 2, at: 0.0, last: [0.0; 2], now: [0.0; 2], since: None };
+        let start = Instant::now();
+        // 480 frames every 10.48 ms are 4% too many.
+        let mut ask = |from: f64| (0..477).map(|i| r.due(start + Duration::from_secs_f64(from + f64::from(i) * 0.01048), 1920)).sum::<usize>() as f64 / 4.0;
+        let second = 476.0 * 0.01048 * 44_100.0;
+        assert!((ask(0.0) - second).abs() < 2.0);
+        // What was missed during a pause is not made up for.
+        assert!((ask(60.0) - second).abs() < 2.0);
     }
 
     #[test]

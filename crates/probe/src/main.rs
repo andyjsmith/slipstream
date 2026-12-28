@@ -84,6 +84,9 @@ struct Args {
     /// Put this text on the desktop's clipboard. Texts copied there are always printed
     #[arg(long)]
     copy: Option<String>,
+    /// Share a microphone that hears a tone of 440 Hz
+    #[arg(long)]
+    tone: bool,
     /// Pretend to be a slow viewer: wait this long before confirming each frame
     #[arg(long, default_value_t = 0)]
     ack_delay_ms: u64,
@@ -154,6 +157,22 @@ async fn main() -> Result<()> {
     let mut frames = client.frames();
     let mut acks = client.conn.open_uni().await?;
     let mut input = client.conn.open_uni().await?;
+    let recorded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if a.tone {
+        write_msg(&mut acks, &ClientMsg::Offer(slip_proto::Offer { microphone: true, printer: false })).await?;
+        let (conn, on) = (client.conn.clone(), recorded.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(5));
+            for seq in 0u32.. {
+                tick.tick().await;
+                let at = |i: u32| (seq * 240 + i / 2) as f32 * 440.0 * std::f32::consts::TAU / 48_000.0;
+                let samples: Vec<i16> = (0..480).map(|i| (at(i).sin() * 12_000.0) as i16).collect();
+                if on.load(std::sync::atomic::Ordering::Relaxed) && conn.send_datagram(slip_proto::audio::encode(seq, &samples).into()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     if let Some(t) = &a.copy {
         write_msg(&mut acks, &ClientMsg::Clipboard(t.clone())).await?;
     }
@@ -262,6 +281,11 @@ async fn main() -> Result<()> {
             msg = slip_net::read_msg::<ServerMsg>(&mut client.control) => {
                 let msg = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))?;
                 match msg {
+                    ServerMsg::Microphone(on) => {
+                        println!("the desktop {} the microphone", if on { "records from" } else { "does not use" });
+                        recorded.store(on, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ServerMsg::Accepts(a) => println!("{a:?}"),
                     ServerMsg::Cursor(Some(_)) => cursors += 1,
                     ServerMsg::Cursor(None) => hidden += 1,
                     ServerMsg::Clipboard(t) => println!("copied on the desktop: {} bytes, {:?}", t.len(), t.chars().take(60).collect::<String>()),
