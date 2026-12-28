@@ -782,7 +782,12 @@ impl Screen {
             self.areas.push(r.response.rect);
         }
         if self.dragging && self.desktop() {
-            let text = if self.accepts.drops { "Drop the files to send them to the Downloads folder there" } else { "This host does not take files" };
+            let text = match self.accepts {
+                a if !a.drops => "This host does not take files",
+                // The agent in a virtual machine decides where they go. Machines take no copied files.
+                a if !a.files => "Drop the files to send them",
+                _ => "Drop the files to send them to the Downloads folder there",
+            };
             Area::new(Id::unique("drop")).order(Order::Foreground).interactable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
                 Frame::new().fill(CARD).stroke(Stroke::new(2.0, if self.accepts.drops { ACCENT } else { EDGE })).corner_radius(8).inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
                     ui.label(RichText::new(text).size(16.0));

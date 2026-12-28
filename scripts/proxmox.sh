@@ -21,7 +21,7 @@ ${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--virtio] [--no-sound] VMI
 
 ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
         the next time the machine is started, not merely restarted from inside. ${cyan}--virtio${plain} also changes its display
-        to VirtIO-GPU, which is the fastest and shares the clipboard. Windows needs its driver.
+        to VirtIO-GPU, which is the fastest. Windows needs its driver.
 ${cyan}off${plain}     takes it away again.
 ${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
 ${cyan}tune${plain}    changes two settings inside running Windows machines, through the QEMU guest agent. The mouse pointer is then

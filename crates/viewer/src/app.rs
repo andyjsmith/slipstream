@@ -871,6 +871,7 @@ impl App {
                     Some(why) => format!("What was copied did not arrive: {why}"),
                     // Ended on purpose, or replaced by something newer.
                     None if t.done < t.total => return,
+                    None if t.dropped && !self.ui.accepts.files => format!("Sent: {}", t.name),
                     None if t.dropped => format!("Sent to the Downloads folder there: {}", t.name),
                     None if shown => format!("Ready to paste: {}", t.name),
                     None => return,

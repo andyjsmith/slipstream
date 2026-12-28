@@ -31,16 +31,16 @@ For each host, all protocols ran on the same VM with the same desktop, at 1920×
 
 | Host | Protocol | FPS | Delay behind the mouse | Bandwidth | CPU usage of the VM |
 | --- | --- | --- | --- | --- | --- |
-| Windows 11 | **Slipstream** | **188** | 13 ms | 31 Mbps | 84 % |
+| Windows 11 | **Slipstream** | **195** | 13 ms | 52 Mbps | 86 % |
 | | RDP | 63 | 17 ms | 14 Mbps | 52 % |
 | | VNC (TightVNC) | 21 | 67 ms | 34 Mbps | 64 % |
-| Fedora 44, GNOME | **Slipstream** | **162** | 8 ms | 14 Mbps | 42 % |
+| Fedora 44, GNOME | **Slipstream** | **163** | 8 ms | 19 Mbps | 43 % |
 | | RDP (GNOME Remote Desktop) | 56 | 23 ms | 91 Mbps | 56 % |
 | | VNC (TigerVNC) | 43 | 28 ms | 99 Mbps | 62 % |
-| Fedora 44, KDE Plasma | **Slipstream** | **199** | 10 ms | 20 Mbps | 70 % |
+| Fedora 44, KDE Plasma | **Slipstream** | **188** | 10 ms | 35 Mbps | 70 % |
 | | RDP (KRDP) | 39 | 41 ms | 7 Mbps | 66 % |
 | | VNC (TigerVNC) | 34 | 38 ms | 81 Mbps | 70 % |
-| Fedora 44, XFCE | **Slipstream** | **189** | 13 ms | 15 Mbps | 52 % |
+| Fedora 44, XFCE | **Slipstream** | **191** | 12 ms | 19 Mbps | 52 % |
 | | RDP (xrdp) | 58 | 34 ms | 4 Mbps | 23 % |
 | | VNC (TigerVNC) | 103 | 22 ms | 229 Mbps | 28 % |
 | | VNC (TightVNC) | 463 | 3 ms | 9 Mbps | 33 % |
@@ -49,16 +49,16 @@ For each host, all protocols ran on the same VM with the same desktop, at 1920×
 
 | Host | Protocol | FPS | Bandwidth | CPU usage of the VM |
 | --- | --- | --- | --- | --- |
-| Windows 11 | **Slipstream** | **47** | 11 Mbps | 99 % |
+| Windows 11 | **Slipstream** | **50** | 15 Mbps | 99 % |
 | | RDP | 34 | 31 Mbps | 96 % |
 | | VNC (TightVNC) | 9 | 33 Mbps | 94 % |
-| Fedora 44, GNOME | **Slipstream** | **59** | 3 Mbps | 43 % |
+| Fedora 44, GNOME | **Slipstream** | **60** | 3 Mbps | 44 % |
 | | RDP (GNOME Remote Desktop) | 54 | 110 Mbps | 73 % |
 | | VNC (TigerVNC) | 46 | 150 Mbps | 57 % |
-| Fedora 44, KDE Plasma | **Slipstream** | **60** | 3 Mbps | 42 % |
+| Fedora 44, KDE Plasma | **Slipstream** | **60** | 3 Mbps | 44 % |
 | | RDP (KRDP) | 39 | 20 Mbps | 64 % |
 | | VNC (TigerVNC) | 56 | 181 Mbps | 64 % |
-| Fedora 44, XFCE | **Slipstream** | **60** | 3 Mbps | 40 % |
+| Fedora 44, XFCE | **Slipstream** | **60** | 3 Mbps | 39 % |
 | | RDP (xrdp) | 56 | 21 Mbps | 40 % |
 | | VNC (TigerVNC) | 55 | 176 Mbps | 31 % |
 | | VNC (TightVNC) | 32 | 152 Mbps | 35 % |
@@ -85,7 +85,7 @@ What the numbers show:
 | **Network** | Virtual network between VM and viewer (VirtIO with vhost), not limited, less than 1 ms |
 | **Windows** | Windows 11 Enterprise 24H2 (26100), standard desktop effects. Windows Update and the search index were off |
 | **Linux** | Fedora 44: GNOME 50 and KDE Plasma 6.8.4 on Wayland, XFCE 4.20 on X11 with compositing on (TightVNC: off, not supported by the server) |
-| **Slipstream** | 0.5.0. Earlier versions are slower. Versions after 0.5.1 send sharper images and use 1.3 to 1.7 times the bandwidth while dragging, at about the same frame rate. Quality 75, viewer limit 240 FPS, automatic bandwidth |
+| **Slipstream** | 0.6.0. Quality 75, viewer limit 240 FPS, automatic bandwidth |
 | **Windows RDP** | Built-in server, FreeRDP 3.34 client, H.264 (AVC420), LAN profile, all visual effects on. `DWMFRAMEINTERVAL=15` in the registry of the VM raises the limit from 30 to 60 FPS |
 | **xrdp** | 0.10.7 with H.264 (x264), same client and settings as Windows RDP. A shorter `h264_frame_interval` made no clear difference |
 | **GNOME Remote Desktop** | 50.2, headless session, same client and settings as Windows RDP. Without a GPU, it chose RemoteFX Progressive instead of H.264 |
@@ -100,8 +100,9 @@ How it was measured:
 - *Delay behind the mouse* is the median time between the mouse being at a position and the window appearing there.
 - On Windows, the session was disconnected from the computer's own screen before each RDP run, because RDP stops at the *Welcome* screen of this Windows version otherwise. Three RDP runs stopped there all the same and were repeated.
 - In the video, a dark bar moves across the picture. Each new position counts as one frame.
-- Each value is the median of 5 runs of 10 seconds.
-- Slipstream was measured again after the other protocols, on newly installed VMs with the same settings, computer, and test programs. As a check, RDP on Windows ran again on the new VM. It reached 61 FPS while dragging with a delay of 17 ms, and 29 FPS in the video. The table shows its earlier results.
+- Each value is the median of 5 or more runs of 10 seconds.
+- Slipstream was measured after the other protocols, on newly installed VMs with the same settings, computer, and test programs. As a check, RDP on Windows ran again on the new VM. It reached 63 FPS while dragging with a delay of 16 ms, and 32 FPS in the video. The table shows its earlier results.
+- On KDE, one of 8 Slipstream runs reached only 81 FPS while dragging. The others reached 178 to 194 FPS.
 
 Other protocols and clients were not measured. Microsoft's own RDP client may give different results than FreeRDP.
 

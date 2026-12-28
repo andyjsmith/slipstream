@@ -77,7 +77,8 @@ typedef enum {
     SLIP_COPIED_FILES, /* files were copied on the desktop. files: where they are on this computer now. The library
                           deletes them after two more copies or a day */
     SLIP_TRANSFER,     /* transfer: how far files are that take longer. Comes ten times a second */
-    SLIP_TRANSFER_ENDED /* transfer: they are there, or were stopped. text: why they did not arrive, or NULL */
+    SLIP_TRANSFER_ENDED /* transfer: they are there, or were stopped. text: why they did not arrive, or NULL.
+                          `done` is less than `total` if somebody canceled it */
 } slip_event_kind;
 
 enum {
