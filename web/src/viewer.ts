@@ -1,6 +1,7 @@
 import { cursorStyle } from './cursor.ts'
 import { linuxKey } from './keys.ts'
 import { Painter } from './painter.ts'
+import { GlPainter } from './painter_gl.ts'
 import { Player, type PlayerStatus } from './player.ts'
 import { Close, MAX_CLIPBOARD, type ClientMessage, type Mode, type MouseButton, type Settings } from './protocol.ts'
 import type { FromWorker, Stats, ToWorker } from './worker.ts'
@@ -76,7 +77,7 @@ export class Viewer {
   readonly canvas: HTMLCanvasElement
   private events: ViewerEvents
   private worker: Worker
-  private painter: Painter
+  private painter: Painter | GlPainter
   private player?: Player
   private video: VideoSettings
   private audio: AudioSettings
@@ -95,7 +96,7 @@ export class Viewer {
     this.canvas = options.canvas ?? document.createElement('canvas')
     this.canvas.tabIndex = 0
     this.canvas.style.touchAction = 'none'
-    this.painter = new Painter(this.canvas)
+    this.painter = GlPainter.on(this.canvas, () => this.send({ type: 'requestKeyframe' })) ?? new Painter(this.canvas)
     this.listen()
 
     this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })

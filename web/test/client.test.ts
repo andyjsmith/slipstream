@@ -10,6 +10,7 @@ import { SoundJoiner } from '../src/sound.ts'
 import { Order } from '../src/order.ts'
 import { decode, decodePicture, encode, joinRows, stillPlaces, unpackBlocks, type ClientMessage, type Picture } from '../src/protocol.ts'
 import { codecOf } from '../src/screen.ts'
+import { SOFTWARE } from '../src/painter_gl.ts'
 
 const vectors: Record<string, string> = JSON.parse(
   readFileSync('../bridge/testdata/vectors.json', 'utf8'),
@@ -143,4 +144,14 @@ test('sound is put together, with silence for what is lost', () => {
 
 test('cursors lose their premultiplied alpha', () => {
   assert.deepEqual([...straightRgba(Uint8Array.of(0, 64, 128, 128, 9, 9, 9, 0, 1, 2, 3, 255))], [255, 128, 0, 128, 0, 0, 0, 0, 3, 2, 1, 255])
+})
+
+test('software drawing is told from graphics cards', () => {
+  for (const name of [
+    'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', 'llvmpipe (LLVM 21.1, 256 bits)',
+    'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)', 'Apple Software Renderer',
+  ]) assert.match(name, SOFTWARE)
+  for (const name of [
+    'ANGLE (NVIDIA, NVIDIA GeForce GTX 980 Direct3D11 vs_5_0 ps_5_0), or similar', 'Apple M2', 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620, OpenGL ES 3.2)', 'AMD Radeon RX 6600 (radeonsi)',
+  ]) assert.doesNotMatch(name, SOFTWARE)
 })

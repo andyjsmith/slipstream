@@ -19,7 +19,7 @@ export interface Paint {
 }
 
 /**
- * Draws pictures on a canvas of the page.
+ * Draws pictures on a canvas of the page, where there is no graphics card for GlPainter.
  *
  * The worker could draw on it by itself (transferControlToOffscreen), but then
  * Firefox 162 sometimes froze for ten seconds when a screenshot was taken
