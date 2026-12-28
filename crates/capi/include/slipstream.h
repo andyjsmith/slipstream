@@ -68,7 +68,9 @@ typedef enum {
     SLIP_ASK,          /* someone ended this on purpose. text: what happened. flag: another viewer took over. Go on with slip_again, or close */
     SLIP_ENDED,        /* it is over. text: why. Only slip_close is left to do */
     SLIP_CURSOR,       /* the mouse pointer looks different now, see `cursor`. NULL there hides it */
-    SLIP_CLIPBOARD     /* text was copied on the desktop */
+    SLIP_CLIPBOARD,    /* text was copied on the desktop */
+    SLIP_ACCEPTS,      /* after SLIP_CONNECTED. flag: the host can take a microphone, see slip_microphone */
+    SLIP_RECORDING     /* flag: a program on the desktop records from the microphone now, or has stopped */
 } slip_event_kind;
 
 typedef struct {
@@ -149,6 +151,8 @@ void slip_release_all(slip_client *client);
 
 /* Text was copied on this side. */
 void slip_clipboard(slip_client *client, const char *text);
+/* Shares this computer's microphone, or stops that. Off at first. It only records while a program on the desktop does. */
+void slip_microphone(slip_client *client, bool on);
 void slip_change_settings(slip_client *client, const slip_settings *settings);
 /* Asks for other screens. The pictures that follow say what it became. */
 void slip_change_screens(slip_client *client, const slip_screen *screens, size_t count);

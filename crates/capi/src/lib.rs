@@ -67,6 +67,8 @@ pub enum Kind {
     Ended,
     Cursor,
     Clipboard,
+    Accepts,
+    Recording,
 }
 
 #[repr(C)]
@@ -137,8 +139,8 @@ fn c_text(s: &str) -> CString {
 
 impl Program {
     fn tell(&self, e: Event) {
-        // Programs with this library share no devices, and are not told of warnings.
-        if matches!(e, Event::Accepts(_) | Event::Warnings(_) | Event::Recording(_) | Event::Notice(_) | Event::Usb(..)) {
+        // Programs with this library share no devices but the microphone, and are not told of warnings.
+        if matches!(e, Event::Warnings(_) | Event::Notice(_) | Event::Usb(..)) {
             return;
         }
         let mut out = SlipEvent { kind: Kind::Status, flag: false, number: 0, text: null(), detail: null(), cursor: null() };
@@ -180,7 +182,15 @@ impl Program {
                 text = Some(c_text(s));
                 Kind::Clipboard
             }
-            Event::Accepts(_) | Event::Warnings(_) | Event::Recording(_) | Event::Notice(_) | Event::Usb(..) => unreachable!("left out above"),
+            Event::Accepts(a) => {
+                out.flag = a.microphone;
+                Kind::Accepts
+            }
+            Event::Recording(on) => {
+                out.flag = *on;
+                Kind::Recording
+            }
+            Event::Warnings(_) | Event::Notice(_) | Event::Usb(..) => unreachable!("left out above"),
         };
         out.text = text.as_ref().map_or(null(), |t| t.as_ptr());
         out.detail = detail.as_ref().map_or(null(), |t| t.as_ptr());
@@ -428,6 +438,13 @@ pub unsafe extern "C" fn slip_clipboard(client: *mut SlipClient, t: *const c_cha
 }
 
 /// # Safety
+/// `client` is open or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn slip_microphone(client: *mut SlipClient, on: bool) {
+    with(client, |c| c.shared.offers.set(on, c.shared.offers.printing()));
+}
+
+/// # Safety
 /// `client` is open or NULL, and `new` is NULL or valid.
 #[no_mangle]
 pub unsafe extern "C" fn slip_change_settings(client: *mut SlipClient, new: *const SlipSettings) {
@@ -530,6 +547,8 @@ mod tests {
             assert!(slip_key_scancode(c, 0x15b, true));
             assert!(slip_key_scancode(c, 0x146, true));
             assert!(!slip_key_scancode(c, 0x7f, true));
+            slip_microphone(c, true);
+            assert!((&*c).shared.offers.microphone.load(Relaxed));
             for _ in 0..200 {
                 if SEEN.lock().unwrap().contains(&(Kind::Ended as u32)) {
                     break;
