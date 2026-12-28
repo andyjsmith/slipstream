@@ -22,7 +22,7 @@ mkdir -p "$A/usr/share/mime/packages"; cp packaging/slip-viewer.xml "$A/usr/shar
 cp packaging/slip-viewer.desktop "$A/"; cp packaging/icon.png "$A/slip-viewer.png"; cp LICENSE-MIT "$A/"; cp /opt/ffmpeg/COPYING.LGPLv2.1 "$A/LICENSE-FFMPEG"
 # The system's own libraries fit its graphics driver best. These are for systems without them.
 for l in libva.so.2 libva-drm.so.2 libasound.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-  p=$(ldconfig -p | awk -v l=$l '$1 == l { print $NF; exit }'); [ -z "$p" ] || cp -L "$p" "$A/spare/"
+  p=$(ldconfig -p | awk -v l=$l '$1 == l && !n++ { print $NF }'); [ -z "$p" ] || cp -L "$p" "$A/spare/"
 done
 cat > "$A/AppRun" <<'R'
 #!/bin/sh
