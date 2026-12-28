@@ -48,6 +48,7 @@ pub enum AppEvent {
     /// Files were chosen or dropped to send them.
     Send(Vec<PathBuf>),
     /// Files are held over a window, or no longer.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Over(bool),
     /// The password the system keeps for the connection with this number.
     Stored(u64, Result<Option<String>, String>),

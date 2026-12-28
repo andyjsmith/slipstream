@@ -55,6 +55,10 @@ P
 # Macs with Apple's processors only start programs with some signature; this one says nothing about who made it.
 codesign --force --deep -s - "$D/dmg/Slipstream.app"
 ln -s /Applications "$D/dmg/Applications"
-hdiutil create -quiet -ov -volname Slipstream -srcfolder "$D/dmg" -format UDZO "dist/slip-viewer-$V-$CPU.dmg"
+# It fails now and then because something still looks at the new files.
+for try in 1 2 3 4 5; do
+  hdiutil create -ov -volname Slipstream -srcfolder "$D/dmg" -format UDZO "dist/slip-viewer-$V-$CPU.dmg" && break
+  [ $try -lt 5 ]; sleep 5
+done
 if runs; then "$A/MacOS/slip-viewer" --version; else echo "not tried: this Mac cannot run programs for $CPU"; fi
 ls -l dist/*.dmg
