@@ -62,6 +62,11 @@ fn transport() -> Arc<quinn::TransportConfig> {
     // The VirtIO network driver for Windows leaves the length out of bundled packets. Linux then drops them, if it is the
     // computer the virtual machine runs on.
     t.enable_segmentation_offload(!cfg!(windows));
+    // The last packet of a frame has none behind it that would show that it is lost. The sender then waits for as long as
+    // the other side may take to confirm a packet, which is 25 ms if nothing else is agreed on.
+    let mut acks = quinn::AckFrequencyConfig::default();
+    acks.max_ack_delay(Some(Duration::from_millis(2)));
+    t.ack_frequency_config(Some(acks));
     let mut cc = quinn::congestion::CubicConfig::default();
     cc.initial_window(1 << 20);
     t.congestion_controller_factory(Arc::new(speed::MeasuredConfig(Arc::new(cc))));
