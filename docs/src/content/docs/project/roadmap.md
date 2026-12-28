@@ -18,7 +18,7 @@ In approximate order of priority:
 - **Video**: GPU encoding, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
-- **Proxmox**: live migration and VirGL displays.
+- **Proxmox**: USB devices in VM consoles, live migration, and VirGL displays.
 
 ## Known performance issues
 
@@ -37,5 +37,4 @@ In approximate order of priority:
 - USB passthrough with real devices, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
 - Windows hosts with physical monitors. Turning them on and locking Windows has only been tested in a VM
-- Windows 11 guests with the Proxmox console
 - Proxmox clusters and Proxmox VE 8

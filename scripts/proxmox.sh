@@ -16,6 +16,7 @@ usage() {
 ${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--clipboard] [--no-sound] VMID...
        slip-proxmox ${cyan}off${plain} VMID...
        slip-proxmox ${cyan}check${plain} VMID...
+       slip-proxmox ${cyan}tune${plain} VMID...
        slip-proxmox ${cyan}status${plain}
 
 ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
@@ -23,6 +24,9 @@ ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's 
         to one that shares the clipboard. SPICE viewers then no longer do.
 ${cyan}off${plain}     takes it away again.
 ${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
+${cyan}tune${plain}    changes two settings inside running Windows machines, through the QEMU guest agent. The mouse pointer is then
+        drawn by the viewer, so it no longer lags, and Windows starts without Fast Startup, which halves the pictures
+        per second. Both take effect once Windows was restarted.
 ${cyan}status${plain}  lists all machines.
 
 Everybody with the right VM.Console may then open the machine:
@@ -78,7 +82,7 @@ has_agent() { [[ $1 =~ ^(type=)?(virtio|qxl) ]] || [[ $1 == *clipboard=vnc* ]]; 
 
 # What works, but not well. Changes nothing.
 check() {
-    local id=$1 config vga cpu guest query
+    local id=$1 config vga cpu guest
     # Viewers see the machine as it was started. Here, it is about what the settings say by now.
     config=$(qm config "$id" ${for_viewer:+--current 1})
     setting() { sed -n "s/^$1: //p" <<<"$config"; }
@@ -111,13 +115,19 @@ check() {
     [ "$found" -gt 0 ] || good "Nothing to improve."
 }
 
+# Runs the PowerShell script from the input inside a machine. Encoded, as this passes through two command lines.
+in_windows() {
+    local script
+    script=$({ echo "\$ProgressPreference = 'SilentlyContinue'"; cat; } | iconv -t UTF-16LE | base64 -w0)
+    timeout 30 qm guest exec "$1" --timeout 20 -- powershell -NoProfile -EncodedCommand "$script" 2>/dev/null
+}
+
 check_windows() {
     local id=$1
     tell Tip "Windows draws at most about 60 pictures per second for this console. Slipstream's Windows host in the machine is much faster."
     case $vga in *virtio*) ;; *) return 0 ;; esac
-    # Encoded, as this passes through two command lines. Older drivers call the service VioGpuSrv.
-    query=$(iconv -t UTF-16LE <<'EOF' | base64 -w0
-$ProgressPreference = 'SilentlyContinue'
+    # Older drivers call the service VioGpuSrv.
+    guest=$(in_windows "$id" <<'EOF'
 $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power', 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ea 0
 'fullstart=' + !(($p.HiberbootEnabled -contains 1) -and ($p.HibernateEnabled -notcontains 0))
 $c = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ea 0 |
@@ -126,20 +136,45 @@ $c = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-
 'pointer=' + [bool]($c | ? { $_.HWCursor -eq 1 })
 'resize=' + [bool](Get-Service vgpusrv, VioGpuSrv -ea 0 | ? { $_.Status -eq 'Running' })
 EOF
-    )
-    guest=$(timeout 30 qm guest exec "$id" --timeout 20 -- powershell -NoProfile -EncodedCommand "$query" 2>/dev/null) || guest=
+    ) || guest=
     if [[ $guest != *driver=* ]]; then
         tell Tip "Once the machine runs with the QEMU guest agent, this can look inside it too:" "slip-proxmox check $id"
         return 0
     fi
     local how="https://andyjsmith.github.io/slipstream/host/proxmox/#windows-vms"
-    [[ $guest != *fullstart=False* ]] || tell Warning "Fast Startup is on. Once the machine was shut down and started again, Windows draws only about 40 pictures per second. How to change this:" "$how"
+    [[ $guest != *fullstart=False* ]] || tell Warning "Fast Startup is on. Once the machine was shut down and started again, Windows draws only about 40 pictures per second. To change this:" "slip-proxmox tune $id"
     if [[ $guest == *driver=False* ]]; then
         tell Warning "The VirtIO-GPU driver is missing. Install it from the virtio-win disk."
         return 0
     fi
-    [[ $guest != *pointer=False* ]] || tell Warning "The mouse pointer is painted into the picture, where it lags. How to change this:" "$how"
+    [[ $guest != *pointer=False* ]] || tell Warning "The mouse pointer is painted into the picture, where it lags. To let the viewer draw it:" "slip-proxmox tune $id"
     [[ $guest != *resize=False* ]] || tell Warning "The VirtIO-GPU resolution service does not run, so the screen does not follow the viewer's window. How to change this:" "$how"
+}
+
+tune() {
+    local id=$1 guest
+    heading "$id" "$(qm config "$id" | sed -n 's/^name: //p')"
+    [[ $(qm config "$id" | sed -n 's/^ostype: //p') == win* ]] || { echo "  This is only for Windows machines."; return 0; }
+    [ "$(qm status "$id")" = "status: running" ] || fail "Machine $id is not running."
+    # Without the driver there is nothing to set, and no reason to touch the rest.
+    guest=$(in_windows "$id" <<'EOF'
+$ErrorActionPreference = 'Stop'
+$c = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ea 0 |
+    ? { (Get-ItemProperty $_.PSPath -ea 0).DriverDesc -match 'VirtIO GPU' }
+if (!$c) { 'driver=False'; exit }
+$c | % { Set-ItemProperty $_.PSPath HWCursor 1 -Type DWord }
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' HiberbootEnabled 0 -Type DWord
+'tuned=True'
+EOF
+    ) || guest=
+    case $guest in
+    *tuned=True*)
+        good "The viewer draws the mouse pointer, and Fast Startup is off."
+        echo "  ${yellow}${bold}Next:${plain} restart Windows."
+        ;;
+    *driver=False*) fail "The VirtIO-GPU driver is missing in machine $id. Install it from the virtio-win disk." ;;
+    *) fail "Windows in machine $id did not answer. This takes the QEMU guest agent in Windows, and 'qm set $id --agent 1' before the machine is started." ;;
+    esac
 }
 
 action=${1:-}
@@ -187,6 +222,10 @@ check)
     [ "${1:-}" = --for-viewer ] && { for_viewer=1; shift; }
     [ $# -gt 0 ] || usage 1
     for id; do check "$id"; done
+    ;;
+tune)
+    [ $# -gt 0 ] || usage 1
+    for id; do tune "$id"; done
     ;;
 status)
     printf "$bold%-8s %-10s %-25s %s$plain\n" VMID STATE NAME SLIPSTREAM

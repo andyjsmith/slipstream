@@ -62,7 +62,7 @@ slip-proxmox on --clipboard 101
 ```
 
 - **Clipboard**: requires `spice-vdagent` in the VM. The agent uses the X11 clipboard, so text copied in Wayland applications may not be shared. It can only serve one kind of viewer, so SPICE viewers no longer share the clipboard.
-- **Audio**: `slip-proxmox on` adds a sound card. Use `--no-sound` to skip it.
+- **Audio and microphone**: `slip-proxmox on` adds a sound card for both. Use `--no-sound` to skip it. The [microphone](/slipstream/viewer/devices/#microphone) is off until the user shares it in the viewer.
 - **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing.
 - **Mouse**: keep Proxmox's USB tablet on. Proxmox leaves it out with SPICE displays. Slipstream then adds one while it is in use.
 
@@ -90,21 +90,24 @@ In the same test, the viewer received 60 FPS in the 60 Hz mode and 143 FPS in th
 
 For daily use, install the [Windows host](/slipstream/host/windows/) inside the VM. The console is limited to about 60 FPS, and there is no way to select a faster mode: the VirtIO-GPU driver does not report a refresh rate, so Windows uses a timer with 64 Hz.
 
-**Fast Startup.** If Windows is shut down and started with Fast Startup, which is on by default, this timer misses many ticks. In a test in Windows 11, the viewer then received 39 FPS, and 57 FPS without Fast Startup. Restarting Windows also helps, but only until the next shutdown. To turn Fast Startup off, run this in the VM as administrator, then shut the VM down and start it again:
+**Fast Startup.** If Windows is shut down and started with Fast Startup, which is on by default, this timer misses many ticks. In a test in Windows 11, the viewer then received 39 FPS, and 57 FPS without Fast Startup. Restarting Windows also helps, but only until the next shutdown.
+
+**Pointer.** By default, the VirtIO-GPU driver paints the mouse pointer into the picture, so it moves with the frame rate and lags. A driver setting lets the viewer draw it instead.
+
+To turn Fast Startup off and let the viewer draw the pointer, run this on the node while the VM is running, then restart Windows:
+
+```bash
+slip-proxmox tune 101
+```
+
+This needs the QEMU guest agent in Windows, which the [virtio-win](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/) disk installs, and the option *QEMU Guest Agent* in the VM's settings. Without the agent, run these commands in the VM instead, in PowerShell as administrator:
 
 ```powershell
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f
-```
-
-The VirtIO-GPU driver needs two more settings. Run these commands in the VM, in PowerShell as administrator.
-
-**Pointer.** By default, the driver paints the mouse pointer into the picture, so it moves with the frame rate and lags. With this setting, the viewer draws it:
-
-```powershell
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ea 0 | ? { (Get-ItemProperty $_.PSPath).DriverDesc -match 'VirtIO GPU' } | % { Set-ItemProperty $_.PSPath HWCursor 1 }
 ```
 
-**Resizing.** The screen only follows the viewer's window if the driver's resolution service is installed. Insert the [virtio-win](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/) disk. If it is drive `D:`, and for Windows 11 with `w11` instead of `w10`:
+**Resizing.** The screen only follows the viewer's window if the driver's resolution service is installed. Insert the virtio-win disk. If it is drive `D:`, run this in the VM, in PowerShell as administrator. For Windows 11, use `w11` instead of `w10`:
 
 ```powershell
 mkdir C:\vgpu; copy D:\viogpudo\w10\amd64\vgpusrv.exe, D:\viogpudo\w10\amd64\viogpuap.exe C:\vgpu; C:\vgpu\vgpusrv.exe -i
@@ -147,9 +150,9 @@ Updating the package disconnects all viewers. Running VMs are not affected.
 ## Limitations
 
 - Live migration ends the connection. Reconnect to the new node. This and multi-node clusters are not tested.
-- The microphone, printers, USB devices, and file transfer are not supported, so their settings are grayed out in the viewer. For the microphone, printers, and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
+- Printers, USB devices, and file transfer are not supported, so their settings are grayed out in the viewer. For printers and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
 - Only one screen is supported.
-- Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, and resizing were also tested with a Windows 10 VM in QEMU outside Proxmox. The package should also install on Proxmox VE 8.
+- Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, and microphone were also tested with a Windows 11 VM. The package should also install on Proxmox VE 8.
 
 ## Other QEMU hosts
 
