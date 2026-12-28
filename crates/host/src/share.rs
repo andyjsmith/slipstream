@@ -5,12 +5,13 @@ use crate::{
     native::{self, monotonic_us},
     still::Still,
     screen::{that_fit, Encoding, Pace, Screen, Work},
-    Args,
+    transfers, Args,
 };
 use anyhow::{Context, Result};
-use slip_net::{quinn::Connection, Identity};
+use slip_clipboard::Copied;
+use slip_net::{quinn::Connection, transfer::{self, Shelf}, Identity};
 use slip_proto::{
-    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Mode, Offer, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Mode, Offer, Opening, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -108,9 +109,10 @@ pub struct Host {
     /// Ways into the desktop being shared. They lead nowhere while there is none.
     mode: Mutex<std::sync::mpsc::Sender<Wanted>>,
     input: Mutex<mpsc::UnboundedSender<ClientMsg>>,
-    paste: Mutex<mpsc::UnboundedSender<String>>,
-    /// The newest text copied on the desktop.
-    copied: Arc<watch::Sender<Arc<str>>>,
+    paste: Mutex<mpsc::UnboundedSender<Copied>>,
+    /// What was copied last on the desktop.
+    copied: Arc<watch::Sender<Option<Copied>>>,
+    shelf: Shelf,
     /// What makes this desktop slow or awkward.
     warnings: Arc<watch::Sender<Vec<Warning>>>,
     cursor: watch::Receiver<Shape>,
@@ -123,6 +125,10 @@ pub struct Host {
 impl Host {
     fn viewer(&self) -> std::sync::MutexGuard<'_, Option<Viewer>> {
         self.viewer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn paste(&self, c: Copied) {
+        let _ = self.paste.lock().unwrap_or_else(|e| e.into_inner()).send(c);
     }
 
     fn conn(&self, viewer: u64) -> Option<Connection> {
@@ -250,7 +256,7 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
         let (run, copied) = (desktop.clipboard, host.copied.clone());
         std::thread::Builder::new().name("clipboard".into()).spawn(move || {
             // Without it everything else still works.
-            if let Err(e) = run(paste_rx, Arc::new(move |t| drop(copied.send_replace(t.into())))) {
+            if let Err(e) = run(paste_rx, Arc::new(move |c| drop(copied.send_replace(Some(c))))) {
                 eprintln!("the clipboard is not shared: {e:#}");
             }
         })?;
@@ -401,7 +407,8 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         mode: Mutex::new(std::sync::mpsc::channel().0),
         input: Mutex::new(mpsc::unbounded_channel().0),
         paste: Mutex::new(mpsc::unbounded_channel().0),
-        copied: Arc::new(watch::channel("".into()).0),
+        copied: Arc::new(watch::channel(None).0),
+        shelf: Shelf::default(),
         warnings,
         cursor,
         microphone: Arc::new(Microphone::new()),
@@ -770,39 +777,77 @@ async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<H
 
 /// Which of the viewer's devices programs here can get.
 fn accepts(args: &Args) -> slip_proto::Accepts {
+    // Only the machine itself could do more than text, with an agent of ours in it.
+    let here = !args.is_machine();
+    let clipboard = here && !args.no_clipboard;
+    let more = slip_proto::Accepts { images: clipboard, files: clipboard && !args.no_files, drops: here && !args.no_files, ..Default::default() };
     #[cfg(target_os = "linux")]
     return slip_proto::Accepts {
         microphone: !args.no_microphone && (!args.is_machine() || crate::desktop::qemu::RECORDS.load(Relaxed)),
         printer: args.inner.is_some() && !args.no_printer && !args.is_machine() && crate::printer::possible(),
         usb: !args.is_machine() && crate::usb::possible(),
+        ..more
     };
     #[cfg(not(target_os = "linux"))]
-    {
-        let _ = args;
-        slip_proto::Accepts::default()
+    more
+}
+
+/// What was copied, on its way to the other side. Ends when this is dropped.
+struct Copying(tokio::task::AbortHandle);
+impl Drop for Copying {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
-/// Takes the USB devices that a viewer attaches. Ends with the connection.
+impl Copying {
+    fn start(conn: &Connection, what: Copied, offer: Offer, args: &Args, notices: mpsc::UnboundedSender<String>) -> Self {
+        let (conn, files) = (conn.clone(), offer.files && !args.no_files);
+        let task = tokio::spawn(async move {
+            let sent = match what {
+                Copied::Image(png) if offer.images => transfer::send_image(&conn, &png).await,
+                Copied::Files(paths) if files => transfers::send_copied(&conn, paths).await,
+                _ => Ok(()),
+            };
+            if let Err(e) = sent {
+                let _ = notices.send(format!("What was copied there did not arrive: {e:#}"));
+            }
+        });
+        Self(task.abort_handle())
+    }
+}
+
+/// Takes the USB devices that a viewer attaches, and files and images from it. Ends with the connection.
 async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
-    while let Ok((tx, rx)) = conn.accept_bi().await {
+    // The newest copy replaces the one before it, even if that is still on its way.
+    let mut copying: Option<Copying> = None;
+    while let Ok((mut tx, mut rx)) = conn.accept_bi().await {
         if host.conn(viewer).is_none() {
             continue;
         }
-        #[cfg(target_os = "linux")]
-        tokio::spawn(async move {
-            if let Err(e) = crate::usb::serve(tx, rx).await {
-                eprintln!("a USB device was not attached, or is gone: {e:#}");
-            }
+        let Ok(Some(what)) = slip_net::read_msg::<Opening>(&mut rx).await else { continue };
+        let copied = !matches!(&what, Opening::Usb(_) | Opening::Files(slip_proto::Files { dropped: true, .. }));
+        let host = host.clone();
+        let task = tokio::spawn(async move {
+            let done = match what {
+                #[cfg(target_os = "linux")]
+                Opening::Usb(d) => return crate::usb::serve(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}")),
+                #[cfg(not(target_os = "linux"))]
+                Opening::Usb(_) => Err(anyhow::anyhow!("this host cannot take USB devices")),
+                Opening::Image if accepts(&host.args).images => transfer::receive_image(&mut rx).await.map(|png| host.paste(Copied::Image(png.into()))),
+                Opening::Files(f) if f.dropped && accepts(&host.args).drops => transfers::receive_dropped(&mut rx, f).await,
+                Opening::Files(f) if !f.dropped && accepts(&host.args).files => {
+                    transfers::receive_copied(&mut rx, f, host.shelf.clone()).await.map(|files| host.paste(Copied::Files(files)))
+                }
+                _ => Err(anyhow::anyhow!("this host does not take that")),
+            };
+            transfer::answer(&mut tx, &done).await;
         });
-        #[cfg(not(target_os = "linux"))]
-        tokio::spawn(async move {
-            let mut tx = tx;
-            let _ = slip_net::read_msg::<slip_proto::UsbDevice>(&mut { rx }).await;
-            let _ = slip_net::write_msg(&mut tx, &Err::<(), _>("this host cannot take USB devices".to_string())).await;
-            let _ = tx.finish();
-        });
+        if copied {
+            copying = Some(Copying(task.abort_handle()));
+        }
     }
+    drop(copying);
 }
 
 async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
@@ -828,7 +873,9 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut recording = host.microphone.recording.subscribe();
     // It may have begun with the viewer before.
     recording.mark_changed();
+    let (notices_tx, mut notices) = mpsc::unbounded_channel();
     let shapes = async {
+        let mut giving: Option<Copying> = None;
         slip_net::write_msg(&mut control, &ServerMsg::Accepts(accepts(&host.args))).await?;
         cursor.mark_changed();
         if !warnings.borrow().is_empty() {
@@ -845,9 +892,17 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                 }
                 r = copied.changed() => {
                     r?;
-                    let text = copied.borrow_and_update().to_string();
-                    slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?;
+                    let new = copied.borrow_and_update().clone();
+                    // Whatever was on its way is old now.
+                    drop(giving.take());
+                    let offer = host.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.offer).unwrap_or_default();
+                    match new {
+                        Some(Copied::Text(text)) => slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?,
+                        Some(c) => giving = Some(Copying::start(&conn, c, offer, &host.args, notices_tx.clone())),
+                        None => {}
+                    }
                 }
+                Some(text) = notices.recv() => slip_net::write_msg(&mut control, &ServerMsg::Notice(text)).await?,
                 r = warnings.changed() => {
                     r?;
                     let all = warnings.borrow_and_update().clone();
@@ -895,11 +950,8 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                             let s = *settings.lock().unwrap();
                             host.request_mode(viewer, Some(screens), &s);
                         }
-                        ClientMsg::Clipboard(t) => {
-                            if t.len() <= slip_clipboard::MAX_TEXT {
-                                let _ = host.paste.lock().unwrap_or_else(|e| e.into_inner()).send(t);
-                            }
-                        }
+                        ClientMsg::Clipboard(t) if t.len() <= slip_clipboard::MAX_TEXT => host.paste(Copied::Text(t)),
+                        ClientMsg::Clipboard(_) => {}
                         ClientMsg::Offer(o) => {
                             if let Some(v) = host.viewer().as_mut().filter(|v| v.id == viewer) {
                                 v.offer = o;

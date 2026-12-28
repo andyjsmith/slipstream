@@ -194,7 +194,7 @@ func TestDialRefusals(t *testing.T) {
 	}{
 		{"rejected", host(t, good, reject), "Wrong user name or password.", 4001},
 		{"certificate", imposter, "certificate isn't the expected one", 4001},
-		{"other version", host(t, []string{"slip/9", versionALPN}, func(c *quic.Conn) { c.CloseWithError(closeVersion, "9 1.2.3") }), "protocol version 9 (Slipstream 1.2.3)", 4006},
+		{"other version", host(t, []string{"slip/10", versionALPN}, func(c *quic.Conn) { c.CloseWithError(closeVersion, "10 1.2.3") }), "protocol version 10 (Slipstream 1.2.3)", 4006},
 		{"version from before versions were told", host(t, []string{"slip/5"}, func(*quic.Conn) {}), "another protocol version", 4006},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,7 +274,7 @@ func TestServe(t *testing.T) {
 		got = append(got, msg[pictureHeader:]...)
 		done = msg[5] == pictureEnd
 	}
-	if string(control[0]) != "\x00"+`{"protocol":8}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
+	if string(control[0]) != "\x00"+`{"protocol":9}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
 		t.Errorf("control messages: %q", control)
 	}
 	if !bytes.Equal(got, picture) {

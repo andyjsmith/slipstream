@@ -18,9 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/8";
+pub const ALPN: &[u8] = b"slip/9";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -264,6 +264,8 @@ pub enum ServerMsg {
     Accepts(Accepts),
     /// What makes this desktop slow or awkward, all of it. Can come at any time.
     Warnings(Vec<Warning>),
+    /// Something for the person at the viewer to read once.
+    Notice(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +281,12 @@ pub struct Accepts {
     pub microphone: bool,
     pub printer: bool,
     pub usb: bool,
+    /// Images on the clipboard.
+    pub images: bool,
+    /// Files on the clipboard.
+    pub files: bool,
+    /// Files that are dropped on the viewer.
+    pub drops: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,10 +329,50 @@ pub struct Offer {
     pub microphone: bool,
     /// Takes [`PrintJob`]s.
     pub printer: bool,
+    /// Takes images from the desktop's clipboard.
+    pub images: bool,
+    /// Takes files from the desktop's clipboard.
+    pub files: bool,
 }
 
-/// The first message on a stream opened by the server. The document follows as a PDF file, up to the end of the stream.
-/// The client answers with a `Result<(), String>`.
+/// The first message on every stream in both directions that either side opens after the login. The other side answers
+/// with a `Result<(), String>` when it is done, or for USB devices once they are attached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Opening {
+    /// From the server. A PDF file follows, up to the end of the stream.
+    Print(PrintJob),
+    /// From the client.
+    Usb(UsbDevice),
+    /// An image was copied. It follows as a PNG file, up to the end of the stream.
+    Image,
+    /// Files were copied, or dropped on the viewer. Their contents follow in the order of the list, without gaps.
+    Files(Files),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Files {
+    /// Dropped files are kept in the user's downloads. Copied ones go on the clipboard. Only the client drops files.
+    pub dropped: bool,
+    pub list: Vec<File>,
+}
+
+/// A file, or a folder. Folders come before what is in them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    /// Its name, after those of the folders it is in. Everything is relative to a place that the receiver picks.
+    pub path: Vec<String>,
+    /// `None` for folders.
+    pub size: Option<u64>,
+}
+
+/// Largest image on the clipboard, as a PNG file.
+pub const MAX_IMAGE: usize = 64 << 20;
+/// Most that copied files may have together. They are sent before anybody pastes them.
+pub const MAX_COPIED: u64 = 512 << 20;
+/// Most files and folders at once.
+pub const MAX_FILES: usize = 20_000;
+
+/// A document to print on the client's side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintJob {
     pub title: String,
@@ -333,8 +381,8 @@ pub struct PrintJob {
 /// Largest document to print.
 pub const MAX_DOCUMENT: usize = 512 << 20;
 
-/// The first message on a stream opened by the client, which has taken a USB device over from its own system. The server
-/// answers with a `Result<(), String>`. From then on, the stream carries USB/IP requests and replies in both directions.
+/// A USB device that the client has taken over from its own system. After a good answer, the stream carries USB/IP
+/// requests and replies in both directions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbDevice {
     /// As the Linux kernel numbers them: 1 low, 2 full, 3 high, 5 super, 6 super plus.

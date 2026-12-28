@@ -24,8 +24,7 @@ pub fn possible() -> bool {
 }
 
 /// The user's side: attaches a device and carries its traffic until one side ends it.
-pub async fn serve(mut tx: SendStream, mut rx: RecvStream) -> Result<()> {
-    let device: UsbDevice = slip_net::read_msg(&mut rx).await?.context("no device was named")?;
+pub async fn serve(device: UsbDevice, mut tx: SendStream, mut rx: RecvStream) -> Result<()> {
     let attached = tokio::task::spawn_blocking(move || attach(&device)).await?;
     slip_net::write_msg(&mut tx, &attached.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))).await?;
     let ours = attached?;

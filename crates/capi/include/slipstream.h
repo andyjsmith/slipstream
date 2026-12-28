@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 /* Changes whenever programs have to be compiled again. */
-#define SLIP_ABI 2
+#define SLIP_ABI 3
 #define SLIP_NO_LIMIT UINT32_MAX
 #define SLIP_MAX_SCREENS 4
 
@@ -69,14 +69,35 @@ typedef enum {
     SLIP_ENDED,        /* it is over. text: why. Only slip_close is left to do */
     SLIP_CURSOR,       /* the mouse pointer looks different now, see `cursor`. NULL there hides it */
     SLIP_CLIPBOARD,    /* text was copied on the desktop */
-    SLIP_ACCEPTS,      /* after SLIP_CONNECTED. flag: the host can take a microphone, see slip_microphone */
-    SLIP_RECORDING     /* flag: a program on the desktop records from the microphone now, or has stopped */
+    SLIP_ACCEPTS,      /* after SLIP_CONNECTED. flag: the host can take a microphone, see slip_microphone. number: what
+                          else it takes, as the sum of SLIP_TAKES_ */
+    SLIP_RECORDING,    /* flag: a program on the desktop records from the microphone now, or has stopped */
+    SLIP_NOTICE,       /* text: something for people to read once */
+    SLIP_COPIED_IMAGE, /* an image was copied on the desktop. data, size: a PNG file */
+    SLIP_COPIED_FILES, /* files were copied on the desktop. files: where they are on this computer now. The library
+                          deletes them after two more copies or a day */
+    SLIP_TRANSFER,     /* transfer: how far files are that take longer. Comes ten times a second */
+    SLIP_TRANSFER_ENDED /* transfer: they are there, or were stopped. text: why they did not arrive, or NULL */
 } slip_event_kind;
+
+enum {
+    SLIP_TAKES_IMAGES = 1, /* see slip_copy_image */
+    SLIP_TAKES_FILES = 2,  /* see slip_copy_files */
+    SLIP_TAKES_DROPS = 4   /* see slip_send_files */
+};
 
 typedef struct {
     uint32_t width, height, hot_x, hot_y;
     const uint8_t *pixels;  /* blue, green, red, alpha; colors are multiplied by alpha already. No space between rows */
 } slip_cursor;
+
+typedef struct {
+    uint64_t id;            /* for slip_cancel_transfer */
+    const char *name;       /* the first file, and how many others there are */
+    bool sending;           /* to the desktop */
+    bool dropped;           /* by slip_send_files, and not to the clipboard */
+    uint64_t done, total;   /* in bytes */
+} slip_transfer;
 
 typedef struct {
     slip_event_kind kind;
@@ -85,6 +106,11 @@ typedef struct {
     const char *text;       /* UTF-8, like all texts here */
     const char *detail;
     const slip_cursor *cursor;
+    const uint8_t *data;
+    size_t size;
+    const char *const *files;
+    size_t file_count;
+    const slip_transfer *transfer;
 } slip_event;
 
 typedef struct {
@@ -97,7 +123,7 @@ typedef struct {
     const char *fingerprint; /* the only identity to accept, as 64 hex digits, or NULL */
     bool accept_new;         /* do not ask about hosts never seen before */
     bool remember;           /* use the list of known hosts that this person's viewer keeps, and add to it */
-    bool clipboard;          /* report texts that are copied on the desktop */
+    bool clipboard;          /* report what is copied on the desktop: texts, images, and files */
     bool no_gpu;             /* decode on the CPU even where a GPU could */
     slip_settings settings;  /* see slip_default_settings */
     const slip_screen *screens; /* what to start with; none keeps what the desktop has */
@@ -151,6 +177,14 @@ void slip_release_all(slip_client *client);
 
 /* Text was copied on this side. */
 void slip_clipboard(slip_client *client, const char *text);
+/* An image was copied on this side, as a PNG file of up to 64 MB. */
+void slip_copy_image(slip_client *client, const uint8_t *png, size_t size);
+/* Files and folders were copied on this side, up to 512 MB together. They are sent now, and can then be pasted there. */
+void slip_copy_files(slip_client *client, const char *const *files, size_t count);
+/* Sends files and folders of any size to the user's downloads there, for example when they were dropped on the window. */
+void slip_send_files(slip_client *client, const char *const *files, size_t count);
+/* Ends a transfer, see SLIP_TRANSFER. */
+void slip_cancel_transfer(slip_client *client, uint64_t id);
 /* Shares this computer's microphone, or stops that. Off at first. It only records while a program on the desktop does. */
 void slip_microphone(slip_client *client, bool on);
 void slip_change_settings(slip_client *client, const slip_settings *settings);

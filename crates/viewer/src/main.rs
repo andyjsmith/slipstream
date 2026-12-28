@@ -2,6 +2,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "linux")]
+mod drop_wayland;
 mod file;
 mod keys;
 mod layout;

@@ -3,17 +3,18 @@
 mod screen;
 
 use anyhow::{ensure, Context, Result};
-use slip_client::{hosts, link::{self, Answer, Event, Link, Target}, sound};
+use slip_client::{hosts, link::{self, Answer, Event, Link, Target, Transfer}, sound, transfers::Give};
 use slip_proto::{ClientMsg, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
 use std::{
     cell::RefCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
+    path::PathBuf,
     ptr::null,
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
 
-const ABI: c_int = 2;
+const ABI: c_int = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -69,6 +70,25 @@ pub enum Kind {
     Clipboard,
     Accepts,
     Recording,
+    Notice,
+    CopiedImage,
+    CopiedFiles,
+    Transfer,
+    TransferEnded,
+}
+
+const IMAGES: u32 = 1;
+const FILES: u32 = 2;
+const DROPS: u32 = 4;
+
+#[repr(C)]
+pub struct SlipTransfer {
+    id: u64,
+    name: *const c_char,
+    sending: bool,
+    dropped: bool,
+    done: u64,
+    total: u64,
 }
 
 #[repr(C)]
@@ -88,6 +108,11 @@ pub struct SlipEvent {
     text: *const c_char,
     detail: *const c_char,
     cursor: *const SlipCursor,
+    data: *const u8,
+    size: usize,
+    files: *const *const c_char,
+    file_count: usize,
+    transfer: *const SlipTransfer,
 }
 
 #[repr(C)]
@@ -140,11 +165,12 @@ fn c_text(s: &str) -> CString {
 impl Program {
     fn tell(&self, e: Event) {
         // Programs with this library share no devices but the microphone, and are not told of warnings.
-        if matches!(e, Event::Warnings(_) | Event::Notice(_) | Event::Usb(..)) {
+        if matches!(e, Event::Warnings(_) | Event::Usb(..)) {
             return;
         }
-        let mut out = SlipEvent { kind: Kind::Status, flag: false, number: 0, text: null(), detail: null(), cursor: null() };
-        let (mut text, mut detail, mut cursor) = (None, None, None);
+        let mut out = SlipEvent { kind: Kind::Status, flag: false, number: 0, text: null(), detail: null(), cursor: null(), data: null(), size: 0, files: null(), file_count: 0, transfer: null() };
+        let (mut text, mut detail, mut cursor, mut moving) = (None, None, None, None);
+        let mut files: Vec<CString> = vec![];
         out.kind = match &e {
             Event::Status(s) => {
                 text = Some(c_text(s));
@@ -184,17 +210,48 @@ impl Program {
             }
             Event::Accepts(a) => {
                 out.flag = a.microphone;
+                out.number = [(a.images, IMAGES), (a.files, FILES), (a.drops, DROPS)].iter().filter(|(can, _)| *can).map(|(_, bit)| bit).sum();
                 Kind::Accepts
             }
             Event::Recording(on) => {
                 out.flag = *on;
                 Kind::Recording
             }
-            Event::Warnings(_) | Event::Notice(_) | Event::Usb(..) => unreachable!("left out above"),
+            Event::Notice(s) => {
+                text = Some(c_text(s));
+                Kind::Notice
+            }
+            Event::CopiedImage(png) => {
+                (out.data, out.size) = (png.as_ptr(), png.len());
+                Kind::CopiedImage
+            }
+            Event::CopiedFiles(all) => {
+                files = all.iter().map(|f| c_text(&f.to_string_lossy())).collect();
+                Kind::CopiedFiles
+            }
+            Event::Transfer(t) => {
+                moving = Some(t);
+                Kind::Transfer
+            }
+            Event::TransferEnded { transfer, error } => {
+                (moving, text) = (Some(transfer), error.as_deref().map(c_text));
+                Kind::TransferEnded
+            }
+            Event::Warnings(_) | Event::Usb(..) => unreachable!("left out above"),
         };
         out.text = text.as_ref().map_or(null(), |t| t.as_ptr());
         out.detail = detail.as_ref().map_or(null(), |t| t.as_ptr());
         out.cursor = cursor.as_ref().map_or(null(), |c| c as *const _);
+        let files: Vec<_> = files.iter().map(|f| f.as_ptr()).collect();
+        if !files.is_empty() {
+            (out.files, out.file_count) = (files.as_ptr(), files.len());
+        }
+        let name = moving.map(|t| c_text(&t.name));
+        let moving = moving.zip(name.as_ref()).map(|(t, name)| {
+            let Transfer { id, sending, dropped, done, total, .. } = *t;
+            SlipTransfer { id, name: name.as_ptr(), sending, dropped, done, total }
+        });
+        out.transfer = moving.as_ref().map_or(null(), |t| t as *const _);
         (self.event)(self.data, &out);
     }
 }
@@ -258,6 +315,7 @@ unsafe fn connect(o: *const SlipOptions) -> Result<SlipClient> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("slipstream").enable_all().build()?;
     let shared = Arc::<link::Shared>::default();
     shared.clipboard.store(o.clipboard, Relaxed);
+    shared.offers.copies.store(o.clipboard, Relaxed);
     shared.want(settings(o.settings), modes(o.screens, o.screen_count));
     let (mut screens, mut threads) = (vec![], vec![]);
     for i in 0..MAX_SCREENS {
@@ -433,15 +491,64 @@ pub unsafe extern "C" fn slip_release_all(client: *mut SlipClient) {
 pub unsafe extern "C" fn slip_clipboard(client: *mut SlipClient, t: *const c_char) {
     // The longest text that hosts take; more would be cut or refused there.
     if let Some(t) = text(t).ok().flatten().filter(|t| !t.is_empty() && t.len() <= screen::MAX_TEXT) {
-        with(client, |c| c.send(ClientMsg::Clipboard(t.into())));
+        with(client, |c| {
+            c.shared.give(Give::Outdated);
+            c.send(ClientMsg::Clipboard(t.into()));
+        });
+    }
+}
+
+/// # Safety
+/// `client` is open or NULL, and `png` points to `size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn slip_copy_image(client: *mut SlipClient, png: *const u8, size: usize) {
+    if !png.is_null() && size > 0 {
+        let png = std::slice::from_raw_parts(png, size);
+        with(client, |c| c.shared.give(Give::Image(png.into())));
+    }
+}
+
+/// # Safety
+/// `p` is NULL or points to `n` C strings.
+unsafe fn paths(p: *const *const c_char, n: usize) -> Vec<PathBuf> {
+    if p.is_null() {
+        return vec![];
+    }
+    std::slice::from_raw_parts(p, n).iter().filter_map(|p| Some(PathBuf::from(text(*p).ok()??))).collect()
+}
+
+/// # Safety
+/// `client` is open or NULL, and `files` points to `count` C strings.
+#[no_mangle]
+pub unsafe extern "C" fn slip_copy_files(client: *mut SlipClient, files: *const *const c_char, count: usize) {
+    let files = paths(files, count);
+    if !files.is_empty() {
+        with(client, |c| c.shared.give(Give::Copied(files)));
+    }
+}
+
+/// # Safety
+/// `client` is open or NULL, and `files` points to `count` C strings.
+#[no_mangle]
+pub unsafe extern "C" fn slip_send_files(client: *mut SlipClient, files: *const *const c_char, count: usize) {
+    let files = paths(files, count);
+    if !files.is_empty() {
+        with(client, |c| c.shared.give(Give::Dropped(files)));
     }
 }
 
 /// # Safety
 /// `client` is open or NULL.
 #[no_mangle]
+pub unsafe extern "C" fn slip_cancel_transfer(client: *mut SlipClient, id: u64) {
+    with(client, |c| c.shared.give(Give::Cancel(id)));
+}
+
+/// # Safety
+/// `client` is open or NULL.
+#[no_mangle]
 pub unsafe extern "C" fn slip_microphone(client: *mut SlipClient, on: bool) {
-    with(client, |c| c.shared.offers.set(on, c.shared.offers.printing()));
+    with(client, |c| c.shared.offers.set(on, c.shared.offers.printing(), c.shared.offers.copies.load(Relaxed)));
 }
 
 /// # Safety
@@ -498,6 +605,9 @@ mod tests {
         // Git may give text files other line ends on Windows.
         let h = include_str!("../include/slipstream.h").replace("\r\n", "\n");
         assert!(h.contains(&format!("#define SLIP_ABI {ABI}\n")));
+        for (name, bit) in [("IMAGES", IMAGES), ("FILES", FILES), ("DROPS", DROPS)] {
+            assert!(h.contains(&format!("SLIP_TAKES_{name} = {bit}")));
+        }
         assert!(h.contains(&format!("#define SLIP_MAX_SCREENS {MAX_SCREENS}\n")));
         for f in include_str!("lib.rs").split("extern \"C\" fn slip_").skip(1).filter_map(|r| r.split('(').next()) {
             assert!(h.contains(&format!("slip_{f}(")), "slip_{f} is not in the header");

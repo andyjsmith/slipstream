@@ -1,7 +1,7 @@
 //! Everything the viewer draws itself: the connect page, questions, and the bar above the desktop.
 
 use crate::{layout::{self, Area as Place}, prefs::Prefs, saved::Saved};
-use slip_client::{hosts::{readable, Hosts}, link::Answer, print::To, usb::Local};
+use slip_client::{hosts::{readable, Hosts}, link::{Answer, Transfer}, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
 use slip_proto::{Accepts, Mode, StreamInfo, Warning, NO_LIMIT};
 use std::path::PathBuf;
@@ -16,6 +16,8 @@ const DIM: Color32 = Color32::from_rgb(146, 153, 172);
 const CARE: Color32 = Color32::from_rgb(255, 190, 76);
 const BAD: Color32 = Color32::from_rgb(255, 122, 112);
 pub const BAR: f32 = 34.0;
+/// Transfers that are done sooner are not worth a look.
+pub const SHORT: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What the person wants.
 #[derive(Debug)]
@@ -40,6 +42,9 @@ pub enum Act {
     ListUsb,
     /// Attach these USB devices, and no others.
     Usb,
+    /// Choose files to send.
+    SendFiles,
+    StopTransfer(u64),
 }
 
 pub enum Page {
@@ -102,6 +107,10 @@ pub struct Screen {
     pub pinned: bool,
     /// The field to put the cursor in when the page appears.
     focus: bool,
+    /// Files on their way, and since when.
+    pub transfers: Vec<(Transfer, std::time::Instant)>,
+    /// Someone holds files over the window.
+    pub dragging: bool,
     /// Where the controls are; the rest belongs to the desktop.
     pub areas: Vec<Rect>,
     /// Height the picture must leave free.
@@ -231,7 +240,7 @@ impl Screen {
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
             hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), how: String::new(),
-            settings: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+            settings: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, transfers: vec![], dragging: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
         };
         s.save = s.is_saved();
         s
@@ -275,7 +284,7 @@ impl Screen {
         } else {
             ui.painter().rect_filled(ctx.content_rect(), 0.0, BACK);
         }
-        self.news(&ctx);
+        self.news(&ctx, &mut acts);
         let first = std::mem::take(&mut self.focus);
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -654,7 +663,7 @@ impl Screen {
         ui.add_space(4.0);
         ui.checkbox(&mut self.prefs.settings.exact, "Sharpen still areas to exact pixels");
         ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
-        ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard");
+        ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard").on_hover_text("Text, images, and files of up to 512 MB together. They are sent as soon as they are copied");
         ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
         ui.checkbox(&mut self.prefs.games, "Lock the mouse in games")
             .on_hover_text("When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time");
@@ -704,6 +713,11 @@ impl Screen {
         ui.separator();
         ui.add_enabled(can.microphone, egui::Checkbox::new(&mut self.prefs.microphone, "Share the microphone"))
             .on_hover_text("Programs on the remote desktop can record from it. A red microphone in the bar shows when one does");
+        ui.add_enabled_ui(can.drops, |ui| {
+            if ui.button("Send files...").on_hover_text("They go to the Downloads folder there. You can also drop files on the desktop").clicked() {
+                acts.push(Act::SendFiles);
+            }
+        });
         ui.add_enabled_ui(can.printer, |ui| {
             let name = |t: To| match t {
                 To::Nowhere => "Off",
@@ -743,7 +757,7 @@ impl Screen {
                 None => {}
             }
         });
-        let missing: Vec<_> = [(can.microphone, "microphones"), (can.printer, "printing"), (can.usb, "USB devices")].iter().filter(|(can, _)| !can).map(|(_, what)| *what).collect();
+        let missing: Vec<_> = [(can.microphone, "microphones"), (can.printer, "printing"), (can.usb, "USB devices"), (can.drops, "files")].iter().filter(|(can, _)| !can).map(|(_, what)| *what).collect();
         let missing = match &missing[..] {
             [] => return,
             [one] => one.to_string(),
@@ -754,7 +768,27 @@ impl Screen {
     }
 
     /// News about devices, at the bottom for a few seconds.
-    fn news(&mut self, ctx: &Context) {
+    fn news(&mut self, ctx: &Context, acts: &mut Vec<Act>) {
+        let mut up = -24.0;
+        let long: Vec<_> = self.transfers.iter().filter(|(_, since)| since.elapsed() > SHORT).map(|(t, _)| t.clone()).collect();
+        if !long.is_empty() {
+            let r = Area::new(Id::unique("transfers")).order(Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, up)).show(ctx, |ui| {
+                Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.set_width(380.0);
+                    long.iter().for_each(|t| transfer(ui, t, acts));
+                });
+            });
+            up -= r.response.rect.height() + 8.0;
+            self.areas.push(r.response.rect);
+        }
+        if self.dragging && self.desktop() {
+            let text = if self.accepts.drops { "Drop the files to send them to the Downloads folder there" } else { "This host does not take files" };
+            Area::new(Id::unique("drop")).order(Order::Foreground).interactable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+                Frame::new().fill(CARD).stroke(Stroke::new(2.0, if self.accepts.drops { ACCENT } else { EDGE })).corner_radius(8).inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
+                    ui.label(RichText::new(text).size(16.0));
+                });
+            });
+        }
         const STAYS: std::time::Duration = std::time::Duration::from_secs(6);
         let Some((text, since)) = &self.notice else { return };
         let Some(left) = STAYS.checked_sub(since.elapsed()) else {
@@ -762,12 +796,36 @@ impl Screen {
             return;
         };
         ctx.request_repaint_after(left);
-        Area::new(Id::unique("notice")).order(Order::Foreground).interactable(false).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).show(ctx, |ui| {
+        Area::new(Id::unique("notice")).order(Order::Foreground).interactable(false).anchor(Align2::CENTER_BOTTOM, vec2(0.0, up)).show(ctx, |ui| {
             Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.label(text);
             });
         });
+    }
+}
+
+/// One transfer, with a button to end it.
+fn transfer(ui: &mut Ui, t: &Transfer, acts: &mut Vec<Act>) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(egui::Button::new("🗙").frame_when_inactive(false)).on_hover_text("Cancel").clicked() {
+                acts.push(Act::StopTransfer(t.id));
+            }
+            ui.label(RichText::new(format!("{} of {}", size(t.done), size(t.total))).size(12.0).color(DIM));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(format!("{} {}", if t.sending { "Sending" } else { "Receiving" }, t.name)).truncate());
+            });
+        });
+    });
+    ui.add(egui::ProgressBar::new(t.done as f32 / t.total.max(1) as f32).desired_height(6.0).fill(ACCENT));
+}
+
+fn size(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b < 1e6 => format!("{:.0} KB", (b / 1e3).ceil()),
+        b if b < 1e9 => format!("{:.0} MB", b / 1e6),
+        b => format!("{:.1} GB", b / 1e9),
     }
 }
 

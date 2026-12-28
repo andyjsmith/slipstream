@@ -3,7 +3,7 @@
 
 use anyhow::{ensure, Context, Result};
 use slip_net::quinn::Connection;
-use slip_proto::{jitter::Jitter, Offer, PrintJob, MAX_DOCUMENT};
+use slip_proto::{jitter::Jitter, Offer, Opening, PrintJob, MAX_DOCUMENT};
 use std::{sync::{Condvar, Mutex, MutexGuard}, time::Duration};
 use tokio::sync::watch;
 
@@ -99,7 +99,7 @@ pub async fn print(to: Option<(Connection, Offer)>, title: &str, document: &[u8]
     let send = async {
         ensure!(document.len() <= MAX_DOCUMENT, "the document is too large");
         let (mut tx, mut rx) = slip_net::open_stream(&conn).await?;
-        slip_net::write_msg(&mut tx, &PrintJob { title: title.chars().filter(|c| !c.is_control()).take(200).collect() }).await?;
+        slip_net::write_msg(&mut tx, &Opening::Print(PrintJob { title: title.chars().filter(|c| !c.is_control()).take(200).collect() })).await?;
         tx.write_all(document).await?;
         tx.finish()?;
         let answer = tokio::time::timeout(Duration::from_secs(120), slip_net::read_msg::<Result<(), String>>(&mut rx));

@@ -1,7 +1,8 @@
-//! The clipboard of an X server, which is a conversation with the program that owns the text.
+//! The clipboard of an X server, which is a conversation with the program that owns what was copied.
 
-use crate::{clean, newest, Changed, Incoming, MAX_TEXT, TICK};
+use crate::{data, kinds_for, newest, understand, wanted, Changed, Copied, Incoming, Look, MAX_IMAGE, TICK};
 use anyhow::Result;
+use std::{cell::RefCell, collections::VecDeque, time::{Duration, Instant}};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{
@@ -14,63 +15,150 @@ use x11rb::{
 };
 
 x11rb::atom_manager! {
-    Atoms: AtomsCookie { CLIPBOARD, UTF8_STRING, TARGETS, INCR, SLIP_TEXT, TEXT_PLAIN: b"text/plain;charset=utf-8", }
+    Atoms: AtomsCookie { CLIPBOARD, TARGETS, INCR, SLIP_DATA, }
 }
 
-pub fn run(mut incoming: Incoming, changed: Changed) -> Result<()> {
+/// Something too long for one message, on its way to a program that takes it in pieces.
+struct Sending {
+    to: Window,
+    property: Atom,
+    kind: Atom,
+    data: Vec<u8>,
+    sent: usize,
+    since: Instant,
+}
+
+/// Something on its way from the owner.
+#[derive(Default)]
+struct Reading {
+    /// Names still to try, the first of which was asked for.
+    kinds: VecDeque<&'static str>,
+    pieces: Option<Vec<u8>>,
+}
+
+pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
     let (conn, screen) = x11rb::connect(None)?;
     conn.xfixes_query_version(5, 0)?.reply()?;
     conn.prefetch_maximum_request_bytes();
     let a = Atoms::new(&conn)?.reply()?;
+    let atom = |name: &str| -> Result<Atom> { Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom) };
     let me = conn.generate_id()?;
     let root = conn.setup().roots[screen].root;
     let aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
     conn.create_window(COPY_DEPTH_FROM_PARENT, me, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
     conn.xfixes_select_selection_input(me, a.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER)?;
-    let mut mine = String::new();
-    let mut last = String::new();
-    // A long text arriving in pieces.
-    let mut pieces: Option<Vec<u8>> = None;
-    let mut arrived = |buf: Vec<u8>, mine: &str| {
-        if let Some(t) = clean(buf).filter(|t| *t != last && *t != mine) {
-            last.clone_from(&t);
-            changed(t);
+    let mut mine: Option<(Copied, Vec<Atom>)> = None;
+    let last: RefCell<Option<Copied>> = RefCell::default();
+    let mut reading = Reading::default();
+    let mut sending: Vec<Sending> = vec![];
+    // Someone else's that was not read yet, and since when it is theirs.
+    let mut unread = (look.old && conn.get_selection_owner(a.CLIPBOARD)?.reply()?.owner != NONE).then_some(CURRENT_TIME);
+    let ask = |kind| conn.convert_selection(me, a.CLIPBOARD, kind, a.SLIP_DATA, CURRENT_TIME);
+    // Reading the property also asks for the next piece.
+    let answer = || conn.get_property(true, me, a.SLIP_DATA, AtomEnum::ANY, 0, (MAX_IMAGE / 4 + 1) as u32);
+    let arrived = |r: &mut Reading, buf: Vec<u8>, mine: Option<&Copied>| -> Result<()> {
+        let kind = r.kinds.pop_front().unwrap_or_default();
+        match understand(kind, &buf[..]) {
+            Some(c) => {
+                r.kinds.clear();
+                // Some programs claim the clipboard over and over. The same files may have other contents now.
+                if mine != Some(&c) && (last.borrow().as_ref() != Some(&c) || matches!(c, Copied::Files(_))) {
+                    last.replace(Some(c.clone()));
+                    changed(c);
+                }
+            }
+            None => {
+                if let Some(next) = r.kinds.front() {
+                    ask(atom(next)?)?;
+                }
+            }
         }
+        Ok(())
     };
     while let Ok(new) = newest(&mut incoming) {
-        if let Some(t) = new {
-            mine = t;
+        if let Some(c) = new {
+            let kinds = kinds_for(&c).iter().map(|k| atom(k)).collect::<Result<_>>()?;
+            (mine, unread) = (Some((c, kinds)), None);
+            last.take();
             conn.set_selection_owner(me, a.CLIPBOARD, CURRENT_TIME)?;
+        }
+        if unread.is_some() && look.now() {
+            conn.convert_selection(me, a.CLIPBOARD, a.TARGETS, a.SLIP_DATA, unread.take().unwrap_or(CURRENT_TIME))?;
+            reading = Reading::default();
         }
         conn.flush()?;
         while let Some(e) = conn.poll_for_event()? {
             match e {
                 Event::XfixesSelectionNotify(e) if e.owner != me && e.owner != NONE => {
-                    pieces = None;
-                    conn.convert_selection(me, a.CLIPBOARD, a.UTF8_STRING, a.SLIP_TEXT, e.timestamp)?;
+                    unread = Some(e.timestamp);
+                    reading = Reading::default();
                 }
-                Event::SelectionNotify(e) if e.property != NONE => {
-                    let r = conn.get_property(true, me, a.SLIP_TEXT, AtomEnum::ANY, 0, MAX_TEXT as u32)?.reply()?;
-                    // Reading the property also asks for the first piece.
-                    if r.type_ == a.INCR { pieces = Some(vec![]) } else { arrived(r.value, &mine) }
+                Event::XfixesSelectionNotify(_) => unread = None,
+                Event::SelectionNotify(e) if e.requestor == me && e.target == a.TARGETS => {
+                    reading = Reading::default();
+                    if e.property == NONE {
+                        // Very old programs cannot say what they have.
+                        reading.kinds.push_back("UTF8_STRING");
+                    } else {
+                        let names: Vec<_> = answer()?.reply()?.value32().into_iter().flatten().take(200).map(|t| conn.get_atom_name(t)).collect::<Result<_, _>>()?;
+                        let names: Vec<_> = names.into_iter().filter_map(|n| Some(String::from_utf8_lossy(&n.reply().ok()?.name).into_owned())).collect();
+                        reading.kinds = wanted(&names).into();
+                    }
+                    if let Some(first) = reading.kinds.front() {
+                        ask(atom(first)?)?;
+                    }
                 }
-                Event::PropertyNotify(e) if e.window == me && e.state == Property::NEW_VALUE && pieces.is_some() => {
-                    let r = conn.get_property(true, me, a.SLIP_TEXT, AtomEnum::ANY, 0, MAX_TEXT as u32)?.reply()?;
+                Event::SelectionNotify(e) if e.requestor == me => {
+                    // The answer to a question that is no longer of interest.
+                    if reading.kinds.front().map(|k| atom(k)).transpose()? != Some(e.target) {
+                        continue;
+                    }
+                    let mine = mine.as_ref().map(|m| &m.0);
+                    if e.property == NONE {
+                        arrived(&mut reading, vec![], mine)?;
+                        continue;
+                    }
+                    let r = answer()?.reply()?;
+                    if r.type_ == a.INCR { reading.pieces = Some(vec![]) } else { arrived(&mut reading, r.value, mine)? }
+                }
+                Event::PropertyNotify(e) if e.window == me && e.state == Property::NEW_VALUE && reading.pieces.is_some() => {
+                    let r = answer()?.reply()?;
                     if r.value.is_empty() {
-                        arrived(pieces.take().unwrap_or_default(), &mine);
-                    } else if let Some(p) = pieces.as_mut().filter(|p| p.len() <= MAX_TEXT) {
+                        let all = reading.pieces.take().unwrap_or_default();
+                        arrived(&mut reading, all, mine.as_ref().map(|m| &m.0))?;
+                    } else if let Some(p) = reading.pieces.as_mut().filter(|p| p.len() <= MAX_IMAGE) {
                         p.extend(r.value);
+                    }
+                }
+                Event::PropertyNotify(e) if e.state == Property::DELETE => {
+                    let Some(i) = sending.iter().position(|s| (s.to, s.property) == (e.window, e.atom)) else { continue };
+                    let s = &mut sending[i];
+                    let piece = &s.data[s.sent..(s.sent + (256 << 10)).min(s.data.len())];
+                    // The end is a piece without anything in it. The program may also be gone.
+                    let ok = conn.change_property8(PropMode::REPLACE, s.to, s.property, s.kind, piece)?.check().is_ok();
+                    (s.sent, s.since) = (s.sent + piece.len(), Instant::now());
+                    if piece.is_empty() || !ok {
+                        sending.swap_remove(i);
                     }
                 }
                 Event::SelectionRequest(e) => {
                     // Very old programs name no property.
                     let property = if e.property == NONE { e.target } else { e.property };
-                    let fits = mine.len() + 64 < conn.maximum_request_bytes();
+                    let known = mine.as_ref().and_then(|(c, kinds)| Some((c, kinds_for(c)[kinds.iter().position(|k| *k == e.target)?])));
                     let ok = if e.target == a.TARGETS {
-                        let list = [a.TARGETS, a.UTF8_STRING, a.TEXT_PLAIN];
+                        let list: Vec<_> = [a.TARGETS].into_iter().chain(mine.iter().flat_map(|m| m.1.clone())).collect();
                         conn.change_property32(PropMode::REPLACE, e.requestor, property, AtomEnum::ATOM, &list)?.check().is_ok()
-                    } else if fits && (e.target == a.UTF8_STRING || e.target == a.TEXT_PLAIN) {
-                        conn.change_property8(PropMode::REPLACE, e.requestor, property, e.target, mine.as_bytes())?.check().is_ok()
+                    } else if let Some((c, kind)) = known {
+                        let data = data(c, kind);
+                        if data.len() + 64 < conn.maximum_request_bytes() {
+                            conn.change_property8(PropMode::REPLACE, e.requestor, property, e.target, &data)?.check().is_ok()
+                        } else {
+                            let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+                            let ok = conn.change_window_attributes(e.requestor, &watch)?.check().is_ok()
+                                && conn.change_property32(PropMode::REPLACE, e.requestor, property, a.INCR, &[data.len() as u32])?.check().is_ok();
+                            sending.push(Sending { to: e.requestor, property, kind: e.target, data, sent: 0, since: Instant::now() });
+                            ok
+                        }
                     } else {
                         false
                     };
@@ -88,8 +176,11 @@ pub fn run(mut incoming: Incoming, changed: Changed) -> Result<()> {
                 }
                 _ => {}
             }
+            conn.flush()?;
         }
-        std::thread::sleep(TICK);
+        sending.retain(|s| s.since.elapsed() < Duration::from_secs(10));
+        // Pieces come and go one by one, and each would wait here.
+        std::thread::sleep(if sending.is_empty() && reading.pieces.is_none() { TICK } else { Duration::from_millis(1) });
     }
     Ok(())
 }

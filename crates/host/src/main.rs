@@ -1,5 +1,7 @@
 //! Slipstream host: shares a desktop with a viewer over the network.
 
+#[cfg(windows)]
+mod clipboard_windows;
 mod codec;
 mod desktop;
 mod devices;
@@ -18,6 +20,7 @@ mod seat;
 mod service;
 mod share;
 mod still;
+mod transfers;
 #[cfg(target_os = "linux")]
 mod usb;
 use share::{Sink, Sinks};
@@ -138,9 +141,16 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, value_name = "SOCKET")]
     game_mouse: Option<PathBuf>,
+    /// Read and write the clipboard for the service's host
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    clipboard_helper: bool,
     /// Do not share the clipboard
     #[arg(long)]
     no_clipboard: bool,
+    /// Do not exchange files, neither on the clipboard nor dropped on the viewer
+    #[arg(long)]
+    no_files: bool,
     /// Let viewers in only with the pairing key, not with an account of this computer
     #[arg(long)]
     no_login: bool,
@@ -177,7 +187,7 @@ impl Args {
     fn passed_on(&self) -> Vec<String> {
         let mut all = vec![format!("--fps={}", self.fps), format!("--bitrate-mbps={}", self.bitrate_mbps), format!("--max-in-flight={}", self.max_in_flight)];
         all.extend(self.threads.map(|t| format!("--threads={t}")));
-        let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.stats, "--stats"),
+        let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.no_files, "--no-files"), (self.stats, "--stats"),
             (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer")];
         all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
         all
@@ -250,6 +260,9 @@ fn main() -> anyhow::Result<ExitCode> {
 fn start(args: Args) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
+        if args.clipboard_helper {
+            return clipboard_windows::helper();
+        }
         use desktop::virtual_display;
         if let Some(dir) = &args.install_display {
             return virtual_display::install(dir);

@@ -14,6 +14,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
+use slip_clipboard::Copied;
 use slip_proto::{ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -838,7 +839,9 @@ async fn clipboard(bus: &Connection, mut incoming: slip_clipboard::Incoming, cha
         };
         tokio::select! {
             text = incoming.recv() => {
+                // QEMU passes on nothing but text.
                 let Some(text) = text else { break };
+                let Copied::Text(text) = text else { continue };
                 offer.lock().unwrap_or_else(|e| e.into_inner()).text = Some(text);
                 grab().await?;
             }
@@ -854,8 +857,8 @@ async fn clipboard(bus: &Connection, mut incoming: slip_clipboard::Incoming, cha
                 Some(News::Copied) => {
                     // Fails if it was replaced in the meantime, which is announced as well.
                     if let Ok((_, data)) = qemu.call::<_, _, (String, Vec<u8>)>("Request", &(COPIED, vec![TEXT])).await {
-                        if let Some(t) = slip_clipboard::read_text(&data[..]) {
-                            changed(t);
+                        if let Some(c) = slip_clipboard::understand(TEXT, &data[..]) {
+                            changed(c);
                         }
                     }
                 }

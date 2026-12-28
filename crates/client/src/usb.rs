@@ -3,7 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::quinn::Connection;
-use slip_proto::UsbDevice;
+use slip_proto::{Opening, UsbDevice};
 use std::time::Duration;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, sync::oneshot};
 
@@ -98,7 +98,7 @@ pub async fn share(conn: &Connection, bus: &str, mut stop: oneshot::Receiver<()>
         local.read_exact(&mut b).await?;
         let d = describe(&b);
         let (mut tx, mut rx) = conn.open_bi().await?;
-        slip_net::write_msg(&mut tx, &UsbDevice { speed: d.speed, id: d.id }).await?;
+        slip_net::write_msg(&mut tx, &Opening::Usb(UsbDevice { speed: d.speed, id: d.id })).await?;
         let answer = slip_net::read_msg::<Result<(), String>>(&mut rx).await?.context("the host does not take USB devices")?;
         answer.map_err(anyhow::Error::msg)?;
         let (mut from, mut to) = local.split();

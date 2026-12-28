@@ -159,7 +159,7 @@ async fn main() -> Result<()> {
     let mut input = client.conn.open_uni().await?;
     let recorded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if a.tone {
-        write_msg(&mut acks, &ClientMsg::Offer(slip_proto::Offer { microphone: true, printer: false })).await?;
+        write_msg(&mut acks, &ClientMsg::Offer(slip_proto::Offer { microphone: true, ..Default::default() })).await?;
         let (conn, on) = (client.conn.clone(), recorded.clone());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(5));

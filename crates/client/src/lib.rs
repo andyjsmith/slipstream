@@ -15,4 +15,5 @@ pub mod print;
 mod record;
 pub mod sound;
 pub mod stills;
+pub mod transfers;
 pub mod usb;

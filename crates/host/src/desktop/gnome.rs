@@ -12,6 +12,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
+use slip_clipboard::Copied;
 use std::{
     collections::HashMap,
     os::fd::OwnedFd,
@@ -342,19 +343,18 @@ impl Screens {
 
 /// The clipboard through the remote control session: whoever pastes our text asks for it when it is needed.
 async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incoming, changed: slip_clipboard::Changed) -> Result<()> {
-    const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
     let mut owner = session.receive_signal("SelectionOwnerChanged").await?;
     let mut wanted = session.receive_signal("SelectionTransfer").await?;
     session.call::<_, _, ()>("EnableClipboard", &(Options::new(),)).await.context("GNOME does not share its clipboard")?;
-    let mut text = String::new();
+    let mut mine: Option<Arc<Copied>> = None;
     // GNOME starts by telling what is there already.
     let start = tokio::time::Instant::now();
     loop {
         tokio::select! {
             new = incoming.recv() => {
                 let Some(new) = new else { return Ok(()) };
-                text = new;
-                let options = Options::from([("mime-types", Variant::from(&TEXT[..]))]);
+                let options = Options::from([("mime-types", Variant::from(slip_clipboard::kinds_for(&new)))]);
+                mine = Some(Arc::new(new));
                 session.call::<_, _, ()>("SetSelection", &(options,)).await?;
             }
             msg = owner.next() => {
@@ -363,34 +363,46 @@ async fn clipboard(session: Proxy<'static>, mut incoming: slip_clipboard::Incomi
                 let ours = info.get("session-is-owner").is_some_and(|v| bool::try_from(v).unwrap_or(false));
                 // A list, which some versions wrap in a structure.
                 let kinds = info.get("mime-types").map(|v| v.to_string()).unwrap_or_default();
-                let Some(kind) = TEXT.iter().find(|t| kinds.contains(&format!("\"{t}\""))) else { continue };
+                let mut kinds: Vec<_> = kinds.split('"').skip(1).step_by(2).collect();
+                // GNOME does not get to the end of large things from programs for X11, and then reads nothing else for good.
+                if kinds.contains(&"TARGETS") {
+                    kinds.retain(|k| !k.starts_with("image/"));
+                }
+                let kinds = slip_clipboard::wanted(&kinds);
                 if ours || start.elapsed() < Duration::from_millis(500) {
                     continue;
                 }
-                let fd: wire::OwnedFd = match session.call("SelectionRead", &(*kind,)).await {
-                    Ok(fd) => fd,
-                    Err(e) => {
-                        eprintln!("clipboard: {e}");
-                        continue;
-                    }
-                };
-                let changed = changed.clone();
-                std::thread::spawn(move || {
-                    if let Some(t) = slip_clipboard::read_text(slip_clipboard::waiting_file(OwnedFd::from(fd))) {
-                        changed(t);
+                let (session, changed, mine) = (session.clone(), changed.clone(), mine.clone());
+                tokio::spawn(async move {
+                    for kind in kinds {
+                        let fd: wire::OwnedFd = match session.call("SelectionRead", &(kind,)).await {
+                            Ok(fd) => fd,
+                            Err(e) => return eprintln!("clipboard: {e}"),
+                        };
+                        // The owner may take its time.
+                        let read = move || slip_clipboard::understand(kind, slip_clipboard::waiting_file(OwnedFd::from(fd)));
+                        if let Ok(Some(c)) = tokio::task::spawn_blocking(read).await {
+                            if mine.as_deref() != Some(&c) {
+                                changed(c);
+                            }
+                            return;
+                        }
                     }
                 });
             }
             msg = wanted.next() => {
-                let (_, serial): (String, u32) = msg.context("GNOME closed the session")?.body().deserialize()?;
+                let (kind, serial): (String, u32) = msg.context("GNOME closed the session")?.body().deserialize()?;
                 let fd: wire::OwnedFd = session.call("SelectionWrite", &(serial,)).await?;
-                let text = text.clone();
-                let done = tokio::task::spawn_blocking(move || {
-                    use std::io::Write;
-                    slip_clipboard::waiting_file(OwnedFd::from(fd)).write_all(text.as_bytes()).is_ok()
+                let (session, mine) = (session.clone(), mine.clone());
+                tokio::spawn(async move {
+                    let write = move || {
+                        use std::io::Write;
+                        let data = mine.map(|c| slip_clipboard::data(&c, &kind)).unwrap_or_default();
+                        slip_clipboard::waiting_file(OwnedFd::from(fd)).write_all(&data).is_ok()
+                    };
+                    let ok = tokio::task::spawn_blocking(write).await.unwrap_or(false);
+                    let _ = session.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await;
                 });
-                let ok = done.await?;
-                session.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await?;
             }
         }
     }

@@ -1,11 +1,12 @@
 //! The connection: reaching the host, logging in, and connecting again whenever the line breaks.
 
-use crate::{hosts::{self, Hosts}, microphone, print, sound, usb};
+use crate::{hosts::{self, Hosts}, microphone, print, sound, transfers::{self, Give}, usb};
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::{Frame, quinn::{Connection, ConnectionError, RecvStream, SendStream}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
-use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, PrintJob, ServerMsg, Settings, StreamInfo, Warning, MAX_DOCUMENT, MAX_SCREENS};
+use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, Opening, PrintJob, ServerMsg, Settings, StreamInfo, Warning, MAX_DOCUMENT, MAX_SCREENS};
 use std::{
     net::SocketAddr,
+    path::PathBuf,
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -56,6 +57,14 @@ pub enum Event {
     Ended(String),
     Cursor(Option<CursorImage>),
     Clipboard(String),
+    /// An image was copied there. This is a PNG file.
+    CopiedImage(Vec<u8>),
+    /// Files were copied there, and are here now. They stay for a while.
+    CopiedFiles(Vec<PathBuf>),
+    /// Files are on their way. Comes often.
+    Transfer(Transfer),
+    /// They arrived, or did not, for this reason. There is no [`Event::Transfer`] before it if that was quick.
+    TransferEnded { transfer: Transfer, error: Option<String> },
     /// Which devices the host can use.
     Accepts(Accepts),
     /// What makes the desktop slow or awkward, in place of what was said before.
@@ -66,6 +75,19 @@ pub enum Event {
     Notice(String),
     /// A USB device is attached to the remote computer now, or no longer. With a reason if that was not asked for.
     Usb(String, bool, Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    /// For [`Give::Cancel`].
+    pub id: u64,
+    /// The name of a file, and how many others there are.
+    pub name: String,
+    pub sending: bool,
+    /// They go to the downloads there, and not on the clipboard.
+    pub dropped: bool,
+    pub done: u64,
+    pub total: u64,
 }
 
 pub enum Answer {
@@ -89,6 +111,8 @@ impl std::fmt::Debug for Answer {
 pub struct Offers {
     /// Checked for every bit of sound, so that nothing is heard once it is off, whatever the host says.
     pub microphone: Arc<AtomicBool>,
+    /// Images and files copied there come here, which is where the clipboard takes more than text.
+    pub copies: AtomicBool,
     printing: Mutex<print::To>,
     /// Names of USB devices on this computer's buses.
     usb: Mutex<Vec<String>>,
@@ -96,8 +120,9 @@ pub struct Offers {
 }
 
 impl Offers {
-    pub fn set(&self, microphone: bool, printing: print::To) {
+    pub fn set(&self, microphone: bool, printing: print::To, copies: bool) {
         self.microphone.store(microphone, Relaxed);
+        self.copies.store(copies, Relaxed);
         *lock(&self.printing) = printing;
         self.changed.notify_one();
     }
@@ -117,6 +142,8 @@ pub struct Shared {
     wanted: Mutex<(Settings, Vec<ScreenMode>)>,
     screens: Mutex<[Option<Watcher>; MAX_SCREENS]>,
     feedback: Mutex<Option<UnboundedSender<ClientMsg>>>,
+    gives: Mutex<Option<UnboundedSender<Give>>>,
+    pub(crate) shelf: slip_net::transfer::Shelf,
     pub rtt_us: AtomicU64,
     /// Texts copied on one side go to the other.
     pub clipboard: AtomicBool,
@@ -126,7 +153,7 @@ pub struct Shared {
     pub offers: Offers,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -151,6 +178,12 @@ impl Shared {
     pub fn feedback(&self, m: ClientMsg) {
         if let Some(f) = lock(&self.feedback).as_ref() {
             let _ = f.send(m);
+        }
+    }
+    /// Sends files or an image, as far as the host takes them.
+    pub fn give(&self, g: Give) {
+        if let Some(to) = lock(&self.gives).as_ref() {
+            let _ = to.send(g);
         }
     }
     fn to_all(&self, update: impl Fn() -> Update) {
@@ -185,10 +218,12 @@ pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emi
     let (answers, answers_rx) = unbounded_channel();
     let (stop, mut stopped) = oneshot::channel::<()>();
     *lock(&shared.feedback) = Some(feedback_tx);
+    let (gives_tx, gives) = unbounded_channel();
+    *lock(&shared.gives) = Some(gives_tx);
     let known = target.key.as_ref().map(|k| k.fingerprint).or(target.fingerprint);
     let fixed = known.is_some();
     let known = known.or_else(|| target.remember.then(|| Hosts::load().fingerprint(&target.address)).flatten());
-    let run = Run { target, known, fixed, changed: false, shared, sound, input: input_rx, feedback, answers: answers_rx, emit: Box::new(emit), conn: None };
+    let run = Run { target, known, fixed, changed: false, shared, sound, input: input_rx, feedback, gives, answers: answers_rx, emit: Box::new(emit), conn: None };
     let task = tokio::spawn(async move {
         let mut run = run;
         let ended = tokio::select! {
@@ -221,6 +256,7 @@ struct Run {
     sound: Arc<sound::Player>,
     input: UnboundedReceiver<ClientMsg>,
     feedback: UnboundedReceiver<ClientMsg>,
+    gives: UnboundedReceiver<Give>,
     answers: UnboundedReceiver<Answer>,
     emit: Emit,
     conn: Option<Connection>,
@@ -320,6 +356,7 @@ impl Run {
             // What was typed and clicked meanwhile was not meant for the desktop as it will be.
             while self.input.try_recv().is_ok() {}
             while self.feedback.try_recv().is_ok() {}
+            while self.gives.try_recv().is_ok() {}
             let (settings, screens) = lock(&self.shared.wanted).clone();
             let emit = &self.emit;
             let machine = slip_proto::split_machine(&self.target.address).1.to_string();
@@ -350,7 +387,7 @@ impl Run {
         let conn = client.conn.clone();
         self.conn = Some(conn.clone());
         let mut frames = client.frames();
-        let Self { shared, input, feedback, sound, emit, .. } = self;
+        let Self { shared, input, feedback, gives, sound, emit, .. } = self;
         let (shared, emit): (&Shared, &Emit) = (shared, emit);
         let pictures = async {
             while let Some(f) = frames.recv().await {
@@ -366,12 +403,17 @@ impl Run {
             }
         };
         let recording = Mutex::new(None);
+        let accepts = Mutex::new(Accepts::default());
         let messages = async {
             while let Ok(Some(msg)) = slip_net::read_msg::<ServerMsg>(&mut client.control).await {
                 match msg {
                     ServerMsg::Cursor(c) => emit(Event::Cursor(c)),
                     ServerMsg::Clipboard(t) if shared.clipboard.load(Relaxed) => emit(Event::Clipboard(t)),
-                    ServerMsg::Accepts(a) => emit(Event::Accepts(a)),
+                    ServerMsg::Accepts(a) => {
+                        *lock(&accepts) = a;
+                        emit(Event::Accepts(a));
+                    }
+                    ServerMsg::Notice(text) => emit(Event::Notice(text)),
                     ServerMsg::Warnings(w) => emit(Event::Warnings(w)),
                     ServerMsg::Microphone(on) => {
                         let on = on && shared.offers.microphone.load(Relaxed);
@@ -385,11 +427,24 @@ impl Run {
         let offers = async {
             offer(&conn, &shared.offers, feedback_of(shared), emit).await;
         };
+        let (jobs, mut waiting) = unbounded_channel();
+        let (arrivals, arriving) = unbounded_channel();
+        let openings = async {
+            while let Ok((tx, mut rx)) = conn.accept_bi().await {
+                match slip_net::read_msg::<Opening>(&mut rx).await {
+                    Ok(Some(Opening::Print(job))) => drop(jobs.send((job, tx, rx))),
+                    Ok(Some(other)) => drop(arrivals.send((other, tx, rx))),
+                    _ => {}
+                }
+            }
+        };
+        let mut running = vec![];
+        let exchange = transfers::run(&conn, shared, &accepts, gives, arriving, &mut running, emit);
         let documents = async {
-            while let Ok((tx, rx)) = conn.accept_bi().await {
+            while let Some((job, tx, rx)) = waiting.recv().await {
                 // One after the other. The host shows the rest as waiting.
                 let to = shared.offers.printing();
-                if let Err(e) = document(tx, rx, to, emit).await {
+                if let Err(e) = document(job, tx, rx, to, emit).await {
                     emit(Event::Notice(format!("Printing failed: {e:#}")));
                 }
             }
@@ -401,16 +456,18 @@ impl Run {
             }
         };
         let all = async {
-            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, documents, send_all(&conn, input), send_all(&conn, feedback))
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, openings, exchange, documents, send_all(&conn, input), send_all(&conn, feedback))
         };
-        tokio::select! {
+        let why = tokio::select! {
             why = conn.closed() => why,
             _ = all => unreachable!("the timing never ends"),
-        }
+        };
+        transfers::broke_off(running, emit);
+        why
     }
 }
 
-type Emit = Box<dyn Fn(Event) + Send + Sync>;
+pub(crate) type Emit = Box<dyn Fn(Event) + Send + Sync>;
 
 fn feedback_of(shared: &Shared) -> Option<UnboundedSender<ClientMsg>> {
     lock(&shared.feedback).clone()
@@ -422,7 +479,8 @@ async fn offer(conn: &Connection, offers: &Offers, tell: Option<UnboundedSender<
     let mut attached: std::collections::HashMap<String, oneshot::Sender<()>> = Default::default();
     let (gone_tx, mut gone) = unbounded_channel::<(String, String)>();
     loop {
-        let now = Offer { microphone: offers.microphone.load(Relaxed), printer: offers.printing() != print::To::Nowhere };
+        let copies = offers.copies.load(Relaxed);
+        let now = Offer { microphone: offers.microphone.load(Relaxed), printer: offers.printing() != print::To::Nowhere, images: copies, files: copies };
         if now != told {
             told = now;
             if let Some(t) = &tell {
@@ -466,8 +524,7 @@ async fn offer(conn: &Connection, offers: &Offers, tell: Option<UnboundedSender<
 }
 
 /// Takes one document from the host and prints it.
-async fn document(mut tx: SendStream, mut rx: RecvStream, to: print::To, emit: &Emit) -> Result<()> {
-    let job: PrintJob = slip_net::read_msg(&mut rx).await?.context("the host sent nothing")?;
+async fn document(job: PrintJob, mut tx: SendStream, mut rx: RecvStream, to: print::To, emit: &Emit) -> Result<()> {
     let take = async {
         ensure!(to != print::To::Nowhere, "The viewer does not take documents.");
         let pdf = rx.read_to_end(MAX_DOCUMENT).await?;

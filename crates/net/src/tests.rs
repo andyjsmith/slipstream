@@ -214,3 +214,74 @@ fn fingerprints_are_read_as_programs_show_them() {
         assert_eq!(unhex(bad), None);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_arrive_whole_or_not_at_all() {
+    use crate::transfer::{self, as_is, Listing};
+    use slip_proto::{Files, Opening};
+    use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering::Relaxed}};
+
+    let base = std::env::temp_dir().join(format!("slip-files-{}", std::process::id()));
+    let (from, to) = (base.join("from"), base.join("to"));
+    std::fs::create_dir_all(from.join("folder/inside")).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 >> 3) as u8).collect();
+    std::fs::write(from.join("folder/inside/big"), &big).unwrap();
+    std::fs::write(from.join("folder/empty"), b"").unwrap();
+    std::fs::write(from.join("a.txt"), b"new").unwrap();
+    std::fs::write(to.join("a.txt"), b"old").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/", from.join("folder/link")).unwrap();
+
+    let id = Identity::generate().unwrap();
+    let key = id.pairing_key();
+    let ep = listen(([127, 0, 0, 1], 0).into(), &id).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let there = to.clone();
+    let host = tokio::spawn(async move {
+        let a = accept(ep.accept().await.unwrap(), &id).await.unwrap();
+        let mut all = vec![];
+        for _ in 0..4 {
+            let (mut tx, mut rx) = a.conn.accept_bi().await.unwrap();
+            let Some(Opening::Files(f)) = read_msg(&mut rx).await.unwrap() else { panic!() };
+            let into = there.clone();
+            let r = transfer::receive(&mut rx, f, move || Ok(into), &AtomicU64::new(0), as_is).await;
+            transfer::answer(&mut tx, &r).await;
+            all.push(r.map_err(|e| format!("{e:#}")));
+        }
+        a.conn.closed().await;
+        all
+    });
+    let c = Client::connect(addr, &key, Default::default(), &[]).await.unwrap();
+    let list = |names: &[&str]| Listing::look_up(names.iter().map(|n| from.join(n)).collect(), true, u64::MAX, as_is);
+    let l = list(&["folder", "a.txt"]).await.unwrap();
+    assert_eq!((l.total, l.files.list.len(), transfer::title(&l.files)), (3_000_003, 5, "folder and 1 more".into()));
+    let sent = AtomicU64::new(0);
+    transfer::send(&c.conn, l, &sent, as_is).await.unwrap();
+    assert_eq!(sent.load(Relaxed), 3_000_003);
+    // Ended in the middle.
+    let (mut tx, mut rx) = c.conn.open_bi().await.unwrap();
+    let files = |path: &[&str], size| Files { dropped: true, list: vec![slip_proto::File { path: path.iter().map(ToString::to_string).collect(), size: Some(size) }] };
+    write_msg(&mut tx, &Opening::Files(files(&["part"], 100))).await.unwrap();
+    tx.write_all(&[1; 50]).await.unwrap();
+    tx.finish().unwrap();
+    assert!(read_msg::<Result<(), String>>(&mut rx).await.unwrap().unwrap().is_err());
+    // A path that leads elsewhere, and more than was announced.
+    for f in [files(&["..", "x"], 1), files(&["x"], 1)] {
+        let (mut tx, mut rx) = c.conn.open_bi().await.unwrap();
+        write_msg(&mut tx, &Opening::Files(f)).await.unwrap();
+        let _ = tx.write_all(&[1; 2]).await;
+        let _ = tx.finish();
+        assert!(read_msg::<Result<(), String>>(&mut rx).await.unwrap().unwrap().is_err());
+    }
+    c.conn.close(0u32.into(), b"");
+    let all = host.await.unwrap();
+    assert_eq!(all[0], Ok(vec![to.join("folder"), to.join("a (2).txt")]));
+    assert!(all[1..].iter().all(Result::is_err), "{all:?}");
+    assert!(std::fs::read(to.join("folder/inside/big")).unwrap() == big && std::fs::read(to.join("a (2).txt")).unwrap() == b"new");
+    // Nothing is left of the others.
+    let mut left: Vec<PathBuf> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().into()).collect();
+    left.sort();
+    assert_eq!(left, ["a (2).txt", "a.txt", "folder"].map(PathBuf::from));
+    std::fs::remove_dir_all(&base).unwrap();
+}

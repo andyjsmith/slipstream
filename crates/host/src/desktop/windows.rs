@@ -52,7 +52,7 @@ pub fn open(local: LocalMonitors) -> Result<Desktop> {
         max_screens: if ours { virtual_display::MAX_SCREENS } else { screens.len().min(slip_proto::MAX_SCREENS) },
         screens: screens[..1].to_vec(),
         capture: Box::new(move |sinks| capture_all(&sinks, &rate, &for_capture)),
-        clipboard: Box::new(slip_clipboard::windows::run),
+        clipboard: Box::new(crate::clipboard_windows::share),
         input: Box::new(move |rx| input(rx, &for_input)),
         set_mode: Box::new(move |want, r| {
             if want.is_empty() {

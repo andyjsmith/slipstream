@@ -70,7 +70,7 @@ pub fn open(kind: Kind) -> Result<Desktop> {
         max_screens: if nested { 1 } else { slip_proto::MAX_SCREENS },
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
-        clipboard: if nested { Box::new(slip_clipboard::wayland::run) } else { Box::new(slip_clipboard::x11::run) },
+        clipboard: if nested { Box::new(|rx, changed| slip_clipboard::wayland::run(rx, changed, slip_clipboard::Look::always())) } else { Box::new(|rx, changed| slip_clipboard::x11::run(rx, changed, slip_clipboard::Look::always())) },
         set_mode: Box::new(move |screens, r| {
             let hz = r.fps;
             fps.store(r.turns(), Relaxed);
@@ -130,7 +130,7 @@ fn borrow() -> Result<Desktop> {
         max_screens: 1,
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
-        clipboard: Box::new(slip_clipboard::x11::run),
+        clipboard: Box::new(|rx, changed| slip_clipboard::x11::run(rx, changed, slip_clipboard::Look::always())),
         set_mode: Box::new(move |want, r| {
             fps.store(r.turns(), Relaxed);
             if let Some(m) = want.first() {

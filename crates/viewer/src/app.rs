@@ -11,7 +11,8 @@ use crate::{
     Args, Opened,
 };
 use anyhow::{Context, Result};
-use slip_client::{hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, usb};
+use slip_client::{hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, transfers::Give, usb};
+use slip_clipboard::{Copied, Look};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
@@ -19,6 +20,7 @@ use std::{
     sync::{atomic::Ordering::Relaxed, mpsc, Arc},
     time::{Duration, Instant},
 };
+use tokio::sync::mpsc::UnboundedSender;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -39,6 +41,14 @@ pub enum AppEvent {
     Motion(i32, i32),
     /// The USB devices here, or why there are none.
     Usb(Result<Vec<usb::Local>, String>),
+    /// Something was copied here.
+    Copied(Copied),
+    /// This system only shares text, and only with egui.
+    TextOnly,
+    /// Files were chosen or dropped to send them.
+    Send(Vec<PathBuf>),
+    /// Files are held over a window, or no longer.
+    Over(bool),
     /// The password the system keeps for the connection with this number.
     Stored(u64, Result<Option<String>, String>),
     /// The system keeps the password of this account now, or no longer, or why that did not work.
@@ -172,8 +182,20 @@ struct App {
     /// Where the pointer is while it is locked, if it can only be kept inside the window: on X11.
     kept: Option<PhysicalPosition<f64>>,
     controls_cursor: egui::CursorIcon,
-    /// Text last seen on or put on this computer's clipboard.
-    copied: Option<String>,
+    /// This computer's clipboard. `None` if only egui knows a way to it.
+    clipboard: Option<UnboundedSender<Copied>>,
+    /// Whether to read it.
+    look: Look,
+    /// What was last seen or put on it.
+    copied: Option<Copied>,
+    /// The host said what it takes, so things can be sent.
+    ready: bool,
+    /// This host has not got what was copied here before.
+    behind: bool,
+    /// Files dropped one after the other.
+    dropping: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    drops: Option<crate::drop_wayland::Drops>,
     repaint_at: Option<Instant>,
     resize_at: Option<Instant>,
     hide_bar_at: Option<Instant>,
@@ -228,7 +250,10 @@ pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -
         args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui, panes: vec![], link: None,
         link_number: 0, target, to_save: None, store_asked: false, choosing: false, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
         buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None, hidden_there: false, lock: Lock::Free, rest: (0.0, 0.0), kept: None,
-        controls_cursor: egui::CursorIcon::Default, copied: None, repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
+        controls_cursor: egui::CursorIcon::Default, clipboard: None, look: Look { now: Default::default(), old: true }, copied: None, ready: false, behind: true, dropping: vec![],
+        #[cfg(target_os = "linux")]
+        drops: None,
+        repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
     };
     match opened {
         Some(Ok((path, c))) => app.use_file(path, &c),
@@ -459,6 +484,15 @@ impl App {
                     let _ = proxy.send_event(AppEvent::Usb(usb::list().await.map_err(|e| format!("{e:#}"))));
                 });
             }
+            Act::SendFiles => {
+                self.release_all();
+                let (proxy, answer) = (self.proxy.clone(), rfd::AsyncFileDialog::new().set_parent(self.main().as_ref()).pick_files());
+                tokio::spawn(async move {
+                    let files = answer.await.unwrap_or_default().iter().map(|f| f.path().into()).collect();
+                    let _ = proxy.send_event(AppEvent::Send(files));
+                });
+            }
+            Act::StopTransfer(id) => self.shared.give(Give::Cancel(id)),
             Act::Usb => self.shared.offers.set_usb(self.ui.attached.clone()),
             Act::Forget(address) => {
                 self.ui.hosts.forget(&address);
@@ -490,7 +524,7 @@ impl App {
     /// What the host may use of this computer.
     fn offer(&self) {
         self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
-        self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing);
+        self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing, self.ui.prefs.clipboard);
     }
 
     /// Settings that came from a file only go back there, and only when somebody asks for it.
@@ -664,6 +698,8 @@ impl App {
         self.ui.attached.clear();
         self.shared.offers.set_usb(vec![]);
         (self.ui.usb, self.ui.recording) = (None, false);
+        (self.ready, self.behind) = (false, true);
+        self.ui.transfers.clear();
         self.set_full(false);
         self.close_others();
         self.hidden_there = false;
@@ -800,16 +836,47 @@ impl App {
             }
             link::Event::Ask(what, _) => self.ui.go(Page::Ask(what)),
             link::Event::Lost => {
+                self.ready = false;
                 self.ui.recording = false;
                 self.ui.go(Page::Lost);
             }
-            link::Event::Accepts(a) => self.ui.accepts = a,
+            link::Event::Accepts(a) => {
+                (self.ui.accepts, self.ready) = (a, true);
+                if std::mem::take(&mut self.behind) && self.ui.prefs.clipboard {
+                    if let Some(c) = self.copied.clone() {
+                        self.share(c);
+                    }
+                }
+            }
             link::Event::Warnings(w) => {
                 w.iter().for_each(|w| println!("warning from the host: {} {}", w.text, w.fix));
                 self.ui.warnings = w;
             }
             link::Event::Recording(on) => self.ui.recording = on,
-            link::Event::Notice(text) => self.ui.notice = Some((text, Instant::now())),
+            link::Event::Notice(text) => {
+                eprintln!("{text}");
+                self.ui.notice = Some((text, Instant::now()));
+            }
+            link::Event::Transfer(t) => {
+                match self.ui.transfers.iter_mut().find(|(old, _)| old.id == t.id) {
+                    Some((old, _)) => *old = t,
+                    None => self.ui.transfers.push((t, Instant::now())),
+                }
+            }
+            link::Event::TransferEnded { transfer: t, error } => {
+                let shown = self.ui.transfers.iter().any(|(old, since)| old.id == t.id && since.elapsed() > ui::SHORT);
+                self.ui.transfers.retain(|(old, _)| old.id != t.id);
+                let text = match error {
+                    Some(why) if t.dropped => format!("The files were not sent: {why}"),
+                    Some(why) => format!("What was copied did not arrive: {why}"),
+                    // Ended on purpose, or replaced by something newer.
+                    None if t.done < t.total => return,
+                    None if t.dropped => format!("Sent to the Downloads folder there: {}", t.name),
+                    None if shown => format!("Ready to paste: {}", t.name),
+                    None => return,
+                };
+                self.ui.notice = Some((text, Instant::now()));
+            }
             link::Event::Usb(bus, _, why) => {
                 self.ui.attached.retain(|b| *b != bus);
                 if let Some(why) = why {
@@ -846,10 +913,15 @@ impl App {
                 return self.show_cursor();
             }
             link::Event::Clipboard(t) => {
-                if let Some(state) = self.egui.as_mut() {
-                    state.set_clipboard_text(t.clone());
-                    self.copied = Some(t);
-                }
+                self.copied_there(Copied::Text(t));
+                return;
+            }
+            link::Event::CopiedImage(png) => {
+                self.copied_there(Copied::Image(png.into()));
+                return;
+            }
+            link::Event::CopiedFiles(files) => {
+                self.copied_there(Copied::Files(files));
                 return;
             }
         }
@@ -858,13 +930,37 @@ impl App {
 
     /// Passes on what was copied here while the viewer was not in front.
     fn offer_clipboard(&mut self) {
-        if !self.ui.prefs.clipboard || !self.ui.desktop() {
+        if self.clipboard.is_some() || !self.ui.prefs.clipboard || !self.ui.desktop() {
             return;
         }
         let text = self.egui.as_mut().and_then(|s| s.clipboard_text()).filter(|t| !t.is_empty() && t.len() <= slip_clipboard::MAX_TEXT);
-        if let Some(t) = text.filter(|t| Some(t) != self.copied.as_ref()) {
-            self.send(ClientMsg::Clipboard(t.clone()));
-            self.copied = Some(t);
+        if let Some(c) = text.map(Copied::Text).filter(|c| Some(c) != self.copied.as_ref()) {
+            self.share(c.clone());
+            self.copied = Some(c);
+        }
+    }
+
+    /// Puts something from the remote desktop on this computer's clipboard.
+    fn copied_there(&mut self, c: Copied) {
+        match (&self.clipboard, &c) {
+            (Some(to), _) => drop(to.send(c.clone())),
+            (None, Copied::Text(t)) => if let Some(state) = self.egui.as_mut() {
+                state.set_clipboard_text(t.clone());
+            },
+            (None, _) => {}
+        }
+        self.copied = Some(c);
+    }
+
+    /// Sends what was copied here.
+    fn share(&mut self, c: Copied) {
+        match c {
+            Copied::Text(t) => {
+                self.shared.give(Give::Outdated);
+                self.send(ClientMsg::Clipboard(t));
+            }
+            Copied::Image(png) => self.shared.give(Give::Image(png)),
+            Copied::Files(files) => self.shared.give(Give::Copied(files)),
         }
     }
 
@@ -956,6 +1052,11 @@ impl App {
         self.send(ClientMsg::Key { code, pressed });
     }
 
+    fn over(&mut self, on: bool) {
+        self.ui.dragging = on;
+        self.repaint_at = Some(Instant::now());
+    }
+
     /// Text goes to the controls whenever they ask for some.
     fn typing_here(&self) -> bool {
         !self.ui.desktop() || (self.ui.settings && self.ctx.egui_wants_keyboard_input())
@@ -1017,6 +1118,12 @@ impl App {
                 // With several windows, one may gain it before the other says that it lost it.
                 self.focused = on || self.panes.iter().any(|p| p.window.has_focus());
                 if on { self.offer_clipboard() } else { self.release_all() }
+            }
+            WindowEvent::HoveredFile(_) => self.over(true),
+            WindowEvent::HoveredFileCancelled => self.over(false),
+            WindowEvent::DroppedFile(path) => {
+                self.over(false);
+                self.dropping.push(path);
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
@@ -1136,6 +1243,25 @@ impl ApplicationHandler<AppEvent> for App {
         let mouse = proxy.clone();
         system::grab_keys(move |code, pressed| drop(proxy.send_event(AppEvent::Key(code, pressed))));
         system::watch_mouse(move |x, y| drop(mouse.send_event(AppEvent::Motion(x, y))));
+        let (proxy, (to_clipboard, incoming)) = (self.proxy.clone(), tokio::sync::mpsc::unbounded_channel());
+        let look = self.look.clone();
+        self.clipboard = Some(to_clipboard);
+        std::thread::spawn(move || {
+            let news = proxy.clone();
+            if let Err(e) = slip_clipboard::run(incoming, Arc::new(move |c| drop(news.send_event(AppEvent::Copied(c)))), look) {
+                eprintln!("only text can be copied and pasted: {e:#}");
+                let _ = proxy.send_event(AppEvent::TextOnly);
+            }
+        });
+        #[cfg(target_os = "linux")]
+        {
+            use crate::drop_wayland::{listen, Drag};
+            let proxy = self.proxy.clone();
+            self.drops = listen(w.as_ref(), move |d| drop(proxy.send_event(match d {
+                Drag::Over(on) => AppEvent::Over(on),
+                Drag::Dropped(files) => AppEvent::Send(files),
+            })));
+        }
         if let Some(t) = self.target.take() {
             self.ui.account(t.address.clone(), t.user.clone());
             self.connect(t);
@@ -1149,6 +1275,11 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.drops = None;
+    }
+
     fn user_event(&mut self, el: &ActiveEventLoop, e: AppEvent) {
         match e {
             AppEvent::Link(n, e) if n == self.link_number && self.link.is_some() => self.link_event(el, e),
@@ -1159,6 +1290,15 @@ impl ApplicationHandler<AppEvent> for App {
                 self.ui.usb = Some(found);
                 self.repaint_at = Some(Instant::now());
             }
+            // Whoever switched it off meanwhile does not want it shared.
+            AppEvent::Copied(c) if self.look.now.load(Relaxed) => {
+                self.share(c.clone());
+                self.copied = Some(c);
+            }
+            AppEvent::Copied(_) => {}
+            AppEvent::TextOnly => self.clipboard = None,
+            AppEvent::Send(files) => self.dropping.extend(files),
+            AppEvent::Over(on) => self.over(on),
             AppEvent::Stored(n, found) => {
                 let Some(link) = self.link.as_ref().filter(|_| n == self.link_number) else { return };
                 match found {
@@ -1253,6 +1393,13 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if self.lock != Lock::Free && !self.can_lock() {
             self.lock(Lock::Free);
+        }
+        self.look.now.store(self.focused && self.ready && self.ui.desktop() && self.ui.prefs.clipboard, Relaxed);
+        if !self.dropping.is_empty() {
+            let files = std::mem::take(&mut self.dropping);
+            if self.ui.desktop() {
+                self.shared.give(Give::Dropped(files));
+            }
         }
         // In a window, Alt+Tab still leads away from it.
         system::grabbing(match self.focused && !self.typing_here() {

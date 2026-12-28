@@ -1,5 +1,9 @@
-//! Watches and sets the text on the desktop's clipboard.
+//! Watches and sets what is on the desktop's clipboard: text, an image, or files.
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+pub mod mac;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(windows)]
@@ -7,64 +11,89 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
-use std::{sync::Arc, time::Duration};
+#[cfg(target_os = "linux")]
+pub use linux::{data, kinds_for, understand, wanted, waiting_file};
+
+use std::{
+    path::PathBuf,
+    sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc},
+    time::Duration,
+};
 
 /// Longer texts are not shared.
 pub const MAX_TEXT: usize = 1 << 20;
+pub use slip_proto::MAX_IMAGE;
 /// How often to look for something to do. Nobody pastes faster than this.
 const TICK: Duration = Duration::from_millis(50);
 
-/// Texts to put on the clipboard. Watching ends when the sender is gone.
-pub type Incoming = tokio::sync::mpsc::UnboundedReceiver<String>;
-/// Called with each text someone else puts on the clipboard.
-pub type Changed = Arc<dyn Fn(String) + Send + Sync>;
+/// What somebody copied.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Copied {
+    Text(String),
+    /// As a PNG file.
+    Image(Arc<[u8]>),
+    Files(Vec<PathBuf>),
+}
 
-/// The newest text waiting to be set. `Err` once there will be no more.
-fn newest(rx: &mut Incoming) -> Result<Option<String>, ()> {
+impl std::fmt::Debug for Copied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // What people copy does not belong in logs.
+        match self {
+            Self::Text(t) => write!(f, "Text({} bytes)", t.len()),
+            Self::Image(i) => write!(f, "Image({} bytes)", i.len()),
+            Self::Files(all) => write!(f, "Files({})", all.len()),
+        }
+    }
+}
+
+/// What to put on the clipboard. Watching ends when the sender is gone.
+pub type Incoming = tokio::sync::mpsc::UnboundedReceiver<Copied>;
+/// Called with each thing someone else puts on the clipboard.
+pub type Changed = Arc<dyn Fn(Copied) + Send + Sync>;
+
+/// When to read the clipboard. What is copied in between is read later, if it is still there.
+#[derive(Clone)]
+pub struct Look {
+    pub now: Arc<AtomicBool>,
+    /// Also read what was there from the beginning.
+    pub old: bool,
+}
+
+impl Look {
+    /// Always, but only what is copied from now on.
+    pub fn always() -> Self {
+        Self { now: Arc::new(AtomicBool::new(true)), old: false }
+    }
+    fn now(&self) -> bool {
+        self.now.load(Relaxed)
+    }
+}
+
+/// Runs on whichever clipboard this program sees. An error early on means that there is none.
+pub fn run(incoming: Incoming, changed: Changed, look: Look) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // GNOME keeps the clipboard from windows without the focus, but not from its X server.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && wayland::possible() {
+            return wayland::run(incoming, changed, look);
+        }
+        x11::run(incoming, changed, look)
+    }
+    #[cfg(windows)]
+    return windows::run(incoming, changed, look);
+    #[cfg(target_os = "macos")]
+    return mac::run(incoming, changed, look);
+}
+
+/// The newest thing waiting to be set. `Err` once there will be no more.
+fn newest(rx: &mut Incoming) -> Result<Option<Copied>, ()> {
     use tokio::sync::mpsc::error::TryRecvError;
-    let mut text = None;
+    let mut new = None;
     loop {
         match rx.try_recv() {
-            Ok(t) => text = Some(t),
-            Err(TryRecvError::Empty) => return Ok(text),
-            Err(TryRecvError::Disconnected) => return text.map(Some).ok_or(()),
+            Ok(t) => new = Some(t),
+            Err(TryRecvError::Empty) => return Ok(new),
+            Err(TryRecvError::Disconnected) => return new.map(Some).ok_or(()),
         }
     }
 }
-
-/// A pipe from another program as a file whose reads and writes wait. GNOME hands out pipes that do not.
-#[cfg(target_os = "linux")]
-pub fn waiting_file(fd: std::os::fd::OwnedFd) -> std::fs::File {
-    use std::os::fd::AsRawFd;
-    // SAFETY: only changes a flag of a descriptor we own.
-    unsafe {
-        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        if flags >= 0 {
-            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
-        }
-    }
-    fd.into()
-}
-
-/// Reads a text to its end. `None` if it is empty, too long or not text.
-#[cfg(target_os = "linux")]
-pub fn read_text(from: impl std::io::Read) -> Option<String> {
-    let mut buf = vec![];
-    from.take(MAX_TEXT as u64 + 1).read_to_end(&mut buf).ok()?;
-    clean(buf)
-}
-
-#[cfg(target_os = "linux")]
-fn clean(mut buf: Vec<u8>) -> Option<String> {
-    // Some programs count the C string's end as part of the text.
-    while buf.last() == Some(&0) {
-        buf.pop();
-    }
-    if buf.is_empty() || buf.len() > MAX_TEXT {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
-
-#[cfg(target_os = "linux")]
-use std::io::Read as _;

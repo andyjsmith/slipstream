@@ -5,6 +5,7 @@ mod framing;
 mod identity;
 mod server;
 mod speed;
+pub mod transfer;
 
 pub use client::{Client, Dialed, FrameReceiver, OtherVersion, Refused, WrongHost};
 pub use framing::{read_msg, write_msg};
@@ -51,7 +52,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.datagram_send_buffer_size(16 << 10);
     t.datagram_receive_buffer_size(Some(256 << 10));
     t.max_concurrent_uni_streams(256u32.into());
-    // One for the greeting, the others for devices.
+    // One for the greeting, the others for devices and files.
     t.max_concurrent_bidi_streams(17u32.into());
     // Frames come in bursts. Large windows keep flow control from splitting a frame over round trips.
     t.stream_receive_window((16u32 << 20).into());
