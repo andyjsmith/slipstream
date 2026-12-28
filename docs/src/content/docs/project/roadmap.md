@@ -7,18 +7,16 @@ description: Missing features, known performance issues, and areas that need mor
 
 In approximate order of priority:
 
-- **Clipboard**: images and files.
 - **Linux local sessions**:
   - Support for Wayland desktops other than GNOME and KDE.
-  - Hide the desktop on the local monitor during the first second of a connection.
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
-- **Networks with packet loss**: recover without waiting for a round trip.
 - **Display scaling**: labwc, Budgie, and COSMIC.
-- **Devices**: file transfer, touch, and pen input. Microphone, printers, and USB devices on Windows hosts, which need signed drivers.
+- **Devices**: touch and pen input. Microphone, printers, and USB devices on Windows hosts, which need signed drivers.
 - **Video**: GPU encoding, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
-- **Proxmox**: USB devices in VM consoles, live migration, and VirGL displays.
+- **Clipboard**: images and files in the browser client.
+- **Proxmox**: folders and copied files, USB devices in VM consoles, live migration, and VirGL displays.
 
 ## Known performance issues
 

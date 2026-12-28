@@ -18,11 +18,11 @@ Changes apply immediately. Settings are saved and used for all hosts. To use dif
 | **Text size** | Display scale of the remote desktop. "Like this display" matches your local display. "Set on the desktop" keeps the remote setting. See the [supported desktops](/slipstream/host/linux-desktops/#comparison) | Like this display |
 | **Sharpen still areas to exact pixels** | Sends lossless pixels for areas that stopped changing | On |
 | **Play sound** | Plays audio from the host | On |
-| **Share the clipboard** | Shares copied text in both directions | On |
+| **Share the clipboard** | Shares copied text, images, and files in both directions. See [Copy and paste](/slipstream/viewer/devices/#copy-and-paste) | On |
 | **Fit the desktop to this window** | Resizes the remote desktop to match the window. If off, the picture is scaled | On |
 | **Lock the mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
 | **Use several displays in full screen** | See [Multiple monitors](#multiple-monitors) | Off |
-| **Share the microphone**, **Print here**, **USB devices** | See [Microphone, printers, and USB](/slipstream/viewer/devices/). Shown if the host supports them | Off |
+| **Share the microphone**, **Print here**, **USB devices** | See [Devices](/slipstream/viewer/devices/#devices). Shown if the host supports them | Off |
 
 :::note
 The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.

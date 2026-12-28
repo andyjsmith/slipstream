@@ -25,7 +25,9 @@ Slipstream has not had an independent security review. Use it on trusted network
 
 **Linux.** The service runs as root because it opens user sessions, like `sshd`. It only handles the network and login. After login, a separate process running as the user takes over the connection and handles capture, encoding, input, and clipboard. Users cannot access each other's sessions.
 
-**Virtual machines.** The process that shares a VM drops root privileges after it connects to the VM. A small helper with three commands keeps them, to attach a virtual mouse for games.
+**Virtual machines.** The process that shares a VM drops root privileges after it connects to the VM. A small helper with a few fixed commands keeps them, to attach a virtual mouse for games and to connect the VM's SPICE agent.
+
+**Clipboard and files.** What is copied while a viewer is connected is sent to the other side right away. Files are read and written with the rights of the logged-in user, also on Windows. Received files cannot replace existing ones, and their names cannot lead to other folders.
 
 **Devices.** The microphone, printers, and USB devices are off until the user turns them on in the viewer. The viewer records only while a program on the host does, and shows that. Documents are passed on only between the user's own session and their viewer. Attaching USB devices needs `--usb` on the host, because it lets a remote user load USB drivers in the host's kernel.
 
@@ -35,7 +37,7 @@ Slipstream has not had an independent security review. Use it on trusted network
 
 When a viewer uses an [existing local session](/slipstream/host/local-desktop/) on Linux, the computer's monitors are off and its keyboards and mice are blocked. The session is locked before the monitors turn back on. There are two exceptions:
 
-- On GNOME and KDE, the desktop is visible for about one second when the viewer connects.
+- On GNOME, the monitor can receive a single picture of the desktop when the viewer connects.
 - X11 desktops without a running screen locker are not locked.
 
 On Windows, physical monitors are off while a viewer is connected, if the virtual display is installed. Windows is locked before they turn back on. If it cannot be locked, for example because a policy forbids it, they stay off. The computer's keyboards and mice are not blocked.
@@ -46,7 +48,7 @@ On Windows, physical monitors are off while a viewer is connected, if the virtua
 - Use `--bind ADDRESS` to listen on one address only, such as a VPN address.
 - On Linux, restrict accounts [with PAM](/slipstream/host/linux/#accounts-and-pam).
 - On Windows, use `--no-login` to accept only the pairing key.
-- Use `--no-clipboard` to disable clipboard sharing, `--no-microphone` for the microphone, and `--no-printer` for the printer.
+- Use `--no-clipboard` to disable clipboard sharing, `--no-files` for files, `--no-microphone` for the microphone, and `--no-printer` for the printer.
 
 ## Report a vulnerability
 

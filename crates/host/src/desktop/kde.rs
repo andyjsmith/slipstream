@@ -104,8 +104,17 @@ pub async fn open(fps: u32) -> Result<Desktop> {
 }
 
 /// Shares a desktop that is on a real screen. It moves to screens of ours, and the real ones stay off as long as those exist.
-pub async fn borrow(fps: u32) -> Result<Desktop> {
+/// It is unlocked only after that, so that nobody at the computer sees it.
+pub async fn borrow(fps: u32, unlock: impl std::future::Future<Output = ()>) -> Result<Desktop> {
     let steady = kwin_version().is_none_or(|v| v >= STEADY_SINCE);
+    let mut cast = Cast::open()?;
+    let size = (1920, 1080);
+    let mut screen = cast.add(&format!("{EXTRA}0"), size)?;
+    let off = outputs().and_then(|all| kscreen(&all.iter().filter(|o| !o.name.contains(EXTRA)).map(|o| format!("output.{}.disable", o.name)).collect::<Vec<_>>()));
+    if let Err(e) = off {
+        eprintln!("the monitors stay on for a moment: {e:#}");
+    }
+    unlock.await;
     // Whoever logged in with this account's password has agreed, so nobody has to click a dialog.
     let bus = zbus::Connection::session().await.context("no session bus")?;
     const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
@@ -126,9 +135,6 @@ pub async fn borrow(fps: u32) -> Result<Desktop> {
     remote.start(&session, None, StartOptions::default()).await?.response().context("access was not granted")?;
     let eis = remote.connect_to_eis(&session, ConnectToEISOptions::default()).await.context(NO_INPUT)?;
 
-    let mut cast = Cast::open()?;
-    let size = (1920, 1080);
-    let mut screen = cast.add(&format!("{EXTRA}0"), size)?;
     if let Err(e) = set_mode(&screen.name, Mode { width: size.0, height: size.1, fps: hz(Rate { fps, low_cpu: false }, steady) }) {
         eprintln!("the screen stays at its own refresh rate: {e:#}");
     }

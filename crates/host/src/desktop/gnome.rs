@@ -27,13 +27,50 @@ use zbus::{
 
 const REMOTE: &str = "org.gnome.Mutter.RemoteDesktop";
 const CAST: &str = "org.gnome.Mutter.ScreenCast";
+const DISPLAY: &str = "org.gnome.Mutter.DisplayConfig";
 /// Pointer shape and position arrive beside the picture instead of in it.
 const CURSOR_METADATA: u32 = 2;
 
 type Options<'a> = HashMap<&'a str, Variant<'a>>;
 
+/// Keeps the computer's monitors off with GNOME's power saving, until the desktop is on screens of ours. GNOME would
+/// otherwise turn them on when it is unlocked.
+pub struct Dark {
+    display: Proxy<'static>,
+    again: tokio::task::AbortHandle,
+}
+
+impl Dark {
+    pub async fn new() -> Result<Self> {
+        let bus = Connection::session().await.context("no session bus")?;
+        let display = Proxy::new_owned(bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
+        let properties = Proxy::new_owned(display.connection().clone(), DISPLAY, "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Properties").await?;
+        let mut changes = properties.receive_signal("PropertiesChanged").await?;
+        display.set_property("PowerSaveMode", 3i32).await.context("GNOME kept the monitors on")?;
+        let d = display.clone();
+        let again = tokio::spawn(async move {
+            let watch = async {
+                while changes.next().await.is_some() {
+                    if d.get_property::<i32>("PowerSaveMode").await.is_ok_and(|m| m != 3) {
+                        let _ = d.set_property("PowerSaveMode", 3i32).await;
+                    }
+                }
+            };
+            // Should something go wrong, they come back.
+            let _ = tokio::time::timeout(Duration::from_secs(10), watch).await;
+            let _ = d.set_property("PowerSaveMode", 0i32).await;
+        }).abort_handle();
+        Ok(Self { display, again })
+    }
+
+    async fn end(self) -> Result<()> {
+        self.again.abort();
+        self.display.set_property("PowerSaveMode", 0i32).await.context("GNOME did not come back")
+    }
+}
+
 /// `borrowed`: the desktop is on real screens, which stay off as long as ours are there.
-pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
+pub async fn open(fps: u32, borrowed: bool, dark: Option<Dark>) -> Result<Desktop> {
     let bus = Connection::session().await.context("no session bus")?;
     let remote = Proxy::new(&bus, REMOTE, "/org/gnome/Mutter/RemoteDesktop", REMOTE).await?;
     let path: OwnedObjectPath = remote.call("CreateSession", &()).await.context("GNOME refused remote control")?;
@@ -65,7 +102,7 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
     let by_calls = Input::new(session.clone(), first.proxy.path().to_string(), places.clone());
     let sinks = Arc::new(OnceLock::new());
     let (for_more, for_first) = (sinks.clone(), places.clone());
-    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, borrowed, opened: Instant::now() };
+    let mut screens = Screens { bus: bus.clone(), casting: casting.clone(), streams: vec![first], mapping, old: eis.is_none(), places, sinks: for_more, borrowed, dark, opened: Instant::now() };
     let (clip_rt, input_rt, input_bus) = (rt.clone(), rt.clone(), bus.clone());
     Ok(Desktop {
         name: "GNOME (Wayland)".into(),
@@ -173,6 +210,8 @@ struct Screens {
     sinks: Arc<OnceLock<Sinks>>,
     /// GNOME never changes the rate that a screen starts with.
     borrowed: bool,
+    /// Until the first arrangement.
+    dark: Option<Dark>,
     opened: Instant,
 }
 
@@ -193,7 +232,6 @@ struct State {
 }
 
 async fn state(bus: &Connection) -> Result<State> {
-    const DISPLAY: &str = "org.gnome.Mutter.DisplayConfig";
     let p = Proxy::new(bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
     let (serial, mut monitors, places, more): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) =
         p.call("GetCurrentState", &()).await?;
@@ -268,6 +306,9 @@ impl Screens {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 self.arrange(want).await?;
             }
+        }
+        if let Some(d) = self.dark.take() {
+            return d.end().await;
         }
         // With only virtual screens left, GNOME 50 forgets to tell the hardware, and the last picture stays on the monitor.
         // Saving power switches everything off, and what is not in use stays off afterward.

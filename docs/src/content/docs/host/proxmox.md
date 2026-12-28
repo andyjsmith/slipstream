@@ -21,7 +21,7 @@ Shut down the VM and start it again. A reboot from inside the VM is not enough, 
 
 `slip-proxmox on` warns about settings that make the console slow or awkward. To check them again later, run `slip-proxmox check 101`.
 
-The viewer also shows a warning sign in its toolbar if the VM's display type, clipboard setting, or CPU type limits the console. Select it to see the details and the commands that change the settings. The viewer checks the settings the VM was started with. `slip-proxmox check` also looks at the mouse and, for Windows, at Fast Startup and the display driver.
+The viewer also shows a warning sign in its toolbar if the VM's display type or CPU type limits the console. Select it to see the details and the commands that change the settings. The viewer checks the settings the VM was started with. `slip-proxmox check` also looks at the mouse and, for Windows, at Fast Startup and the display driver.
 
 To list the VMs and their status, run `slip-proxmox status`. To disable Slipstream for a VM, run `slip-proxmox off 101`.
 
@@ -55,13 +55,14 @@ Each VM accepts one viewer at a time. A new viewer replaces the current one.
 | Standard VGA, SPICE (`qxl`), and other types | 33 FPS | No |
 | VirGL (`virtio-gl`) | Not supported | Not supported |
 
-This command changes the display to VirtIO-GPU with a shared clipboard, and enables Slipstream:
+This command changes the display to VirtIO-GPU and enables Slipstream:
 
 ```bash
-slip-proxmox on --clipboard 101
+slip-proxmox on --virtio 101
 ```
 
-- **Clipboard**: requires `spice-vdagent` in the VM. The agent uses the X11 clipboard, so text copied in Wayland applications may not be shared. It can only serve one kind of viewer, so SPICE viewers no longer share the clipboard.
+- **Clipboard and files**: requires VirtIO-GPU or a SPICE display, and the SPICE agent in the VM. That is `spice-vdagent` on Linux, which many distributions install by default, and the [SPICE guest tools](https://www.spice-space.org/download.html) on Windows. Text and images are shared, and files can be [dropped on the viewer](/slipstream/viewer/devices/#send-files). On Linux, the agent uses the X11 clipboard, so what is copied in Wayland applications may not be shared.
+- **SPICE viewers and noVNC** cannot use the agent while a Slipstream viewer is connected. They get it back about 30 seconds after the viewer disconnects.
 - **Audio and microphone**: `slip-proxmox on` adds a sound card for both. Use `--no-sound` to skip it. The [microphone](/slipstream/viewer/devices/#microphone) is off until the user shares it in the viewer.
 - **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing.
 - **Mouse**: keep Proxmox's USB tablet on. Proxmox leaves it out with SPICE displays. Slipstream then adds one while it is in use.
@@ -139,7 +140,7 @@ QEMU's D-Bus display lets another program on the same computer access a VM's scr
 -display dbus,p2p=yes,audiodev=slipaudio -audiodev dbus,id=slipaudio,…
 ```
 
-`slip-host` runs as a service on the node. For each login, it checks the user's permission through the Proxmox API, then connects to the VM through its control socket in `/run/qemu-server`.
+`slip-host` runs as a service on the node. For each login, it checks the user's permission through the Proxmox API, then connects to the VM through its control socket in `/run/qemu-server`. While a viewer is connected, it also takes over the serial port of the VM's SPICE agent.
 
 ## Package
 
@@ -150,9 +151,9 @@ Updating the package disconnects all viewers. Running VMs are not affected.
 ## Limitations
 
 - Live migration ends the connection. Reconnect to the new node. This and multi-node clusters are not tested.
-- Printers, USB devices, and file transfer are not supported, so their settings are grayed out in the viewer. For printers and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
+- Printers and USB devices are not supported, so their settings are grayed out in the viewer. Folders and copied files cannot be sent, only single files. For printers and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
 - Only one screen is supported.
-- Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, and microphone were also tested with a Windows 11 VM. The package should also install on Proxmox VE 8.
+- Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, microphone, clipboard, and files were also tested with a Windows 11 VM. The package should also install on Proxmox VE 8.
 
 ## Other QEMU hosts
 

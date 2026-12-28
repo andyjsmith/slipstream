@@ -107,7 +107,7 @@ Common options:
 | `--port N`, `--bind ADDRESS` | Listening [port](/slipstream/host/options/#change-the-port) and address. Default: port 47800 on all IPv4 addresses |
 | `--local-desktop use\|ignore\|only` | How to handle [existing local sessions](/slipstream/host/local-desktop/) |
 | `--threads N` | Encoder threads per screen. Default: number of CPUs minus one, up to 4 |
-| `--no-audio`, `--no-clipboard` | Disable audio or clipboard sharing |
+| `--no-audio`, `--no-clipboard`, `--no-files` | Disable audio, clipboard sharing, or [files](/slipstream/viewer/devices/#send-files) |
 
 See [Host options](/slipstream/host/options/) for the full list.
 

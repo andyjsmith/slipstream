@@ -1,7 +1,36 @@
 ---
-title: Microphone, printers, and USB
-description: Use the local microphone, printer, and USB devices on the remote desktop.
+title: Clipboard, files, and devices
+description: Copy and send files, and use the local microphone, printer, and USB devices on the remote desktop.
 ---
+
+| | Linux hosts | Windows hosts | Proxmox VM consoles |
+| --- | --- | --- | --- |
+| Copy text and images | Yes | Yes | Yes, with an agent in the VM |
+| Copy files | Yes | Yes | No |
+| Send files | Yes | Yes | Yes, with an agent in the VM. No folders |
+
+## Copy and paste
+
+Copy on one side and paste on the other, in both directions. This works for text, images, files, and folders.
+
+Copied files are sent right away, not when you paste them, so a large copy needs a moment before you can paste it. The limit is 512 MB, and 64 MB for an image. For more, [send the files](#send-files).
+
+To turn this off, clear **Share the clipboard** in the viewer's settings.
+
+- **Copied files** from the other side are kept in a temporary folder, on Linux in `~/.cache/slipstream/copied`, on macOS in `~/Library/Caches/slipstream/copied`, and on Windows in `%LOCALAPPDATA%\Slipstream\copied`. Only the last two copies are kept. After a day, they are deleted at the next copy.
+- **GNOME hosts**: images from X11 programs are not shared, because of a bug in GNOME. Images from Wayland programs are.
+
+## Send files
+
+Drop files or folders on the viewer's window, or select **Send files...** in the toolbar's settings. They arrive in the `Downloads` folder of the remote user. There is no size limit.
+
+The viewer shows the progress and can cancel. Incomplete files are deleted. Video and input have priority, so the desktop stays usable during a transfer.
+
+To get files from the remote desktop, copy them there and paste them here.
+
+In a [Proxmox VM console](/slipstream/host/proxmox/#recommended-vm-settings), the agent in the VM decides where files go. That is usually the `Downloads` folder on Linux and the desktop on Windows.
+
+## Devices
 
 All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are below the monitor options, and are grayed out if the host does not support them:
 

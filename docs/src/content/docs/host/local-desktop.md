@@ -35,8 +35,8 @@ The session must be active on the screen. Sessions in the background, for exampl
 - The resolution is the closest one that the monitor supports. Multiple monitors are shown as one picture.
 - Monitors are turned black with gamma settings. Virtual graphics cards ignore these, so the desktop stays visible in a VM's console.
 
-:::caution
-On GNOME and KDE, the unlocked desktop is visible on the computer's monitor for about one second when you connect. To avoid this, use `--local-desktop=ignore`.
+:::note
+The monitors turn off before the session is unlocked. GNOME can still send a single picture of the desktop to the monitor when you connect. In our test it lasted 40 ms, and most monitors need longer than that to turn on. To rule it out, use `--local-desktop=ignore`.
 :::
 
 This feature has only been tested in virtual machines, not with physical monitors and GPUs.

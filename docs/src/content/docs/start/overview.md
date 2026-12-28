@@ -50,15 +50,16 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Lossless pixels for areas that are not changing
 - Up to four monitors, resized to match the viewer
 - Uncompressed audio from the host
-- Shared text clipboard
+- Shared clipboard for text, images, and files
+- Send files by dropping them on the viewer's window
 - Microphone, printers, and USB devices of the local computer, on Linux hosts. The microphone also works in Proxmox VM consoles
 - Automatic reconnect
 
 ## Limitations
 
-- File transfer, touch, and pen input are not supported.
+- Touch and pen input are not supported.
 - Printers and USB devices do not work with Windows hosts or Proxmox VM consoles, and microphones do not work with Windows hosts.
-- The clipboard supports text only, not images, or files.
+- The [browser client](/slipstream/technical/web/) shares only text, and cannot send files.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - Video encoding uses the CPU only, even if the host has a GPU. See [When to use Slipstream](#when-to-use-slipstream).
 - Gamepads and HDR are not supported.

@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 8. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 9. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
@@ -20,10 +20,10 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/8` | Protocol version 8 |
+| `slip/9` | Protocol version 9 |
 | `slip-version` | Fallback if there is no common version |
 
-If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `8 0.5.0`. This mechanism stays the same in all protocol versions.
+If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `9 0.6.0`. This mechanism stays the same in all protocol versions.
 
 ## Message encoding
 
@@ -42,8 +42,8 @@ Each message starts with its length as a 32-bit little-endian integer, at most 4
 | One bidirectional stream | Client | `ClientHello`, followed by `ServerMsg` messages from the host |
 | Any number of unidirectional streams | Client | `ClientMsg` messages. The viewer uses one for input and one for feedback |
 | One unidirectional stream per frame | Host | `FrameHeader` with moved areas, video data, lossless pixels |
-| One bidirectional stream per document | Host | `PrintJob`, a PDF file. See [Devices](#devices) |
-| One bidirectional stream per USB device | Client | `UsbDevice`, USB/IP traffic. See [Devices](#devices) |
+| One bidirectional stream per document, copied image, or group of files | Both | `Opening`, contents. See [Images and files](#images-and-files) and [Devices](#devices) |
+| One bidirectional stream per USB device | Client | `Opening`, USB/IP traffic. See [Devices](#devices) |
 | Datagrams | Both | Audio, and the microphone from the client |
 
 Each frame uses its own stream, so a lost packet does not delay other frames. Frames can arrive out of order. The client must order them by `seq` for each screen.
@@ -101,7 +101,26 @@ The client can send `Settings` and `Screens` at any time. The host does not conf
 
 - **Audio**: 48 kHz, 16-bit little-endian stereo. Each datagram has 964 bytes: a 32-bit little-endian counter and 240 interleaved samples per channel (5 ms). Lost datagrams are not retransmitted.
 - **Cursor**: a BGRA image with premultiplied alpha, or no image if the cursor is hidden. The position is not sent.
-- **Clipboard**: text, in both directions.
+- **Clipboard**: `Clipboard` contains text of up to 1 MiB, in both directions. Lines end with a line feed.
+
+## Images and files
+
+`Accepts` and `Offer` say whether the other side takes images and files. Do not send them otherwise.
+
+Each copied image and each group of files uses its own bidirectional stream, with the lowest priority. The first message is `Opening`, and the contents follow until the end of the stream:
+
+- **`Image`**: a PNG file of up to 64 MiB, for the clipboard.
+- **`Files`**: a list of up to 20,000 files and folders, followed by the contents of all files in the same order, without gaps. `path` contains the names of the folders and the file, and `size` is empty for folders. A folder comes before its contents.
+  - With `dropped`, the files are for the user's downloads. Only the client sends these.
+  - Otherwise, they are for the clipboard, and limited to 512 MiB.
+
+The other side answers with a result when it has everything: 0 for success, or 1 followed by a text. To cancel, reset the stream. A new copy replaces the previous one, even if that is still being sent.
+
+The names come from the other side. Do not trust them: reject empty names, `.`, and `..`, and replace path separators and other characters that the system does not allow.
+
+## Notices
+
+`Notice` contains a text to show to the user once, for example why a copied file did not arrive.
 
 ## Warnings
 
@@ -112,8 +131,8 @@ The host can send `Warnings` about settings that make the desktop slow or limit 
 The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
 
 - **Microphone**: the host sends `Microphone` when a program starts or stops recording. The client sends audio datagrams in the same format as the host, only while recording.
-- **Printing**: for each document, the host opens a bidirectional stream and sends `PrintJob`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result: 0 for success, or 1 followed by a text.
-- **USB**: for each device, the client opens a bidirectional stream and sends `UsbDevice`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device.
+- **Printing**: for each document, the host opens a bidirectional stream and sends `Opening` with `Print`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result, as for [files](#images-and-files).
+- **USB**: for each device, the client opens a bidirectional stream and sends `Opening` with `Usb`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device.
 
 ## Close codes
 
@@ -125,7 +144,7 @@ The host sends `Accepts` after `Welcome`. The client sends `Offer` after that an
 | 3 | Error | Reconnect |
 | 4 | The user stopped sharing or logged out, or the VM was turned off | Ask the user before reconnecting |
 | 5 | Access is no longer allowed | Show the reason and stop |
-| 6 | No common protocol version. The reason contains the host's version, such as `8 0.5.0` | Show which side to update |
+| 6 | No common protocol version. The reason contains the host's version, such as `9 0.6.0` | Show which side to update |
 
 If the connection is lost without a close code, reconnect with the same credentials.
 

@@ -137,10 +137,13 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, value_name = "SOCKET", conflicts_with = "service")]
     qemu: Option<PathBuf>,
-    /// Change the mouse of this virtual machine when the input says so
+    /// Change the mouse and the agent's port of this virtual machine when the input says so
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, value_name = "SOCKET")]
-    game_mouse: Option<PathBuf>,
+    helper: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, value_delimiter = ',', requires = "helper")]
+    port_ends: Vec<i32>,
     /// Read and write the clipboard for the service's host
     #[cfg(windows)]
     #[arg(long, hide = true)]
@@ -281,8 +284,8 @@ fn start(args: Args) -> anyhow::Result<()> {
         }
     }
     #[cfg(target_os = "linux")]
-    if let Some(control) = &args.game_mouse {
-        return desktop::qemu::game_mouse(control);
+    if let Some(control) = &args.helper {
+        return desktop::qemu::helper(control, &args.port_ends);
     }
     #[cfg(target_os = "linux")]
     if args.show_screen {

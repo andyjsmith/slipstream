@@ -6,7 +6,7 @@
 //! Sound needs these as well, and a sound card with audiodev=slipaudio. Without it, leave out the audiodev above.
 //!   -audiodev dbus,id=slipaudio,out.frequency=48000
 
-use super::{one_screen, Desktop, ScreenMode};
+use super::{agent::{greeting, Agent, AGENT}, one_screen, Desktop, ScreenMode};
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::monotonic_us,
@@ -19,7 +19,7 @@ use slip_proto::{ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     io::{BufRead, BufReader, Write},
-    os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream},
+    os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::{net::UnixStream, process::CommandExt}},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock},
@@ -38,7 +38,8 @@ const ARGB: u32 = 0x2002_8888;
 const RGB565: u32 = 0x1002_0565;
 
 /// Opens the machine's screen. With `wait`, only once it runs.
-pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
+/// With `agent`, also takes over the machine's SPICE agent, and shares the clipboard if `clipboard` says so.
+pub async fn open(control: &Path, wait: bool, agent: bool, clipboard: bool) -> Result<Desktop> {
     let mut waiting = false;
     let bus = loop {
         match connect(control).await {
@@ -91,7 +92,12 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
     let mut rated = monitor.get_property::<bool>("Supported").await.unwrap_or(false);
     let fps = Arc::new(AtomicU32::new(60));
     // Now, while this may still have root's rights.
-    let helper = MouseHelper::start(control).inspect_err(|e| eprintln!("no mouse for games: {e:#}")).ok();
+    let mut helper = Helper::start(control).inspect_err(|e| eprintln!("no mouse for games: {e:#}")).ok();
+    if let Some((h, port)) = helper.as_mut().filter(|_| agent).and_then(|h| h.port.take().map(|p| (h, p))) {
+        if h.ask("agent").unwrap_or(false) {
+            let _ = AGENT.set(Agent::new(port)?);
+        }
+    }
     let (rate, for_input, rt) = (fps.clone(), canvas.clone(), tokio::runtime::Handle::current());
     let (input_rt, clip_rt, clip_bus) = (rt.clone(), rt.clone(), bus.clone());
     let mut fixed = false;
@@ -101,7 +107,10 @@ pub async fn open(control: &Path, wait: bool) -> Result<Desktop> {
         max_screens: 1,
         capture: Box::new(move |sinks| capture(&sinks, &canvas, &rate)),
         input: Box::new(move |rx| input_rt.block_on(input(rx, &keyboard, &mouse, &for_input, helper))),
-        clipboard: Box::new(move |incoming, changed| clip_rt.block_on(clipboard(&clip_bus, incoming, changed))),
+        clipboard: Box::new(move |incoming, changed| match AGENT.get() {
+            Some(a) => clip_rt.block_on(a.run(incoming, changed, clipboard)),
+            None => clip_rt.block_on(text_only(&clip_bus, incoming, changed)),
+        }),
         set_mode: Box::new(move |screens, r| {
             fps.store(r.fps, Relaxed);
             let Some(s) = screens.first() else { return Ok(()) };
@@ -298,57 +307,159 @@ fn mouse(mice: &serde_json::Value, wanted: impl Fn(&serde_json::Value) -> bool) 
     mice.as_array()?.iter().find(|m| wanted(m))?["index"].as_u64()
 }
 
-/// The part that changes the mouse, as a process of its own. On Proxmox that takes root, while the one that listens to
-/// viewers has given up root's rights by then. It does what the four words it knows say, and tidies up at the end.
-pub fn game_mouse(control: &Path) -> Result<()> {
+/// Lets us talk to the SPICE agent in the machine. QEMU connects it to SPICE viewers or to its own clipboard, but can change
+/// that while the machine runs. Afterward, it goes back to where it was.
+struct Port {
+    control: PathBuf,
+    /// Our end of the connection, and QEMU's.
+    ends: [UnixStream; 2],
+    /// The name of the port, and what it was connected to.
+    was: Option<(String, serde_json::Value)>,
+}
+
+impl Port {
+    fn change(qmp: &mut Qmp, id: &str, to: &serde_json::Value) -> Result<()> {
+        let c = serde_json::json!({"execute": "chardev-change", "arguments": {"id": id, "backend": to}});
+        qmp.command(&c.to_string(), None).map(drop)
+    }
+
+    fn connect(&self, qmp: &mut Qmp, id: &str) -> Result<()> {
+        qmp.command(r#"{"execute":"getfd","arguments":{"fdname":"slipagent"}}"#, Some(&self.ends[1]))?;
+        Self::change(qmp, id, &serde_json::json!({"type": "socket", "data": {"addr": {"type": "fd", "data": {"str": "slipagent"}}, "server": false}}))
+    }
+
+    fn take(&mut self) -> Result<()> {
+        let mut qmp = Qmp::open(&self.control)?;
+        let all: serde_json::Value = serde_json::from_str(&qmp.command(r#"{"execute":"query-chardev"}"#, None)?)?;
+        let text = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
+        let mut ports = all["return"].as_array().context("no answer")?.iter().map(|c| (text(c, "label"), text(c, "filename")));
+        // Under this name on Proxmox. Then it also counts if it was left behind.
+        let (id, kind) = ports.find(|(id, kind)| id == "vdagent" || kind == "qemu-vdagent").context("the machine has no port for an agent")?;
+        let was = match kind.as_str() {
+            // The mouse stays with the tablet, see scripts/proxmox.sh.
+            "qemu-vdagent" => serde_json::json!({"type": "qemu-vdagent", "data": {"mouse": false, "clipboard": true}}),
+            _ => serde_json::json!({"type": "spicevmc", "data": {"type": "vdagent"}}),
+        };
+        self.connect(&mut qmp, &id)?;
+        self.was = Some((id, was));
+        Ok(())
+    }
+
+    /// Sends the agent something, and waits until QEMU has passed it on. Without an agent, it never does.
+    fn say(&self, what: &[u8]) {
+        let _ = (&self.ends[0]).write_all(what);
+        let start = Instant::now();
+        let mut left = 1;
+        while left > 0 && start.elapsed() < Duration::from_millis(200) {
+            std::thread::sleep(Duration::from_micros(100));
+            // SAFETY: asks how much of what was sent has not been read yet.
+            if unsafe { libc::ioctl(self.ends[0].as_raw_fd(), libc::TIOCOUTQ, &mut left) } != 0 {
+                break;
+            }
+        }
+    }
+
+    /// The agent for Windows does not notice that its port was closed for a moment, and SPICE then waits for it forever. But
+    /// it starts again when it cannot write, as it cannot if the port is closed while it answers many questions. It gives
+    /// up only when it hears something once more.
+    fn give_back(&self, id: &str, was: &serde_json::Value) -> Result<()> {
+        let mut qmp = Qmp::open(&self.control)?;
+        self.ends[0].set_nonblocking(false)?;
+        // What it says must not pile up. QEMU holds back the rest until there is room at this end, and if this end goes away
+        // meanwhile, it does so forever.
+        let mut answers = self.ends[0].try_clone()?;
+        std::thread::spawn(move || std::io::copy(&mut answers, &mut std::io::sink()));
+        std::thread::sleep(Duration::from_millis(50));
+        self.say(&greeting(true).repeat(500));
+        Self::change(&mut qmp, id, was)?;
+        std::thread::sleep(Duration::from_millis(300));
+        self.connect(&mut qmp, id)?;
+        self.say(&greeting(false));
+        std::thread::sleep(Duration::from_millis(20));
+        Self::change(&mut qmp, id, was)
+    }
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        if let Some((id, was)) = self.was.take() {
+            // Fails if the machine was switched off.
+            let _ = self.give_back(&id, &was);
+        }
+    }
+}
+
+/// The part that changes the mouse and the agent's port, as a process of its own. On Proxmox that takes root, while the one
+/// that listens to viewers has given up root's rights by then. It does what the words it knows say, and tidies up at the
+/// end. `ends` are the two ends of a connection for the agent.
+pub fn helper(control: &Path, ends: &[i32]) -> Result<()> {
     // It ends with its input, after which there is something left to do.
     // SAFETY: plain system calls.
     unsafe { let _ = [libc::SIGTERM, libc::SIGINT].map(|n| libc::signal(n, libc::SIG_IGN)); };
     let mut mouse = GameMouse { control: control.to_owned(), tablet: None, plugged: false, gave_tablet: false };
+    // SAFETY: whoever started this opened them for it, and nothing else here knows them.
+    let ends: Vec<UnixStream> = ends.iter().map(|fd| unsafe { UnixStream::from_raw_fd(*fd) }).collect();
+    let mut port = ends.try_into().ok().map(|ends| Port { control: control.to_owned(), ends, was: None });
     for word in std::io::stdin().lines() {
         let done = match word?.as_str() {
             "tablet" => mouse.tablet(),
             "start" => mouse.start(),
             "pause" => mouse.pause(),
             "end" => mouse.end(),
+            "agent" => port.as_mut().context("no connection for it").and_then(Port::take),
             _ => anyhow::bail!("not a word this knows"),
         };
         println!("{}", if done.is_ok() { "yes" } else { "no" });
         if let Err(e) = done {
-            eprintln!("the virtual machine's mouse: {e:#}");
+            eprintln!("the virtual machine's mouse or agent: {e:#}");
         }
     }
     Ok(())
 }
 
 /// The process above, seen from the other side.
-struct MouseHelper(Child, BufReader<ChildStdout>);
+struct Helper {
+    process: Child,
+    answers: BufReader<ChildStdout>,
+    /// Leads to the machine's agent once the helper has connected it.
+    port: Option<UnixStream>,
+}
 
-impl MouseHelper {
+impl Helper {
     fn start(control: &Path) -> Result<Self> {
+        let (ours, theirs) = UnixStream::pair()?;
+        let ends = [ours.as_raw_fd(), theirs.as_raw_fd()];
         let mut c = Command::new(std::env::current_exe()?);
-        let mut c = c.arg("--game-mouse").arg(control).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let answers = BufReader::new(c.stdout.take().context("no way to hear it")?);
-        Ok(Self(c, answers))
+        c.arg("--helper").arg(control).arg("--port-ends").arg(format!("{},{}", ends[0], ends[1])).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // SAFETY: only system calls, on files that stay open until the process runs.
+        unsafe {
+            c.pre_exec(move || match ends.iter().all(|fd| libc::fcntl(*fd, libc::F_SETFD, 0) == 0) {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut process = c.spawn()?;
+        let answers = BufReader::new(process.stdout.take().context("no way to hear it")?);
+        Ok(Self { process, answers, port: Some(ours) })
     }
 
     fn ask(&mut self, word: &str) -> Result<bool> {
-        writeln!(self.0.stdin.as_mut().context("no way to tell it")?, "{word}")?;
+        writeln!(self.process.stdin.as_mut().context("no way to tell it")?, "{word}")?;
         let mut answer = String::new();
-        self.1.read_line(&mut answer)?;
+        self.answers.read_line(&mut answer)?;
         Ok(answer == "yes\n")
     }
 }
 
-impl Drop for MouseHelper {
+impl Drop for Helper {
     fn drop(&mut self) {
         // This closes its input as well.
-        let _ = self.0.wait();
+        let _ = self.process.wait();
     }
 }
 
 /// Changes the mouse, on a thread that may wait. True if that worked.
-async fn change(helper: &Arc<Mutex<Option<MouseHelper>>>, word: &'static str) -> bool {
+async fn change(helper: &Arc<Mutex<Option<Helper>>>, word: &'static str) -> bool {
     let helper = helper.clone();
     let ask = move || helper.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|h| h.ask(word).unwrap_or(false));
     tokio::task::spawn_blocking(ask).await.unwrap_or(false)
@@ -696,7 +807,7 @@ fn key_number(code: u16) -> Option<u32> {
 }
 
 async fn input(
-    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, helper: Option<MouseHelper>,
+    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, helper: Option<Helper>,
 ) -> Result<()> {
     let (mut keys, mut buttons) = (BTreeSet::new(), BTreeSet::new());
     let mut wheel = (0, 0);
@@ -805,8 +916,8 @@ enum News {
     Agent,
 }
 
-/// Shares text with the machine, which needs an agent for it: spice-vdagent, or the virtio-win tools on Windows.
-async fn clipboard(bus: &Connection, mut incoming: slip_clipboard::Incoming, changed: slip_clipboard::Changed) -> Result<()> {
+/// Shares text through QEMU, for machines whose agent it keeps to itself.
+async fn text_only(bus: &Connection, mut incoming: slip_clipboard::Incoming, changed: slip_clipboard::Changed) -> Result<()> {
     let qemu = proxy(bus, "Clipboard", "Clipboard").await?;
     let offer = Arc::new(Mutex::new(Offer::default()));
     let (news_tx, mut news) = tokio::sync::mpsc::unbounded_channel();

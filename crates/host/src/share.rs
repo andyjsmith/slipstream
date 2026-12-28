@@ -251,7 +251,12 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     let (input, input_rx) = mpsc::unbounded_channel();
     let run_input = desktop.input;
     spawn("input", Box::new(move || run_input(input_rx)))?;
-    if !host.args.no_clipboard {
+    #[cfg(target_os = "linux")]
+    let agent = desktop::agent::AGENT.get().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let agent = false;
+    // The agent also has things to say about files.
+    if !host.args.no_clipboard || agent {
         let (paste, paste_rx) = mpsc::unbounded_channel();
         let (run, copied) = (desktop.clipboard, host.copied.clone());
         std::thread::Builder::new().name("clipboard".into()).spawn(move || {
@@ -338,7 +343,7 @@ async fn open(args: &Args) -> Result<Desktop> {
     #[cfg(target_os = "linux")]
     if let Some(control) = &args.qemu {
         // With the service, viewers come only while it runs.
-        let desktop = desktop::qemu::open(control, args.inner.is_none()).await?;
+        let desktop = desktop::qemu::open(control, args.inner.is_none(), !args.no_clipboard || !args.no_files, !args.no_clipboard).await?;
         if args.inner.is_some() {
             crate::service::become_nobody()?;
         }
@@ -347,7 +352,7 @@ async fn open(args: &Args) -> Result<Desktop> {
     #[cfg(windows)]
     return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off });
     #[cfg(not(windows))]
-    desktop::open(args.fps, args.borrowed().is_some()).await
+    desktop::open(args.fps, args.borrowed()).await
 }
 
 /// Opens the desktop again after its sharing ended, for example with GNOME's stop button.
@@ -777,10 +782,19 @@ async fn let_in(incoming: slip_net::quinn::Incoming, id: &Identity, host: &Arc<H
 
 /// Which of the viewer's devices programs here can get.
 fn accepts(args: &Args) -> slip_proto::Accepts {
-    // Only the machine itself could do more than text, with an agent of ours in it.
-    let here = !args.is_machine();
-    let clipboard = here && !args.no_clipboard;
-    let more = slip_proto::Accepts { images: clipboard, files: clipboard && !args.no_files, drops: here && !args.no_files, ..Default::default() };
+    let machine = args.is_machine();
+    #[cfg(target_os = "linux")]
+    let agent = !machine || crate::desktop::agent::AGENT.get().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let agent = true;
+    let clipboard = !args.no_clipboard;
+    // The agents in virtual machines cannot put files on the clipboard.
+    let more = slip_proto::Accepts {
+        images: clipboard && agent,
+        files: clipboard && !machine && !args.no_files,
+        drops: agent && !args.no_files,
+        ..Default::default()
+    };
     #[cfg(target_os = "linux")]
     return slip_proto::Accepts {
         microphone: !args.no_microphone && (!args.is_machine() || crate::desktop::qemu::RECORDS.load(Relaxed)),

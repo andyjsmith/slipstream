@@ -27,7 +27,7 @@ See [Command line](/slipstream/viewer/command-line/) for all options.
 
 ## C library
 
-The library handles the connection, login, video decoding, and audio playback. Your application draws the decoded picture and forwards input and clipboard text.
+The library handles the connection, login, video decoding, and audio playback. Your application draws the decoded picture and forwards input, the clipboard, and files.
 
 Each release includes `libslipstream-VERSION-SYSTEM.tar.gz` with the library, the header [slipstream.h](https://github.com/andyjsmith/slipstream/blob/main/crates/capi/include/slipstream.h) and an example. To build it from source:
 
@@ -67,6 +67,8 @@ slip_close(c);
 - **Reconnecting.** After `SLIP_LOST`, the library reconnects automatically. After `SLIP_ENDED`, it does not.
 - **Resizing.** Call `slip_change_screens` after your window was resized, with a short delay. Some desktops cannot be resized, so always scale the picture from `on_picture` to your window.
 - **Keyboard.** Send scan codes, not characters. The remote system applies its own keyboard layout.
+- **Clipboard.** `SLIP_CLIPBOARD`, `SLIP_COPIED_IMAGE`, and `SLIP_COPIED_FILES` report what was copied on the remote desktop. Send what was copied locally with `slip_clipboard`, `slip_copy_image`, and `slip_copy_files`. The flags in `SLIP_ACCEPTS` say what the host supports. Copied files are already on the local computer when the event occurs.
+- **Files.** `slip_send_files` sends files to the remote user's `Downloads` folder. `SLIP_TRANSFER` reports the progress, `SLIP_TRANSFER_ENDED` the result, and `slip_cancel_transfer` cancels.
 - **Cursor.** `SLIP_CURSOR` contains the cursor image. Set it as your window's cursor for the lowest latency.
 - **Relative mouse.** When a game hides the pointer, `SLIP_CURSOR` has no image. If `slip_takes_motion` returns true, lock the local pointer and send movement with `slip_mouse_motion`. The viewer does this on the first click and releases the pointer when the cursor is shown again.
 

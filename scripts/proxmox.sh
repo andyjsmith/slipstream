@@ -13,15 +13,15 @@ fi
 
 usage() {
     cat <<EOF
-${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--clipboard] [--no-sound] VMID...
+${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--virtio] [--no-sound] VMID...
        slip-proxmox ${cyan}off${plain} VMID...
        slip-proxmox ${cyan}check${plain} VMID...
        slip-proxmox ${cyan}tune${plain} VMID...
        slip-proxmox ${cyan}status${plain}
 
 ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
-        the next time the machine is started, not merely restarted from inside. ${cyan}--clipboard${plain} also changes its display
-        to one that shares the clipboard. SPICE viewers then no longer do.
+        the next time the machine is started, not merely restarted from inside. ${cyan}--virtio${plain} also changes its display
+        to VirtIO-GPU, which is the fastest and shares the clipboard. Windows needs its driver.
 ${cyan}off${plain}     takes it away again.
 ${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
 ${cyan}tune${plain}    changes two settings inside running Windows machines, through the QEMU guest agent. The mouse pointer is then
@@ -89,9 +89,8 @@ check() {
     vga=$(setting vga) cpu=$(setting cpu) found=0
     [ -n "$for_viewer" ] || heading "$id" "$(setting name)"
     case $vga in
-    virtio | virtio,* | type=virtio | type=virtio,*)
-        case $vga in *clipboard=vnc*) ;; *) tell Tip "The clipboard is not shared. That takes this setting, and spice-vdagent in the machine. SPICE viewers then no longer share theirs." "slip-proxmox on --clipboard $id" ;; esac ;;
-    *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "slip-proxmox on --clipboard $id" ;;
+    virtio | virtio,* | type=virtio | type=virtio,*) ;;
+    *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "slip-proxmox on --virtio $id" ;;
     esac
     case ${cpu#cputype=} in
     '' | kvm64* | qemu64* | x86-64-v2*) tell Warning "The CPU type '${cpu:-default}' hides AVX2, which makes drawing slow. If the machine need not move to other kinds of nodes while running, use the node's own type." "qm set $id --cpu host" ;;
@@ -183,11 +182,11 @@ action=${1:-}
 command -v qm > /dev/null || fail "This is not a Proxmox node."
 case $action in
 on)
-    clipboard='' wanted=$sound
+    virtio='' wanted=$sound
     while [[ ${1:-} == --* ]]; do
         case $1 in
         --no-sound) wanted= ;;
-        --clipboard) clipboard=1 ;;
+        --virtio) virtio=1 ;;
         *) usage 1 ;;
         esac
         shift
@@ -197,8 +196,9 @@ on)
         vga=$(qm config "$id" | sed -n 's/^vga: //p')
         case $vga in *virtio-gl*) fail "Machine $id has the display VirGL GPU, whose pictures cannot be shared. VirtIO-GPU works." ;; esac
         old=$(others "$id")
-        if [ -n "$clipboard" ]; then
-            vga=virtio,clipboard=vnc
+        # If it is one already, its other settings stay.
+        if [ -n "$virtio" ] && [[ ! $vga =~ ^(type=)?virtio ]]; then
+            vga=virtio
             qm set "$id" --vga "$vga" > /dev/null
         fi
         ours=$display$wanted

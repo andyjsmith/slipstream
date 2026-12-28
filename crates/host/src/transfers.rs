@@ -15,6 +15,10 @@ pub async fn receive_copied(rx: &mut RecvStream, files: Files, shelf: Shelf) -> 
 }
 
 pub async fn receive_dropped(rx: &mut RecvStream, files: Files) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(a) = crate::desktop::agent::AGENT.get() {
+        return a.receive(rx, files).await;
+    }
     transfer::receive(rx, files, user::downloads, &AtomicU64::new(0), user::enter).await.map(drop)
 }
 

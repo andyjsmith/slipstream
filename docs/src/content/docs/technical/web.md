@@ -89,7 +89,7 @@ viewer.focus()
 - **Size.** The canvas has the size of the remote screen. Scale it with CSS. `viewer.resize(width, height)` requests another size, and the `resized` event reports the actual size.
 - **Input.** The viewer sends mouse and keyboard input while the canvas has the focus. Browsers keep some shortcuts for themselves, such as Ctrl+W. Send these with `viewer.sendKey(code, pressed)`.
 - **Sound.** Browsers block sound until the user clicks or presses a key on the page. The viewer then starts it. The `audio` event reports whether sound is blocked.
-- **Clipboard.** The `clipboard` event contains text copied on the remote desktop. `viewer.sendClipboard(text)` sends text to it. Your application accesses the browser's clipboard.
+- **Clipboard.** The `clipboard` event contains text copied on the remote desktop. `viewer.sendClipboard(text)` sends text to it. Your application accesses the browser's clipboard. Images and files are not supported.
 - **Reconnecting.** The viewer does not reconnect. If `lost` is true in the `closed` event, create a new `Viewer` to try again.
 - **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, performance mode (`mode`: `'speed'`, `'lowCpu'`, or `'lowBandwidth'`), and volume while connected. By default, the frame rate follows the user's screen.
 

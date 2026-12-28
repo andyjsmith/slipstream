@@ -85,7 +85,17 @@ With the **Automatic** setting, the host measures bandwidth from normal traffic 
 - If the limit is below 0.03 bits per pixel, the host reduces the frame rate, down to 10 FPS, to keep the image quality acceptable.
 - A single frame can exceed its share so that large changes stay sharp, within a latency limit.
 
-**Packet loss.** QUIC's default congestion control (CUBIC) treats each lost packet as a sign of congestion, but some networks lose packets without being congested. The host therefore keeps the congestion window at or above the measured bandwidth. QUIC retransmits lost packets, which takes one round trip.
+**Packet loss.** QUIC's default congestion control (CUBIC) treats each lost packet as a sign of congestion, but some networks lose packets without being congested. The host therefore keeps the congestion window at or above the measured bandwidth. QUIC retransmits lost packets, which takes one round trip. Both sides confirm packets within 2 ms instead of QUIC's usual 25 ms, so a lost packet at the end of a frame is also noticed quickly.
+
+This was measured at 60 FPS and 10 Mbps, with a round trip of 4 ms. The times are from drawing on the host to display in the viewer:
+
+| Lost packets | Average | 95% of frames within |
+| --- | --- | --- |
+| None | 11 ms | 13 ms |
+| 1% | 13 ms | 16 ms |
+| 3% | 14 ms | 21 ms |
+
+Slipstream does not send redundant data to repair losses. On a local network, it could save only 1 to 2 ms on average, for about 15% more bandwidth.
 
 With a fixed value, the host uses that limit and does not measure. With **No limit**, it uses its own `--bitrate-mbps` limit.
 

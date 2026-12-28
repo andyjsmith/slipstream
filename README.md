@@ -9,7 +9,7 @@ and targets at least 60 FPS at 1080p using only the CPU. This is an alpha releas
   [Proxmox VM consoles](https://andyjsmith.github.io/slipstream/host/proxmox/) without software in the VM
 - **Viewer**: Windows, Linux, and macOS, with hardware video decoding
 - **Video**: H.264, encoded on the CPU with x264. Areas that stop changing are sent again as lossless pixels
-- **Other features**: up to four monitors, uncompressed audio, shared text clipboard, and automatic reconnect
+- **Other features**: up to four monitors, uncompressed audio, shared clipboard for text, images, and files, file transfer, and automatic reconnect
 - **Network**: one UDP port (47800), encrypted with QUIC and TLS 1.3
 
 Slipstream is made for virtual machines and servers. For game streaming, or if the host has a GPU,

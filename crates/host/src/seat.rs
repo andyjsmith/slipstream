@@ -103,7 +103,8 @@ fn wait_for(time: Duration, done: impl Fn() -> bool) -> bool {
     }
 }
 
-fn unlock(id: &str) {
+/// Unlocks a session. The desktops only let others share them after that.
+pub fn unlock(id: &str) {
     let said_so = is_locked(id) == Some(true);
     // Not every desktop says that it is locked. XFCE does not.
     tell(id, false);
@@ -204,12 +205,10 @@ fn press(keys: &mut [bool; 3], code: u16, down: bool) -> bool {
     down && keys.iter().all(|k| *k)
 }
 
-/// Runs what `host` starts, with the desktop unlocked and out of reach for whoever is at the computer. Needs root's rights.
+/// Runs what `host` starts, with the desktop out of reach for whoever is at the computer. Needs root's rights.
 pub fn lend(id: &str, stop: &std::sync::atomic::AtomicBool, host: impl FnOnce() -> Result<std::process::Child>) -> Result<()> {
     let mut held = Held::default();
     held.hold();
-    // If it stays locked, the viewer sees the lock screen.
-    unlock(id);
     let mut child = host()?;
     let (mut told, mut looked) = (None::<Instant>, Instant::now());
     let status = loop {

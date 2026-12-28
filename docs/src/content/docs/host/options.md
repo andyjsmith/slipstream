@@ -16,6 +16,7 @@ On Linux, set service options with `SLIP_OPTIONS` in `/etc/default/slip-host`. O
 | `--fixed-size` | off | Do not resize the desktop to match the viewer |
 | `--no-audio` | off | Disable audio |
 | `--no-clipboard` | off | Disable clipboard sharing |
+| `--no-files` | off | Do not send or receive files, neither copied nor dropped on the viewer |
 | `--stats` | off | Log statistics every second |
 
 ## Network and login

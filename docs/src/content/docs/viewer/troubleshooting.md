@@ -45,7 +45,7 @@ Start the viewer with `--stats`, or check the statistics on the toolbar while so
 ## Audio, clipboard, and keyboard
 
 - **No sound**: check that **Play sound** is on. On a Linux host, select the output device *Slipstream*. On a Windows VM, check that the VM has a sound device.
-- **Clipboard does not work**: only text is supported. On Proxmox, the VM needs a [guest agent](/slipstream/host/proxmox/#recommended-vm-settings).
+- **Clipboard does not work**: copied files are limited to 512 MB, and images to 64 MB. On Proxmox, the VM needs a [guest agent](/slipstream/host/proxmox/#recommended-vm-settings).
 - **Wrong characters**: see [Keyboard layouts](/slipstream/viewer/keys-and-mouse/#keyboard-layouts).
 
 ## Report a problem

@@ -32,7 +32,7 @@ On Windows, and for hosts started manually, a single host process does everythin
 | `crates/client` | Shared client code: reconnecting, prompts, decoding, and audio | MIT |
 | `crates/viewer` | Viewer window, toolbar, and rendering | MIT |
 | `crates/capi` | [libslipstream](/slipstream/technical/library/), the C API | MIT |
-| `crates/clipboard` | Clipboard access for X11, Wayland, and Windows | MIT |
+| `crates/clipboard` | Clipboard access for X11, Wayland, Windows, and macOS | MIT |
 | `crates/probe` | Command-line client for tests and measurements | MIT |
 | `crates/host` | Host: desktop backends, capture, encoder, audio, and services | GPL |
 | `crates/gnome-gl`, `crates/kwin-gl`, `crates/smithay-gl` | [Software rendering optimizations](/slipstream/technical/software-rendering/) | GPL |

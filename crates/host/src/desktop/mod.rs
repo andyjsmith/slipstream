@@ -1,5 +1,7 @@
 //! One module per way of getting at a desktop: its picture, its input and its screen size.
 
+#[cfg(target_os = "linux")]
+pub mod agent;
 #[cfg(any(windows, test))]
 mod cursor_shape;
 #[cfg(target_os = "linux")]
@@ -124,8 +126,12 @@ pub use x11::{seems_locked as x11_seems_locked, show_screen as show_x11_screen};
 
 /// `borrowed`: the desktop is at the computer's own screen, where it must not be seen meanwhile.
 #[cfg(target_os = "linux")]
-pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
+pub async fn open(fps: u32, borrowed: Option<&str>) -> Result<Desktop> {
     use anyhow::bail;
+    let session = borrowed.unwrap_or_default().to_owned();
+    let borrowed = borrowed.is_some();
+    // If it stays locked, the viewer sees the lock screen.
+    let unlock = async move { let _ = tokio::task::spawn_blocking(move || crate::seat::unlock(&session)).await; };
     let var = |n: &str| std::env::var(n).unwrap_or_default();
     let current = var("XDG_CURRENT_DESKTOP").to_uppercase();
     let is = |n: &str| current.split(':').any(|d| d == n);
@@ -141,15 +147,26 @@ pub async fn open(fps: u32, borrowed: bool) -> Result<Desktop> {
                     eprintln!("no logging out in GNOME's menu: {e:#}");
                 }
             }
-            return gnome::open(fps, borrowed).await;
+            let dark = if borrowed { gnome::Dark::new().await.inspect_err(|e| eprintln!("the monitors stay on for a moment: {e:#}")).ok() } else { None };
+            if borrowed {
+                unlock.await;
+            }
+            return gnome::open(fps, borrowed, dark).await;
         }
         if is("KDE") {
-            return if borrowed { kde::borrow(fps).await } else { kde::open(fps).await };
+            return if borrowed { kde::borrow(fps, unlock).await } else { kde::open(fps).await };
         }
         bail!("sharing an open Wayland desktop works with KDE and GNOME, not with '{current}'; session.sh can start one to share");
     }
     if !var("DISPLAY").is_empty() {
-        return x11::open(if borrowed { x11::Kind::Borrowed } else { x11::Kind::Own });
+        if !borrowed {
+            return x11::open(x11::Kind::Own);
+        }
+        let desktop = x11::open(x11::Kind::Borrowed);
+        unlock.await;
+        // Screen locks play with the colors, too.
+        let _ = x11::hide_screen();
+        return desktop;
     }
     bail!("no desktop found: run this inside one, or start one with session.sh")
 }

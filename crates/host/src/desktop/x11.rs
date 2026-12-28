@@ -187,6 +187,11 @@ pub fn seems_locked() -> bool {
     taken().unwrap_or(false)
 }
 
+/// Turns the computer's screen black.
+pub fn hide_screen() -> Result<()> {
+    set_light(false).map(drop)
+}
+
 /// Undoes [`set_light`], also after a host that could not do it itself.
 pub fn show_screen() -> Result<()> {
     set_light(true).map(drop)
