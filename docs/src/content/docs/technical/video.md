@@ -40,7 +40,7 @@ A frame uses a still image if one of these applies:
 - At most 32 blocks changed.
 - At most one seventh of the screen changed, the network has enough bandwidth, and most of these blocks did not change in place in the previous frames. Videos and animations do that, and H.264 needs far less bandwidth for them. In the low-bandwidth mode, only the first rule applies.
 
-Images of up to 256 blocks have full color resolution (4:4:4), so text is sharp immediately. Larger images and the other modes use 4:2:0. Lossless updates later replace both.
+Images always have full color resolution (4:4:4). This keeps colored text sharp. It is also necessary: blocks next to each other in the image can come from different parts of the screen, and with 4:2:0, decoders would blend their colors. The JPEG quality is 90 at the default quality of 75. Lossless updates later replace the image.
 
 ## Moved areas
 

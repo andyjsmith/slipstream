@@ -3425,6 +3425,7 @@ dependencies = [
  "windows",
  "x11rb",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

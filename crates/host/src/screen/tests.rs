@@ -431,7 +431,7 @@ fn speed_of_a_dragged_window() {
         let c = Instant::now();
         let (mut data, _) = if keyframe || e.unchanged.contains(&0) { x.encode(&mut e.picture, &mut e.unchanged, keyframe).unwrap() } else { (vec![], false) };
         if !stills.is_empty() {
-            data.extend(crate::still::Still::new(e.bgra(), (w, h), &stills).unwrap().encode(crate::still::Look { quality: 80, full_color: true }).unwrap());
+            data.extend(crate::still::Still::new(e.bgra(), (w, h), &stills).unwrap().encode(90).unwrap());
             images += 1;
         }
         let d = Instant::now();

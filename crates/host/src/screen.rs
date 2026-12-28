@@ -178,7 +178,7 @@ impl Encoding {
             hot += usize::from(*c && *h >= HOT);
         }
         // What a block of an image takes, roughly.
-        const BYTES: usize = 40;
+        const BYTES: usize = 70;
         let most = if mode == Mode::LowBandwidth { FEW } else { changed.len() / 7 };
         !keyframe && n > 0 && (n <= FEW || n <= most && hot * 2 < n && n * BYTES < self.room.saturating_mul(3))
     }

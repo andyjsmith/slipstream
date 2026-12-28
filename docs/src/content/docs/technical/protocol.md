@@ -71,7 +71,7 @@ Each frame stream contains a `FrameHeader`, `video_len` bytes of video, `stills_
 
 **Changed blocks.** The frame is divided into 16×16 pixel blocks, in row order. `changed` contains run lengths as LEB128 integers, alternating between unchanged and changed blocks and starting with unchanged. The client must copy only the changed blocks from the decoded video. Other blocks may already contain lossless pixels, and after a move the video still shows their old content. Do not draw them from the video.
 
-**Still image.** A JPEG image with small changes. `stills` lists its blocks in the same format as `changed`, and no block is in both lists. The image contains these blocks one after the other, 64 in each row, without gaps. A block at the right or bottom edge of the screen can be smaller than 16×16. Its place in the image is still 16×16, and the rest is padding.
+**Still image.** A JPEG image with small changes. `stills` lists its blocks in the same format as `changed`, and no block is in both lists. The image contains these blocks one after the other, 64 in each row, without gaps. A block at the right or bottom edge of the screen can be smaller than 16×16. Its place in the image is still 16×16, and the rest is padding. The image must not use chroma subsampling, because decoders would blend the colors of unrelated blocks.
 
 **Lossless pixels.** Contains the pixels of all areas in `tiles`, in order, row by row, as 8-bit BGRA. In each row, the first pixel is stored unchanged. Each following pixel is stored as the bytewise difference (modulo 256) from its left neighbor. The data for all areas is compressed together with zstd.
 

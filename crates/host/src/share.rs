@@ -3,7 +3,7 @@ use crate::{
     devices::Microphone,
     codec::{CaptureSink, Captured, Encoder, EncoderSettings, Limit},
     native::{self, monotonic_us},
-    still::{Look, Still},
+    still::Still,
     screen::{that_fit, Encoding, Pace, Screen, Work},
     Args,
 };
@@ -642,14 +642,14 @@ fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtim
                 };
                 automatic = settings.bitrate_mbps == 0;
                 let still = if stills.is_empty() { None } else { Some(Still::new(enc.bgra(), size, &stills)?) };
-                // Text needs all of its colors. Larger changes are mostly pictures and shadows, and are made exact later.
-                let look = Look { quality: 30 + settings.quality.clamp(1, 100) / 3 * 2, full_color: settings.mode == Mode::Speed && still.as_ref().is_some_and(|s| s.blocks() <= 256) };
+                // 90 for the viewer's usual 75, where text looks about as good as in video.
+                let quality = 60 + settings.quality.clamp(1, 100) / 5 * 2;
                 let (host, tokio, took, bytes_per_second) = (host.clone(), rt.clone(), enc.prepared + t.elapsed(), bytes_per_second.max(1));
                 let finish = move |mut data: Vec<u8>| -> Result<()> {
                     let t = Instant::now();
                     let video_len = data.len() as u32;
                     if let Some(s) = &still {
-                        data.extend(s.encode(look)?);
+                        data.extend(s.encode(quality)?);
                     }
                     {
                         let mut s = host.stats.lock().unwrap();

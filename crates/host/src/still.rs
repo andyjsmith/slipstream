@@ -5,15 +5,6 @@ use anyhow::{Context, Result};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use slip_proto::tiles::{still_places, unpack_blocks, BLOCK};
 
-/// How a still image is made.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Look {
-    /// 1 to 100, as in JPEG.
-    pub quality: u8,
-    /// Every pixel has a color of its own. Better for text, and slower.
-    pub full_color: bool,
-}
-
 /// Blocks of a picture that go into one image.
 pub struct Still {
     bgra: Vec<u8>,
@@ -40,16 +31,36 @@ impl Still {
         Ok(Self { bgra: all, size })
     }
 
-    pub fn blocks(&self) -> u32 {
-        self.size.0 * self.size.1 / (BLOCK * BLOCK)
-    }
-
-    pub fn encode(&self, look: Look) -> Result<Vec<u8>> {
+    /// The quality is 1 to 100, as in JPEG.
+    pub fn encode(&self, quality: u8) -> Result<Vec<u8>> {
         let Self { bgra, size } = self;
         let mut out = Vec::with_capacity(bgra.len() / 16);
-        let mut e = Encoder::new(&mut out, look.quality);
-        e.set_sampling_factor(if look.full_color { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
+        let mut e = Encoder::new(&mut out, quality);
+        // Every pixel has a color of its own. With fewer colors than pixels, decoders blend those of neighbors, and in this
+        // image the neighbors come from elsewhere on the screen. That gave lines in wrong colors.
+        e.set_sampling_factor(SamplingFactor::F_1_1);
         e.encode(bgra, size.0 as u16, size.1 as u16, ColorType::Bgra).context("cannot make a still image")?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zune_jpeg::{zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions}, JpegDecoder};
+
+    #[test]
+    fn colors_stay_in_their_blocks() {
+        // Red above blue, and next to it in the image.
+        let (w, h) = (1024usize, 32usize);
+        let color = |x: usize, y: usize| if (x / 16 + y / 16) % 2 == 0 { [0, 0, 220, 255] } else { [220, 0, 0, 255] };
+        let bgra: Vec<u8> = (0..w * h).flat_map(|i| color(i % w, i / w)).collect();
+        let all = slip_proto::tiles::pack_blocks((0..w * h / 256).map(|_| true));
+        let data = Still::new(&bgra, (w, h), &all).unwrap().encode(90).unwrap();
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
+        let out = JpegDecoder::new_with_options(ZCursor::new(&data[..]), options).decode().unwrap();
+        assert_eq!(out.len(), bgra.len());
+        let worst = out.iter().zip(&bgra).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst < 12, "a color is off by {worst}");
     }
 }
