@@ -236,8 +236,9 @@ pub fn start(target: Target, shared: Arc<Shared>, sound: Arc<sound::Player>, emi
             None => {
                 if let Some(c) = &run.conn {
                     c.close(slip_net::close::DONE.into(), b"viewer closed");
-                    // Lets the goodbye reach the host, so it does not wait for a timeout.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    // Lets the goodbye reach the host, so it does not wait for a timeout. It is repeated for whatever the
+                    // host still sends, in case the first one gets lost.
+                    tokio::time::sleep(Duration::from_millis(120)).await;
                 }
             }
         }

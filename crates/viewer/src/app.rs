@@ -263,10 +263,10 @@ pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -
     }
     app.offer();
     events.run_app(&mut app)?;
+    // What follows takes a moment, and nobody should have to look at a frozen window.
+    app.panes.iter().for_each(|p| p.window.set_visible(false));
     if let Some(link) = app.link.take() {
-        let Link { task, .. } = link;
-        // Lets the goodbye reach the host.
-        let _ = rt.block_on(tokio::time::timeout(Duration::from_millis(500), task));
+        let _ = rt.block_on(tokio::time::timeout(Duration::from_millis(500), link.close()));
     }
     app.panes.drain(..).rev().for_each(Pane::close);
     app.failed.map_or(Ok(()), Err)
