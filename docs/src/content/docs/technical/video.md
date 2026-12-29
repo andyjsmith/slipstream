@@ -5,6 +5,10 @@ description: Video encoding, moved areas, lossless updates, frame pacing, bandwi
 
 ## Encoder
 
+The host encodes on the GPU if it has one with an H.264 encoder, and otherwise on the CPU. In the low-bandwidth mode, it always uses the CPU unless `--encoder gpu` is set, because x264 needs less bandwidth there.
+
+### On the CPU
+
 The host uses [x264](https://www.videolan.org/developers/x264.html) with the preset `ultrafast` and the tuning `zerolatency`. Encoding a 1080p frame takes about 2 ms on four cores.
 
 | Setting | Value | Reason |
@@ -15,8 +19,6 @@ The host uses [x264](https://www.videolan.org/developers/x264.html) with the pre
 | Rate control | CRF with a bitrate limit | Constant quality within the bandwidth limit. *Quality* 1 to 100 maps to CRF 40 to 10 |
 | B-frames, lookahead | None | Both add latency |
 | `mb_info` | One flag per 16×16 block | Lets x264 skip unchanged blocks |
-
-Only changed blocks are converted from BGRA to NV12. The conversion has AVX2 and SSE4.2 versions, selected at runtime, because many VMs do not expose AVX2.
 
 In the low-bandwidth mode, the host uses the preset `fast` with a motion search of 64 pixels in each direction (`umh`). Newer codecs were also tested, with real-time settings at 1080p and 60 FPS on four CPU threads:
 
@@ -31,9 +33,40 @@ These are the encoders alone, without the host's own handling of moved areas. Th
 
 On desktop content, x264 with a wide motion search needs about as little bandwidth as AV1, and often less. Every viewer and browser can decode it, usually in hardware. AV1 is better for films. The protocol supports adding it later.
 
+### On the GPU
+
+| GPU | Interface | Rate control |
+| --- | --- | --- |
+| NVIDIA, on Linux and Windows | NVENC, preset P3, ultra-low latency | Variable bitrate with a target quality |
+| Intel and AMD, on Linux | VA-API | Constant quality, chosen by the host for each frame |
+
+The driver libraries are loaded at runtime, so the host also starts on computers without them. If the GPU stops encoding, for example because its driver restarts, the host continues with x264.
+
+- With VA-API, a frame that is larger than the network allows is encoded again with lower quality, up to three times. That takes a few milliseconds, which is less than the network would need for the larger frame.
+- Some GPUs have two encoders. The host prefers the regular one. On an Intel Iris Plus G7, the low-power one needed twice the bandwidth for a dragged window, at the same speed and quality.
+- While the GPU encodes a frame, the host already prepares the next one.
+
+Full-screen video at 1080p and 60 FPS on a laptop with a Core i7-1065G7 and Fedora 44 KDE, over Wi-Fi:
+
+| Encoder | FPS | FPS with all CPU cores busy | CPU usage of the host |
+| --- | --- | --- | --- |
+| x264 | 60 | 36 | 113 % of a core |
+| VA-API | 60 | 47 | 56 % of a core |
+
+Windows 11 at 2560×1440 and 165 Hz on a Core i7-12700K with a GeForce RTX 4070 Ti SUPER, with a viewer on the same computer, at quality 90:
+
+| Encoder | FPS, scrolled page | FPS, full-screen animation |
+| --- | --- | --- |
+| x264 | 88 | 105 |
+| NVENC | 122 | 163 |
+
+### Color conversion
+
+Only changed blocks are converted from BGRA to NV12, on up to four cores. The conversion has AVX2 and SSE4.2 versions, selected at runtime, because many VMs do not expose AVX2.
+
 ## Still images
 
-x264 processes the whole frame each time, even if only a few blocks changed. Small changes are therefore sent as a JPEG image that contains only the changed blocks. It is created on another thread while the host prepares the next frame.
+Encoders process the whole frame each time, even if only a few blocks changed. Small changes are therefore sent as a JPEG image that contains only the changed blocks. It is created on another thread while the host prepares the next frame.
 
 A frame uses a still image if one of these applies:
 
@@ -81,7 +114,7 @@ With the **Automatic** setting, the host measures bandwidth from normal traffic 
 
 **Control.**
 
-- The encoder's bitrate limit is 80 % of the measured bandwidth, divided between active screens. x264 applies new limits without a restart.
+- The encoder's bitrate limit is 80 % of the measured bandwidth, divided between active screens. The encoders apply new limits without a restart.
 - If the limit is below 0.03 bits per pixel, the host reduces the frame rate, down to 10 FPS, to keep the image quality acceptable.
 - A single frame can exceed its share so that large changes stay sharp, within a latency limit.
 

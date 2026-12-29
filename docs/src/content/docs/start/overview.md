@@ -8,7 +8,7 @@ Slipstream is a remote desktop. It has two parts:
 - The **host** runs on the remote computer and shares its desktop.
 - The **viewer** runs on your local computer and displays it.
 
-Slipstream is designed for virtual machines and local networks. Capture and video encoding run on the CPU, so the host does not need a GPU.
+Slipstream is designed for virtual machines and local networks. The host does not need a GPU. If it has one, Slipstream uses it to encode video.
 
 ## When to use Slipstream
 
@@ -20,9 +20,8 @@ Slipstream is a good choice for:
 
 Slipstream is not the best choice for:
 
-- **Computers with a GPU.** Slipstream does not use the GPU to encode video. Software that does needs less CPU time and handles high resolutions and frame rates better.
-- **Game streaming.** Slipstream has no gamepad support and no HDR, and encoding takes CPU time away from the game.
-- **Full-screen video and 3D applications at high resolutions.** Every frame changes the whole screen, which is the most expensive case for a CPU encoder.
+- **Game streaming.** Slipstream has no gamepad support and no HDR, and every picture goes through the CPU, even if the GPU encodes it.
+- **Full-screen video and 3D applications at high resolutions without a GPU.** Every frame changes the whole screen, which is the most expensive case for a CPU encoder.
 
 For these, use software that is made for game streaming:
 
@@ -61,7 +60,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Printers and USB devices do not work with Windows hosts or Proxmox VM consoles, and microphones do not work with Windows hosts.
 - The [browser client](/slipstream/technical/web/) shares only text, and cannot send files.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
-- Video encoding uses the CPU only, even if the host has a GPU. See [When to use Slipstream](#when-to-use-slipstream).
+- On Windows, only NVIDIA GPUs are used for video encoding. With others, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).
 - Gamepads and HDR are not supported.
 - There is no relay or gateway. The viewer must be able to reach the host's UDP port directly, over the local network or a VPN.
 

@@ -1,20 +1,20 @@
 use crate::{
     desktop::{self, Desktop, Rate, ScreenMode},
     devices::Microphone,
-    codec::{CaptureSink, Captured, Encoder, EncoderSettings, Limit},
+    codec::{CaptureSink, Captured, Encoder, GpuEncoder, EncoderSettings, Gpu, Limit},
     native::{self, monotonic_us},
     still::Still,
     screen::{that_fit, Encoding, Pace, Screen, Work},
-    transfers, Args,
+    transfers, Args, EncodeOn,
 };
 use anyhow::{Context, Result};
 use slip_clipboard::Copied;
-use slip_net::{quinn::Connection, transfer::{self, Shelf}, Identity};
+use slip_net::{quinn::{Connection, ConnectionError}, transfer::{self, Shelf}, Identity};
 use slip_proto::{
     audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Mode, Offer, Opening, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
-    sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, watch};
@@ -102,6 +102,8 @@ struct Wanted {
 pub struct Host {
     screens: Vec<Arc<Screen>>,
     viewer: Mutex<Option<Viewer>>,
+    /// The last viewer ended the connection itself, so it is not coming back.
+    left: AtomicBool,
     next_viewer: AtomicU64,
     stats: Mutex<Stats>,
     info: Mutex<StreamInfo>,
@@ -405,6 +407,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
     let host = Arc::new(Host {
         screens,
         viewer: Mutex::new(None),
+        left: AtomicBool::new(false),
         next_viewer: AtomicU64::new(1),
         stats: Mutex::default(),
         info: Mutex::new(StreamInfo { max_fps: args.fps, codec: Codec::H264, max_screens: 1, host: host_name(), desktop: String::new() }),
@@ -484,7 +487,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         }
     }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let (mut last_captured, mut alone) = (0, 0);
+    let (mut last_captured, mut alone, mut resting) = (0, 0, false);
     loop {
         tokio::select! {
             Some(accepted) = viewers.recv() => {
@@ -520,20 +523,23 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 eprintln!("ready again");
             }
             _ = tick.tick() => {
-                {
+                let given_up = {
                     let viewer = host.viewer();
                     alone = if viewer.is_some() { 0 } else { alone + 1 };
-                    if cfg!(windows) && alone == 15 {
+                    resting &= alone > 0;
+                    // A connection that breaks gets the time to come back.
+                    let given_up = alone > if host.left.load(Relaxed) { 1 } else { 15 };
+                    if cfg!(windows) && given_up && !std::mem::replace(&mut resting, true) {
                         // While no new viewer can get in between. No screens means that the desktop is not needed.
                         let rate = Rate { fps: 60, low_cpu: false };
                         let _ = host.mode.lock().unwrap_or_else(|e| e.into_inner()).send(Wanted { screens: vec![], rate });
                     }
-                }
+                    given_up
+                };
                 if alone > 30 && host.args.is_served_machine() {
                     return Ok(());
                 }
-                // A connection that breaks gets the time to come back.
-                if alone > 15 && host.args.borrowed().is_some() {
+                if given_up && host.args.borrowed().is_some() {
                     return give_back(&host, "").await;
                 }
                 let captured = host.screens.iter().map(|s| s.captured()).sum::<u64>();
@@ -613,9 +619,124 @@ async fn told_to_stop(args: &Args) {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// What sends a frame on its way once it is encoded: the picture, and whether it is a keyframe.
+type Finish = Box<dyn FnOnce(Vec<u8>, bool) -> Result<()> + Send>;
+
+struct Job {
+    slot: usize,
+    viewer: u64,
+    seq: u64,
+    keyframe: bool,
+    limit: Limit,
+    finish: Finish,
+}
+
+/// Encodes on a graphics card, with a thread that waits for it. Meanwhile the next picture can be prepared.
+struct Line {
+    gpu: Gpu,
+    encoder: Arc<GpuEncoder>,
+    /// `None` only while this ends.
+    jobs: Option<std::sync::mpsc::Sender<Job>>,
+    free: std::sync::mpsc::Receiver<usize>,
+    unused: Vec<usize>,
+    failed: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Line {
+    fn new(host: &Arc<Host>, screen: usize, gpu: Gpu, encoder: GpuEncoder) -> Result<Self> {
+        let (jobs, todo) = std::sync::mpsc::channel::<Job>();
+        let (give, free) = std::sync::mpsc::channel();
+        let (encoder, failed) = (Arc::new(encoder), Arc::new(AtomicBool::new(false)));
+        let (card, bad, host) = (encoder.clone(), failed.clone(), host.clone());
+        let thread = std::thread::Builder::new().name(format!("encode {screen} wait")).spawn(move || {
+            for job in todo {
+                // What follows a lost picture builds on it.
+                if !bad.load(Relaxed) {
+                    match card.encode(job.slot, job.keyframe, job.limit) {
+                        Ok((data, keyframe)) => {
+                            let _ = give.send(job.slot);
+                            if let Err(e) = (job.finish)(data, keyframe) {
+                                eprintln!("{e:#}");
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            eprintln!("{e:#}");
+                            bad.store(true, Relaxed);
+                        }
+                    }
+                }
+                let _ = give.send(job.slot);
+                // It will never arrive, and must not be waited for.
+                host.screens[screen].ack(job.viewer, job.seq);
+                host.screens[screen].request_keyframe(job.viewer);
+            }
+        })?;
+        Ok(Self { gpu, encoder, jobs: Some(jobs), free, unused: (0..GpuEncoder::SLOTS).collect(), failed, thread: Some(thread) })
+    }
+
+    /// Room for a picture. With `alone`, only once nothing else is on its way.
+    fn slot(&mut self, alone: bool) -> Result<usize> {
+        self.unused.extend(self.free.try_iter());
+        while self.unused.len() < if alone { GpuEncoder::SLOTS } else { 1 } {
+            self.unused.push(self.free.recv().context("the graphics card's thread is gone")?);
+        }
+        Ok(self.unused.remove(0))
+    }
+
+    fn put(&self, job: Job) -> Result<()> {
+        self.jobs.as_ref().and_then(|j| j.send(job).ok()).context("the graphics card's thread is gone")
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        // It ends when there is nothing left to do.
+        self.jobs = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+enum AnyEncoder {
+    Processor(Encoder),
+    Card(Line),
+}
+
+/// On a graphics card if there is one that works, otherwise on the processor. Remembers those that do not.
+fn new_encoder(host: &Arc<Host>, screen: usize, broken: &mut Vec<(Gpu, (usize, usize))>, size: (usize, usize), s: &EncoderSettings, limit: Limit) -> Result<AnyEncoder> {
+    let on = host.args.encoder;
+    // With time for it, x264 makes smaller pictures than graphics cards do.
+    if on == EncodeOn::Gpu || on == EncodeOn::Auto && !s.thorough {
+        for gpu in Gpu::ALL {
+            if broken.contains(&(gpu, size)) {
+                continue;
+            }
+            match GpuEncoder::new(gpu, size.0, size.1, s, limit) {
+                Ok(e) => {
+                    eprintln!("encoding on the graphics card: {}", e.name());
+                    return Ok(AnyEncoder::Card(Line::new(host, screen, gpu, e)?));
+                }
+                Err(e) => {
+                    if on == EncodeOn::Gpu {
+                        eprintln!("cannot encode with {gpu:?}: {e:#}");
+                    }
+                    broken.push((gpu, size));
+                }
+            }
+        }
+    }
+    eprintln!("encoding on the processor");
+    Ok(AnyEncoder::Processor(Encoder::new(size.0, size.1, s, limit)?))
+}
+
 fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtime::Handle) -> Result<()> {
     let mut enc = Encoding::new();
-    let mut encoder: Option<(Encoder, (usize, usize), EncoderSettings)> = None;
+    let mut encoder: Option<(AnyEncoder, (usize, usize), EncoderSettings)> = None;
+    // Graphics cards that failed at this size.
+    let mut broken: Vec<(Gpu, (usize, usize))> = vec![];
     let mut packer = Packer::new()?;
     let source = &host.screens[screen];
     let (index, screen) = (screen, screen as u8);
@@ -624,6 +745,12 @@ fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtim
     let mut bytes_per_second = 0u64;
     let mut automatic = false;
     loop {
+        // On a slow network, how large the last picture is decides when to take the next.
+        let slow = automatic && bytes_per_second < 12_500_000;
+        let slot = match &mut encoder {
+            Some((AnyEncoder::Card(line), ..)) => Some(line.slot(slow)?),
+            _ => None,
+        };
         let work = source.next(&mut enc);
         let (width, height) = (enc.picture.width as u32, enc.picture.height as u32);
         match work {
@@ -639,29 +766,32 @@ fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtim
                 if changed_much {
                     limit = new;
                 }
+                if let Some((AnyEncoder::Card(line), ..)) = &encoder {
+                    if line.failed.load(Relaxed) {
+                        // Drivers restart, and cards go away. The processor is always there.
+                        eprintln!("the graphics card stopped encoding");
+                        broken.push((line.gpu, size));
+                        encoder = None;
+                    }
+                }
+                let mut slot = slot;
                 if encoder.as_ref().is_none_or(|(_, s, w)| (*s, *w) != (size, wanted)) {
                     // Dropped first, so there are never two sets of encoder threads.
                     drop(encoder.take());
-                    encoder = Some((Encoder::new(size.0, size.1, &wanted, limit)?, size, wanted));
+                    let mut new = new_encoder(host, index, &mut broken, size, &wanted, limit)?;
+                    slot = if let AnyEncoder::Card(line) = &mut new { Some(line.slot(false)?) } else { None };
+                    encoder = Some((new, size, wanted));
                     if !keyframe {
                         (keyframe, changed, moves, stills) = (true, enc.whole(), vec![], vec![]);
                     }
                 }
-                let (x, ..) = encoder.as_mut().expect("just made");
-                x.limit(limit)?;
-                // Often nothing is left to encode after a move.
-                let (data, keyframe) = if keyframe || enc.unchanged.contains(&0) {
-                    x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?
-                } else {
-                    (vec![], false)
-                };
                 automatic = settings.bitrate_mbps == 0;
                 let still = if stills.is_empty() { None } else { Some(Still::new(enc.bgra(), size, &stills)?) };
                 // 90 for the viewer's usual 75, where text looks about as good as in video.
                 let quality = 60 + settings.quality.clamp(1, 100) / 5 * 2;
-                let (host, tokio, took, bytes_per_second) = (host.clone(), rt.clone(), enc.prepared + t.elapsed(), bytes_per_second.max(1));
-                let finish = move |mut data: Vec<u8>| -> Result<()> {
-                    let t = Instant::now();
+                let (sender, tokio, prepared, bytes_per_second) = (host.clone(), rt.clone(), enc.prepared, bytes_per_second.max(1));
+                let finish: Finish = Box::new(move |mut data: Vec<u8>, keyframe| {
+                    let host = sender;
                     let video_len = data.len() as u32;
                     if let Some(s) = &still {
                         data.extend(s.encode(quality)?);
@@ -670,7 +800,7 @@ fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtim
                         let mut s = host.stats.lock().unwrap();
                         s.frames += 1;
                         s.bytes += data.len();
-                        s.encode_ms.push((took + t.elapsed()).as_secs_f32() * 1e3);
+                        s.encode_ms.push((prepared + t.elapsed()).as_secs_f32() * 1e3);
                     }
                     host.screens[index].sent(viewer, false, Duration::from_micros(data.len() as u64 * 1_000_000 / bytes_per_second), automatic);
                     let host_us = monotonic_us().saturating_sub(pts_us).min(u32::MAX.into()) as u32;
@@ -680,15 +810,34 @@ fn encode_loop(host: &Arc<Host>, screen: usize, threads: u32, rt: &tokio::runtim
                     };
                     host.send(&tokio, viewer, header, data);
                     Ok(())
-                };
-                if data.is_empty() {
-                    // Meanwhile the next picture can be prepared. Viewers put them in order.
-                    rt.spawn_blocking(move || if let Err(e) = finish(data) { eprintln!("{e:#}") });
-                } else {
-                    finish(data)?;
+                });
+                let empty = !keyframe && !enc.unchanged.contains(&0);
+                if let (Some((AnyEncoder::Card(line), ..)), Some(slot), true) = (&mut encoder, slot, empty) {
+                    line.unused.push(slot);
+                }
+                match &mut encoder.as_mut().expect("just made").0 {
+                    // Often nothing is left to encode after a move. Meanwhile the next picture can be prepared. Viewers put
+                    // them in order.
+                    _ if empty => drop(rt.spawn_blocking(move || if let Err(e) = finish(vec![], false) { eprintln!("{e:#}") })),
+                    AnyEncoder::Processor(x) => {
+                        x.limit(limit)?;
+                        let (data, keyframe) = x.encode(&mut enc.picture, &mut enc.unchanged, keyframe)?;
+                        finish(data, keyframe)?;
+                    }
+                    AnyEncoder::Card(line) => {
+                        let slot = slot.context("no room on the graphics card")?;
+                        if let Err(e) = line.encoder.upload(slot, &enc.picture, &enc.unchanged) {
+                            eprintln!("{e:#}");
+                            line.failed.store(true, Relaxed);
+                        }
+                        line.put(Job { slot, viewer, seq, keyframe, limit, finish })?;
+                    }
                 }
             }
             Work::Exact { viewer, seq, mut tiles } => {
+                if let (Some((AnyEncoder::Card(line), ..)), Some(slot)) = (&mut encoder, slot) {
+                    line.unused.push(slot);
+                }
                 let per_second = if bytes_per_second == 0 { 12_500_000 } else { bytes_per_second };
                 // A fortieth of a second, so that video never waits long.
                 let most = (per_second as usize / 40).clamp(6 << 10, 96 << 10);
@@ -1000,6 +1149,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut current = host.viewer();
     if current.as_ref().is_some_and(|v| v.id == viewer) {
         *current = None;
+        host.left.store(matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(_))), Relaxed);
         host.microphone.offer(false);
         host.send_input(ClientMsg::ReleaseAll);
     }

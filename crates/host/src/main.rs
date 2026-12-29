@@ -70,6 +70,9 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, default_value = "Document")]
     print_title: String,
+    /// Where to encode video
+    #[arg(long, value_enum, default_value_t = EncodeOn::Auto)]
+    encoder: EncodeOn,
     /// Encoder threads; by default one less than the CPU count, at most 4
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=16))]
     threads: Option<u32>,
@@ -105,7 +108,7 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long, hide = true)]
     at_screen: bool,
-    /// When to use the computer's own monitors again and lock it, 15 seconds after the viewer left. Only for the service
+    /// When to use the computer's own monitors again and lock it, after the viewer left. Only for the service
     #[cfg(windows)]
     #[arg(long, value_enum, default_value_t = LocalMonitors::Auto)]
     local_monitors: LocalMonitors,
@@ -162,6 +165,16 @@ pub struct Args {
     stats: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum EncodeOn {
+    /// On a graphics card if there is one that can, otherwise on the processor
+    Auto,
+    /// The same, also when the viewer wants to save bandwidth, where the processor needs less of it
+    Gpu,
+    /// On the processor, with x264
+    Cpu,
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum LocalDesktop {
@@ -190,6 +203,7 @@ impl Args {
     fn passed_on(&self) -> Vec<String> {
         let mut all = vec![format!("--fps={}", self.fps), format!("--bitrate-mbps={}", self.bitrate_mbps), format!("--max-in-flight={}", self.max_in_flight)];
         all.extend(self.threads.map(|t| format!("--threads={t}")));
+        all.extend(clap::ValueEnum::to_possible_value(&self.encoder).map(|e| format!("--encoder={}", e.get_name())));
         let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.no_files, "--no-files"), (self.stats, "--stats"),
             (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer")];
         all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));

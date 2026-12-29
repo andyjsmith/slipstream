@@ -48,7 +48,7 @@ You can also connect with a **pairing key**, which gives full access to the cons
 The virtual display driver adds up to four software screens of any size. It is much faster than the emulated graphics cards in VMs.
 
 :::note[Physical monitors]
-Physical monitors are off while a viewer is connected. When you disconnect, the host waits 15 seconds in case you reconnect. It then locks Windows and turns the monitors back on. The next viewer sees the lock screen and has to sign in there.
+Physical monitors are off while a viewer is connected. When you close the viewer, the host locks Windows and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The next viewer sees the lock screen and has to sign in there.
 
 VMs have no physical monitors. The VM's console, such as the one in Proxmox, shows the desktop until the first viewer connects. After that it stays dark, and the session stays unlocked for the next viewer. To change either behavior, use the service option [`--local-monitors`](/slipstream/host/options/).
 :::

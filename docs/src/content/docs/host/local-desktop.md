@@ -14,7 +14,7 @@ When you connect:
 3. It turns off the computer's monitors and blocks its keyboards and mice.
 4. It resizes the desktop to match the viewer.
 
-When you disconnect, the host waits 15 seconds in case you reconnect. It then locks the session and turns the monitors back on. The session is also locked if the host stops or crashes.
+When you close the viewer, the host locks the session and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The session is also locked if the host stops or crashes.
 
 To take the session back at the computer, press **Ctrl+Alt+Del** on its keyboard. The remote connection ends, the session is locked, and you can log in as usual.
 
@@ -39,7 +39,7 @@ The session must be active on the screen. Sessions in the background, for exampl
 The monitors turn off before the session is unlocked. GNOME can still send a single picture of the desktop to the monitor when you connect. In our test it lasted 40 ms, and most monitors need longer than that to turn on. To rule it out, use `--local-desktop=ignore`.
 :::
 
-This feature has only been tested in virtual machines, not with physical monitors and GPUs.
+With a physical monitor and a GPU, this feature has only been tested on a laptop with Fedora 44 KDE. All other tests ran in virtual machines.
 
 ## Configuration
 

@@ -18,7 +18,7 @@ case ${1:?deb or rpm} in
     export DEBIAN_FRONTEND=noninteractive
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends build-essential ca-certificates curl git nasm pkg-config libclang-dev \
-      libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev dpkg-dev >/dev/null
+      libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libva-dev dpkg-dev >/dev/null
     command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal; . "${CARGO_HOME:-$HOME/.cargo}/env"; }
     x264
     cargo install -q --locked cargo-deb
@@ -31,7 +31,7 @@ case ${1:?deb or rpm} in
     # Some mirrors nearly stand still. Slow ones are left, and what hangs all the same is started again.
     for n in 1 2 3; do
       timeout 420 dnf -y -q --setopt=minrate=300k --setopt=timeout=10 --setopt=max_parallel_downloads=10 --setopt=install_weak_deps=False \
-        install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel libxkbcommon-devel rpm-build git-core nasm make diffutils && break
+        install rust cargo gcc clang-devel pkgconf-pkg-config pipewire-devel libxkbcommon-devel libva-devel rpm-build git-core nasm make diffutils && break
       [ $n -lt 3 ]
     done
     x264

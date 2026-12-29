@@ -191,7 +191,7 @@ fn encodes_a_keyframe_then_a_small_update() {
 fn colors_match_bt709() {
     let mut p = Picture::black(16, 16);
     for (bgr, want) in [([255, 255, 255], [235, 128, 128]), ([0, 0, 0], [16, 128, 128]), ([0, 0, 255], [63, 102, 240]), ([255, 0, 0], [32, 240, 118])] {
-        p.convert(&[bgr[0], bgr[1], bgr[2], 255].repeat(256), (0, 1), 0);
+        p.convert(&[bgr[0], bgr[1], bgr[2], 255].repeat(256), &[true]);
         for (got, want) in p.first_pixel().iter().zip(want) {
             assert!(got.abs_diff(want) <= 1, "{bgr:?}: {got} vs {want}");
         }
@@ -225,7 +225,7 @@ fn the_limit_changes_without_a_new_start() {
         let mut bytes = 0;
         for _ in 0..30 {
             let px: Vec<u8> = (0..w * h * 4).map(|_| { noise = noise.wrapping_mul(1664525).wrapping_add(1013904223); (noise >> 26) as u8 + 90 }).collect();
-            (0..h / 16).for_each(|row| p.convert(&px, (0, w / 16), row));
+            p.convert(&px, &vec![true; w / 16 * h.div_ceil(16)]);
             let (data, key) = x.encode(&mut p, &mut vec![0; w * h / 256], false).unwrap();
             (bytes, keys) = (bytes + data.len(), keys + u32::from(key));
         }
@@ -316,6 +316,8 @@ fn a_scrolled_page_is_moved_and_stays_exact() {
     // The new rows at the bottom come as a still image, and only they need exact pixels later.
     let new = tiles::unpack_blocks(&stills, w as u32, h as u32).unwrap();
     assert!(changed.is_empty() && new.iter().all(|t| t.y >= 416) && new.len() == 4);
+    let settled = std::mem::take(&mut e.settled);
+    s.lock().settle(&e, &settled);
     assert_eq!(s.lock().blocks.iter().filter(|b| !b.exact).count(), 4 * 40);
     let all = e.whole();
     assert!(tiles::unpack_blocks(&all, w as u32, h as u32).unwrap().len() == 30 && !e.unchanged.contains(&1));

@@ -11,7 +11,8 @@ On Linux, set service options with `SLIP_OPTIONS` in `/etc/default/slip-host`. O
 | --- | --- | --- |
 | `--fps N` | 240 | Maximum frame rate, 1 to 240 |
 | `--bitrate-mbps N` | 500 | Maximum bandwidth, 1 to 2000 |
-| `--threads N` | CPUs − 1, up to 4 | Encoder threads per screen, 1 to 16. Values above 4 reduce quality with little speed gain |
+| `--encoder auto\|gpu\|cpu` | `auto` | Where to [encode video](/slipstream/technical/video/#encoder). `auto` uses the GPU if possible, except in the low-bandwidth mode. `gpu` includes that mode. `cpu` always uses x264 |
+| `--threads N` | CPUs − 1, up to 4 | Threads per screen for encoding on the CPU, 1 to 16. Values above 4 reduce quality with little speed gain |
 | `--max-in-flight N` | 4 | Maximum number of unacknowledged frames |
 | `--fixed-size` | off | Do not resize the desktop to match the viewer |
 | `--no-audio` | off | Disable audio |

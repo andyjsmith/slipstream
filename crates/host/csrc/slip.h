@@ -65,3 +65,16 @@ int slip_encoder_limit(struct slip_encoder *, int max_kbps, int buffer_kbit);
 int slip_encoder_encode(struct slip_encoder *, uint8_t *y, uint8_t *uv, int pitch, uint8_t *unchanged,
 		      int force_keyframe, const uint8_t **out, int *is_keyframe);
 void slip_encoder_free(struct slip_encoder *);
+
+/* The same on a graphics card. kind 0 is VA-API, 1 is NVENC. why has room for 200 bytes, and says what is wrong. */
+struct slip_gpu;
+struct slip_gpu *slip_gpu_new(int kind, const struct slip_encoder_config *, char *why);
+const char *slip_gpu_name(const struct slip_gpu *);
+/* Copies a picture to the card. unchanged is as above, compared to the last upload. There is room for SLIP_GPU_SLOTS
+ * pictures, so that one thread can upload the next while another encodes. */
+#define SLIP_GPU_SLOTS 2
+int slip_gpu_upload(struct slip_gpu *, int slot, const uint8_t *y, const uint8_t *uv, int pitch, const uint8_t *unchanged);
+/* Encodes what was uploaded there. */
+int slip_gpu_encode(struct slip_gpu *, int slot, int force_keyframe, const uint8_t **out, int *is_keyframe);
+int slip_gpu_limit(struct slip_gpu *, int max_kbps, int buffer_kbit);
+void slip_gpu_free(struct slip_gpu *);

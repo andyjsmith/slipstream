@@ -5,7 +5,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=X264_DIR");
     let mut build = cc::Build::new();
     // The color conversion relies on the compiler to vectorize it, which GCC does fully only at level 3.
-    build.file("csrc/encode.c").opt_level(3).flag_if_supported("-Wno-missing-field-initializers").flag_if_supported("-Wno-unused-parameter");
+    build.files(["csrc/encode.c", "csrc/gpu.c", "csrc/nvenc.c"]).opt_level(3).flag_if_supported("-Wno-missing-field-initializers").flag_if_supported("-Wno-unused-parameter");
     let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
     let find = |build: &mut cc::Build, lib: &str| {
         build.includes(pkg_config::probe_library(lib).unwrap_or_else(|e| panic!("{e}")).include_paths);
@@ -19,8 +19,9 @@ fn main() {
         None => find(&mut build, "x264"),
     }
     if linux {
-        build.files(["csrc/capture.c", "csrc/audio.c"]).define("_GNU_SOURCE", None);
+        build.files(["csrc/capture.c", "csrc/audio.c", "csrc/vaapi.c"]).define("_GNU_SOURCE", None);
         find(&mut build, "libpipewire-0.3");
+        find(&mut build, "libva");
     }
     build.compile("slipnative");
     // The static library above needs these after it on the link line.

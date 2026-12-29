@@ -1,7 +1,7 @@
-//! The encoder side shared by all systems: captured pictures, color conversion and x264.
+//! The encoder side shared by all systems: captured pictures, color conversion, x264, and encoders on graphics cards.
 
 use anyhow::{ensure, Context, Result};
-use std::{ffi::c_int, ptr::NonNull};
+use std::{ffi::{c_char, c_int, CStr}, ptr::NonNull, sync::{Mutex, MutexGuard}};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +25,7 @@ struct EncoderConfig {
 }
 
 enum RawEncoder {}
+enum RawGpu {}
 
 extern "C" {
     #[allow(clippy::too_many_arguments)]
@@ -37,6 +38,12 @@ extern "C" {
     ) -> c_int;
     fn slip_encoder_limit(e: *mut RawEncoder, max_kbps: c_int, buffer_kbit: c_int) -> c_int;
     fn slip_encoder_free(e: *mut RawEncoder);
+    fn slip_gpu_new(kind: c_int, cfg: *const EncoderConfig, why: *mut c_char) -> *mut RawGpu;
+    fn slip_gpu_name(g: *const RawGpu) -> *const c_char;
+    fn slip_gpu_upload(g: *mut RawGpu, slot: c_int, y: *const u8, uv: *const u8, pitch: c_int, unchanged: *const u8) -> c_int;
+    fn slip_gpu_encode(g: *mut RawGpu, slot: c_int, force: c_int, out: *mut *const u8, key: *mut c_int) -> c_int;
+    fn slip_gpu_limit(g: *mut RawGpu, max_kbps: c_int, buffer_kbit: c_int) -> c_int;
+    fn slip_gpu_free(g: *mut RawGpu);
 }
 
 /// One captured picture, borrowed for the length of the callback.
@@ -85,20 +92,49 @@ impl Picture {
         (self.pitch / 16, self.y.len() / self.pitch / 16)
     }
 
-    /// Converts blocks `x0..x1` of block row `row` from a tightly packed BGRA picture of the same size.
-    pub fn convert(&mut self, bgra: &[u8], (x0, x1): (usize, usize), row: usize) {
+    /// Converts these blocks from a tightly packed BGRA picture of the same size, on several cores if there are many.
+    pub fn convert(&mut self, bgra: &[u8], blocks: &[bool]) {
         assert!(bgra.len() >= self.width * self.height * 4);
-        let (x, y) = (x0 * 16, row * 16);
-        let (w, h) = ((x1 * 16).min(self.width & !1), (y + 16).min(self.height & !1));
-        if x >= w || y >= h {
-            return;
-        }
-        // SAFETY: the area is inside both pictures, as checked above.
-        unsafe {
-            slip_bgra_to_nv12(
-                bgra.as_ptr(), (self.width * 4) as c_int, self.y.as_mut_ptr(), self.uv.as_mut_ptr(), self.pitch as c_int,
-                x as c_int, y as c_int, (w - x) as c_int, (h - y) as c_int,
-            );
+        let (bw, bh) = self.blocks();
+        assert_eq!(blocks.len(), bw * bh);
+        /// It takes one core about half a millisecond for these. Less is not worth waking others for.
+        const EACH: usize = 2500;
+        static CORES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).clamp(1, 4));
+        let parts = (blocks.iter().filter(|c| **c).count() / EACH).clamp(1, *CORES);
+        let rows = bh.div_ceil(parts).max(1);
+        let (width, height, pitch) = (self.width, self.height, self.pitch);
+        let mut all = self.y.chunks_mut(rows * 16 * pitch).zip(self.uv.chunks_mut(rows * 8 * pitch)).zip(blocks.chunks(rows * bw)).enumerate().map(|(i, ((y, uv), blocks))| {
+            let top = i * rows * 16;
+            move || convert_rows(&bgra[top.min(height) * width * 4..], (width, height.saturating_sub(top)), y, uv, pitch, blocks)
+        });
+        let first = all.next();
+        std::thread::scope(|s| {
+            all.for_each(|part| drop(s.spawn(part)));
+            if let Some(mut part) = first {
+                part();
+            }
+        });
+    }
+}
+
+/// Converts these blocks of a picture, or of a part of one that has whole rows of blocks.
+fn convert_rows(bgra: &[u8], (width, height): (usize, usize), y: &mut [u8], uv: &mut [u8], pitch: usize, blocks: &[bool]) {
+    for (row, blocks) in blocks.chunks(pitch / 16).enumerate() {
+        let top = row * 16;
+        let bottom = (top + 16).min(height & !1);
+        for (x0, x1) in crate::screen::runs(blocks) {
+            let (x, end) = (x0 * 16, (x1 * 16).min(width & !1));
+            if x >= end || top >= bottom {
+                continue;
+            }
+            assert!(bgra.len() >= width * bottom * 4 && y.len() >= pitch * bottom && uv.len() >= pitch * bottom / 2);
+            // SAFETY: the area is inside both pictures, as checked above.
+            unsafe {
+                slip_bgra_to_nv12(
+                    bgra.as_ptr(), (width * 4) as c_int, y.as_mut_ptr(), uv.as_mut_ptr(), pitch as c_int,
+                    x as c_int, top as c_int, (end - x) as c_int, (bottom - top) as c_int,
+                );
+            }
         }
     }
 }
@@ -126,6 +162,21 @@ impl Limit {
     }
 }
 
+/// Where pictures are encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Gpu {
+    /// Intel and AMD on Linux
+    VaApi = 0,
+    /// NVIDIA
+    Nvenc = 1,
+}
+
+impl Gpu {
+    pub const ALL: [Self; 2] = [Self::Nvenc, Self::VaApi];
+}
+
+/// x264, on the processor.
 pub struct Encoder {
     raw: NonNull<RawEncoder>,
     size: (usize, usize),
@@ -137,30 +188,21 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub fn new(width: usize, height: usize, s: &EncoderSettings, limit: Limit) -> Result<Self> {
-        let (max_kbps, buffer_kbit) = limit.raw(s.fps);
-        let cfg = EncoderConfig {
-            width: width as c_int,
-            height: height as c_int,
-            fps: s.fps as c_int,
-            threads: s.threads as c_int,
-            max_kbps,
-            buffer_kbit,
-            thorough: s.thorough.into(),
-            quality: s.quality,
-        };
         // SAFETY: plain configuration, copied by the callee.
-        let raw = NonNull::new(unsafe { slip_encoder_new(&cfg) }).context("x264 rejected the settings")?;
+        let raw = NonNull::new(unsafe { slip_encoder_new(&config(width, height, s, limit)) }).context("x264 rejected the settings")?;
         Ok(Self { raw, size: (width, height), fps: s.fps })
     }
 
     pub fn limit(&mut self, limit: Limit) -> Result<()> {
         let (kbps, buffer) = limit.raw(self.fps);
         // SAFETY: the encoder is ours, and nothing else uses it now.
-        ensure!(unsafe { slip_encoder_limit(self.raw.as_ptr(), kbps, buffer) } == 0, "x264 rejected {kbps} kbps");
+        let r = unsafe { slip_encoder_limit(self.raw.as_ptr(), kbps, buffer) };
+        ensure!(r == 0, "the encoder rejected {kbps} kbps ({r})");
         Ok(())
     }
 
     /// `unchanged` has one byte per block, 1 where the picture equals the previous one.
+    /// Returns the encoded picture and whether it is a keyframe.
     pub fn encode(&mut self, p: &mut Picture, unchanged: &mut [u8], keyframe: bool) -> Result<(Vec<u8>, bool)> {
         let (bw, bh) = p.blocks();
         ensure!(self.size == (p.width, p.height) && unchanged.len() == bw * bh, "picture does not match the encoder");
@@ -168,10 +210,9 @@ impl Encoder {
         // SAFETY: the sizes were checked, and the output is copied before the next call.
         unsafe {
             let n = slip_encoder_encode(
-                self.raw.as_ptr(), p.y.as_mut_ptr(), p.uv.as_mut_ptr(), p.pitch as c_int, unchanged.as_mut_ptr(),
-                keyframe as c_int, &mut out, &mut key,
+                self.raw.as_ptr(), p.y.as_mut_ptr(), p.uv.as_mut_ptr(), p.pitch as c_int, unchanged.as_mut_ptr(), keyframe as c_int, &mut out, &mut key,
             );
-            ensure!(n > 0, "x264 failed to encode ({n})");
+            ensure!(n > 0, "x264 failed ({n})");
             Ok((std::slice::from_raw_parts(out, n as usize).to_vec(), key != 0))
         }
     }
@@ -179,7 +220,94 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: created by slip_encoder_new and freed once.
+        // SAFETY: created by the matching function and freed once.
         unsafe { slip_encoder_free(self.raw.as_ptr()) }
     }
 }
+
+/// An encoder on a graphics card. It has room for a few pictures, so that one can be prepared while it encodes another.
+pub struct GpuEncoder {
+    raw: NonNull<RawGpu>,
+    size: (usize, usize),
+    fps: u32,
+    uploading: Mutex<()>,
+    encoding: Mutex<()>,
+    slots: [Mutex<()>; Self::SLOTS],
+}
+
+// SAFETY: one thread may upload to a slot while another encodes from a different one, and the locks see to that.
+unsafe impl Send for GpuEncoder {}
+// SAFETY: as above.
+unsafe impl Sync for GpuEncoder {}
+
+impl GpuEncoder {
+    pub const SLOTS: usize = 2;
+
+    /// The error says why that is not possible.
+    pub fn new(gpu: Gpu, width: usize, height: usize, s: &EncoderSettings, limit: Limit) -> Result<Self> {
+        let mut why = [0 as c_char; 200];
+        // SAFETY: plain configuration, copied by the callee. The text has the size that it expects, and it ends it.
+        let raw = unsafe { slip_gpu_new(gpu as c_int, &config(width, height, s, limit), why.as_mut_ptr()) };
+        // SAFETY: as above.
+        let raw = NonNull::new(raw).with_context(|| unsafe { CStr::from_ptr(why.as_ptr()) }.to_string_lossy().into_owned())?;
+        Ok(Self { raw, size: (width, height), fps: s.fps, uploading: Default::default(), encoding: Default::default(), slots: Default::default() })
+    }
+
+    pub fn name(&self) -> String {
+        // SAFETY: the name lives as long as the encoder.
+        unsafe { CStr::from_ptr(slip_gpu_name(self.raw.as_ptr())) }.to_string_lossy().into_owned()
+    }
+
+    /// `unchanged` has one byte per block, 1 where the picture equals the last one that was uploaded.
+    pub fn upload(&self, slot: usize, p: &Picture, unchanged: &[u8]) -> Result<()> {
+        let (bw, bh) = p.blocks();
+        ensure!(self.size == (p.width, p.height) && unchanged.len() == bw * bh, "picture does not match the encoder");
+        let _held = (hold(&self.uploading), hold(&self.slots[slot]));
+        // SAFETY: the sizes were checked, and nothing else uses the slot.
+        let r = unsafe { slip_gpu_upload(self.raw.as_ptr(), slot as c_int, p.y.as_ptr(), p.uv.as_ptr(), p.pitch as c_int, unchanged.as_ptr()) };
+        ensure!(r == 0, "the graphics card took no picture ({r})");
+        Ok(())
+    }
+
+    /// Encodes what was uploaded there. Returns the encoded picture and whether it is a keyframe.
+    pub fn encode(&self, slot: usize, keyframe: bool, limit: Limit) -> Result<(Vec<u8>, bool)> {
+        let _held = (hold(&self.encoding), hold(&self.slots[slot]));
+        let ((kbps, buffer), mut out, mut key) = (limit.raw(self.fps), std::ptr::null(), 0);
+        // SAFETY: nothing else encodes or uses the slot, and the output is copied before the next call.
+        unsafe {
+            let r = slip_gpu_limit(self.raw.as_ptr(), kbps, buffer);
+            ensure!(r == 0, "the graphics card rejected {kbps} kbps ({r})");
+            let n = slip_gpu_encode(self.raw.as_ptr(), slot as c_int, keyframe as c_int, &mut out, &mut key);
+            ensure!(n > 0, "the graphics card failed to encode ({n})");
+            Ok((std::slice::from_raw_parts(out, n as usize).to_vec(), key != 0))
+        }
+    }
+}
+
+impl Drop for GpuEncoder {
+    fn drop(&mut self) {
+        // SAFETY: created by the matching function and freed once.
+        unsafe { slip_gpu_free(self.raw.as_ptr()) }
+    }
+}
+
+fn hold(m: &Mutex<()>) -> MutexGuard<'_, ()> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn config(width: usize, height: usize, s: &EncoderSettings, limit: Limit) -> EncoderConfig {
+    let (max_kbps, buffer_kbit) = limit.raw(s.fps);
+    EncoderConfig {
+        width: width as c_int,
+        height: height as c_int,
+        fps: s.fps as c_int,
+        threads: s.threads as c_int,
+        max_kbps,
+        buffer_kbit,
+        thorough: s.thorough.into(),
+        quality: s.quality,
+    }
+}
+
+#[cfg(test)]
+mod tests;

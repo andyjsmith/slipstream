@@ -21,7 +21,22 @@ qm set 101 --cpu host --cores 4 --vga virtio
 
 Shut down the VM and start it again to apply the changes. With the CPU type `host`, live migration only works between nodes with the same CPU model.
 
-Slipstream does not use a GPU for video encoding. For game streaming, [other software](/slipstream/start/overview/#when-to-use-slipstream) is a better choice. If the host has a GPU, the desktop uses it for rendering, and Slipstream's software rendering optimizations are disabled.
+## Hosts with a GPU
+
+If the host has a GPU, the desktop uses it for rendering, and Slipstream uses it for [video encoding](/slipstream/technical/video/#on-the-gpu). This halves the CPU usage of the host, and frame rates stay higher while programs use the CPU.
+
+| GPU | Linux | Windows |
+| --- | --- | --- |
+| NVIDIA | Yes, with NVIDIA's driver | Yes |
+| Intel, AMD | Yes, with a VA-API driver | No, uses the CPU |
+
+On Linux, `vainfo` lists what the driver supports. It needs an `EncSlice` or `EncSliceLP` entry for `VAProfileH264High`. Install the driver if it is missing:
+
+- **Debian and Ubuntu**: `va-driver-all`, which the host's package recommends.
+- **Fedora with an Intel GPU**: `intel-media-driver` from [RPM Fusion](https://rpmfusion.org/), if `libva-intel-media-driver` has no H.264.
+- **Fedora with an AMD GPU**: `mesa-va-drivers-freeworld` from RPM Fusion. Fedora's own driver has no H.264.
+
+The host's log shows the choice, as `encoding on the graphics card` or `encoding on the processor`. To encode on the CPU, use [`--encoder cpu`](/slipstream/host/options/#limits-and-features).
 
 ## Comparison with RDP and VNC
 

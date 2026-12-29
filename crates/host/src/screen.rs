@@ -123,6 +123,8 @@ pub struct Encoding {
     heat: Vec<u8>,
     /// Blocks where `picture` is older than what the viewer has, because they did not come as video.
     outdated: Vec<bool>,
+    /// Blocks that needed no video after all, which the screen does not know yet.
+    settled: Vec<usize>,
 }
 
 /// So many changed blocks are always sent as a still image.
@@ -133,7 +135,7 @@ const HOT: u8 = 16;
 
 impl Encoding {
     pub fn new() -> Self {
-        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, room: usize::MAX, moves: Moves::new(), batch: 128, heat: vec![], outdated: vec![] }
+        Self { picture: Picture::black(16, 16), unchanged: vec![], pixels: vec![], prepared: Duration::ZERO, room: usize::MAX, moves: Moves::new(), batch: 128, heat: vec![], outdated: vec![], settled: vec![] }
     }
 
     /// Finds out what only moved, and converts the colors of the rest. Also returns the blocks that need no video after all.
@@ -163,11 +165,7 @@ impl Encoding {
         }
         let shown = tiles::pack_blocks(changed.iter().copied());
         self.refresh_around(&mut changed, width.div_ceil(BLOCK));
-        for (row, changed) in changed.chunks(width.div_ceil(BLOCK)).enumerate() {
-            for run in runs(changed) {
-                self.picture.convert(self.moves.picture(), run, row);
-            }
-        }
+        self.picture.convert(self.moves.picture(), &changed);
         for (u, c) in self.unchanged.iter_mut().zip(&changed) {
             *u = !*c as u8;
         }
@@ -211,8 +209,7 @@ impl Encoding {
 
     /// Turns the last work into one that needs nothing from before.
     pub fn whole(&mut self) -> Vec<u8> {
-        let (bw, bh) = self.picture.blocks();
-        (0..bh).for_each(|row| self.picture.convert(self.moves.picture(), (0, bw), row));
+        self.picture.convert(self.moves.picture(), &vec![true; self.unchanged.len()]);
         self.unchanged.fill(0);
         self.outdated.fill(false);
         tiles::pack_blocks(self.unchanged.iter().map(|_| true))
@@ -428,6 +425,11 @@ impl Screen {
     /// Waits until there is something to send and the viewer has room for it.
     pub fn next(&self, enc: &mut Encoding) -> Work {
         let mut g = self.lock();
+        // Not right after they were found, as that would often have to wait for the capture.
+        let settled = std::mem::take(&mut enc.settled);
+        if !settled.is_empty() {
+            g.settle(enc, &settled);
+        }
         loop {
             let now = Instant::now();
             let mut deadline: Option<Instant> = None;
@@ -451,9 +453,7 @@ impl Screen {
                         drop(g);
                         self.taken.notify_all();
                         let (work, settled) = enc.prepare(taken);
-                        if !settled.is_empty() {
-                            self.lock().settle(enc, &settled);
-                        }
+                        enc.settled = settled;
                         enc.prepared = start.elapsed();
                         return work;
                     } else {
@@ -576,7 +576,7 @@ impl Inner {
 }
 
 /// Where blocks next to each other changed, as half-open ranges.
-fn runs(changed: &[bool]) -> impl Iterator<Item = (usize, usize)> + '_ {
+pub fn runs(changed: &[bool]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut x = 0;
     std::iter::from_fn(move || {
         x += changed[x..].iter().position(|c| *c)?;

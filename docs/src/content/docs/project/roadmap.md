@@ -12,7 +12,7 @@ In approximate order of priority:
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
 - **Display scaling**: labwc, Budgie, and COSMIC.
 - **Devices**: touch and pen input. Microphone, printers, and USB devices on Windows hosts, which need signed drivers.
-- **Video**: GPU encoding, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
+- **Video**: GPU encoding on Windows with Intel and AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
 - **Clipboard**: images and files in the browser client.

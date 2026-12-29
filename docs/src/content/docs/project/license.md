@@ -14,4 +14,6 @@ The host is licensed under the GPL because it contains the [x264](https://www.vi
 
 **FFmpeg.** On Linux and macOS, the viewer and libslipstream contain FFmpeg's H.264 decoder, licensed under LGPL 2.1 or later. If you distribute them, include that license and state where to get the source. [`docker/ffmpeg.sh`](https://github.com/andyjsmith/slipstream/blob/main/docker/ffmpeg.sh) downloads and builds FFmpeg, and can be used to replace it with another version. On Windows, the operating system's decoder is used.
 
+**NVIDIA.** The host contains NVIDIA's header file `nvEncodeAPI.h`, licensed under MIT. The encoder itself is part of NVIDIA's driver.
+
 **H.264 patents.** H.264 is covered by patents in some countries. The licenses above cover copyright only and do not grant rights to third-party patents.
