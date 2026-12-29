@@ -62,7 +62,13 @@ impl Rate {
     /// next turn, so with shorter turns, less time is lost.
     #[allow(dead_code)]
     pub fn turns(&self) -> u32 {
-        if self.low_cpu || self.fps < 120 { self.fps } else { (self.fps * 2).min(TOP_HZ) }
+        match self.fps {
+            fps if self.low_cpu || fps < 50 => fps,
+            // Two pictures of a program often fell into one turn at 60 Hz, and none into the next: 52 of 60 were seen.
+            // Twice as many turns would make programs draw more than most can without a graphics card.
+            fps if fps < 120 => fps * 4 / 3,
+            fps => (fps * 2).min(TOP_HZ),
+        }
     }
 }
 

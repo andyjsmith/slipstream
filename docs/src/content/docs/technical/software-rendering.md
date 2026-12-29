@@ -22,7 +22,7 @@ Measured at 1080p with 4 CPUs, at different times and with different software ve
 
 ## Refresh rate
 
-Desktops draw on a fixed schedule, the refresh rate. A frame that is not ready in time waits for the next turn. If the viewer allows 120 FPS or more, virtual screens on GNOME, KDE (from KWin 6.8), and X11 desktops run at twice the viewer's frame rate, up to 480 Hz, so a late frame waits half as long. Below 120 FPS and in the [low CPU mode](/slipstream/viewer/settings/#performance-modes), they run at the viewer's frame rate, so the desktop does not draw frames that nobody sees.
+Desktops draw on a fixed schedule, the refresh rate. A frame that is not ready in time waits for the next turn. If the viewer allows 120 FPS or more, virtual screens on GNOME, KDE (from KWin 6.8), and X11 desktops run at twice the viewer's frame rate, up to 480 Hz, so a late frame waits half as long. From 50 to 119 FPS, they run a third faster, such as 80 Hz for 60 FPS. In a full-page Firefox animation at 60 FPS, this increased the frame rate from 51 to about 60 on GNOME. Below 50 FPS and in the [low CPU mode](/slipstream/viewer/settings/#performance-modes), they run at the viewer's frame rate, so the desktop does not draw frames that nobody sees.
 
 ## Mesa's fast path
 

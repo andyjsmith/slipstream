@@ -67,6 +67,18 @@ They compare their messages with `bridge/testdata/vectors.json`. After a protoco
 UPDATE=1 cargo test -p slip-proto --test vectors
 ```
 
+### Real desktops
+
+`scripts/test-desktops.sh` tests the current build on GNOME, KDE, XFCE, and Windows. Run it before each release:
+
+```bash
+scripts/test-desktops.sh
+```
+
+For each desktop, it connects a viewer and checks the clipboard in both directions (text, a large image, and files), dropped files, the frame rate of a full-screen animation, and that programs keep running after disconnecting. Name desktops to test only these, for example `scripts/test-desktops.sh gnome kde`.
+
+It needs a Linux and a Windows test machine. The beginning of the script describes how to set them up. Do not run anything else on the computer during the test, because this lowers the frame rate.
+
 ## Demo environment
 
 On Windows with WSL and Docker, you can run a Plasma desktop in a container and connect to it from Windows:

@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn screens_are_faster_than_the_viewer() {
         let hz = |fps, low_cpu, steady| super::hz(Rate { fps, low_cpu }, steady);
-        assert_eq!([30, 60, 144, 240].map(|fps| hz(fps, false, true)), [30, 60, 288, 480]);
+        assert_eq!([30, 60, 144, 240].map(|fps| hz(fps, false, true)), [30, 80, 288, 480]);
         assert_eq!([30, 60, 240].map(|fps| hz(fps, false, false)), [75, 150, 240]);
         assert_eq!([30, 60].map(|fps| hz(fps, true, false)), [30, 60]);
     }

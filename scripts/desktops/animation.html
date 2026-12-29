@@ -1,0 +1,9 @@
+<!doctype html><title>animation</title><style>
+body{margin:0;overflow:hidden;background:#246}#a{position:absolute;inset:-400px;will-change:transform;background:repeating-linear-gradient(45deg,#2a6fb0 0 40px,#1d4e80 40px 80px,#7fb2df 80px 120px)}
+.b{position:absolute;width:260px;height:180px;will-change:transform;border:6px solid #fff}#n{position:absolute;left:20px;top:20px;font:40px monospace;color:#fff;background:#000}</style>
+<div id=a></div><div id=n></div>
+<script>
+// Everything moves, so every part of the screen changes in every frame. The number is how often the browser draws.
+const boxes=[...Array(12)].map((_,i)=>{const d=document.createElement('div');d.className='b';d.style.background=`hsl(${i*30} 70% 50%)`;document.body.append(d);return d});let n=0,last=0;
+requestAnimationFrame(function f(t){a.style.transform=`translate(${t/8%170}px,${t/11%170}px)`;boxes.forEach((d,i)=>d.style.transform=`translate(${40+40*Math.sin(t/900+i)}vw,${35+35*Math.cos(t/700+i*2)}vh)`);n++;if(t-last>1000){document.querySelector('#n').textContent=n;n=0;last=t}requestAnimationFrame(f)})
+</script>
