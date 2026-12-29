@@ -15,7 +15,7 @@ use x11rb::{
 };
 
 x11rb::atom_manager! {
-    Atoms: AtomsCookie { CLIPBOARD, TARGETS, INCR, }
+    Atoms: AtomsCookie { CLIPBOARD, TARGETS, INCR, SLIP_DATA, }
 }
 
 /// Something too long for one message, on its way to a program that takes it in pieces.
@@ -34,14 +34,16 @@ struct Reading {
     /// Names still to try, the first of which was asked for.
     kinds: VecDeque<&'static str>,
     pieces: Option<Vec<u8>>,
-    /// Where the answers go.
-    slot: Atom,
+    /// The window that gets the answers.
+    to: Window,
     /// When the owner took the clipboard, which it repeats in its first answer.
     since: Timestamp,
 }
 
-/// The clipboard may change hands again before the last owner has answered. Late answers must not mix with the new ones.
-const SLOTS: usize = 8;
+/// The clipboard may change hands again before the last owner has answered. Late answers must not mix with the new ones, so
+/// each time another of these windows asks. With only one, XFCE's clipboard manager, which takes over whatever is copied,
+/// sometimes never sent an image while the program that had copied it was still sending its own.
+const READERS: usize = 8;
 
 pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
     let (conn, screen) = x11rb::connect(None)?;
@@ -49,12 +51,15 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
     conn.prefetch_maximum_request_bytes();
     let a = Atoms::new(&conn)?.reply()?;
     let atom = |name: &str| -> Result<Atom> { Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom) };
-    let slots = (0..SLOTS).map(|i| atom(&format!("SLIP_DATA_{i}"))).collect::<Result<Vec<_>>>()?;
     let mut rounds = 0;
-    let me = conn.generate_id()?;
     let root = conn.setup().roots[screen].root;
-    let aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-    conn.create_window(COPY_DEPTH_FROM_PARENT, me, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
+    let window = || -> Result<Window> {
+        let (id, aux) = (conn.generate_id()?, CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        conn.create_window(COPY_DEPTH_FROM_PARENT, id, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
+        Ok(id)
+    };
+    let me = window()?;
+    let readers = (0..READERS).map(|_| window()).collect::<Result<Vec<_>>>()?;
     conn.xfixes_select_selection_input(me, a.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER)?;
     let mut mine: Option<(Copied, Vec<Atom>)> = None;
     let last: RefCell<Option<Copied>> = RefCell::default();
@@ -62,9 +67,9 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
     let mut sending: Vec<Sending> = vec![];
     // Someone else's that was not read yet, and since when it is theirs.
     let mut unread = (look.old && conn.get_selection_owner(a.CLIPBOARD)?.reply()?.owner != NONE).then_some(CURRENT_TIME);
-    let ask = |r: &Reading, kind| conn.convert_selection(me, a.CLIPBOARD, kind, r.slot, CURRENT_TIME);
+    let ask = |r: &Reading, kind| conn.convert_selection(r.to, a.CLIPBOARD, kind, a.SLIP_DATA, CURRENT_TIME);
     // Reading the property also asks for the next piece.
-    let answer = |slot| conn.get_property(true, me, slot, AtomEnum::ANY, 0, (MAX_IMAGE / 4 + 1) as u32);
+    let answer = |to| conn.get_property(true, to, a.SLIP_DATA, AtomEnum::ANY, 0, (MAX_IMAGE / 4 + 1) as u32);
     let arrived = |r: &mut Reading, buf: Vec<u8>, mine: Option<&Copied>| -> Result<()> {
         let kind = r.kinds.pop_front().unwrap_or_default();
         match understand(kind, &buf[..]) {
@@ -93,8 +98,8 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
         }
         if unread.is_some() && look.now() {
             rounds += 1;
-            reading = Reading { slot: slots[rounds % SLOTS], since: unread.take().unwrap_or(CURRENT_TIME), ..Default::default() };
-            conn.convert_selection(me, a.CLIPBOARD, a.TARGETS, reading.slot, reading.since)?;
+            reading = Reading { to: readers[rounds % READERS], since: unread.take().unwrap_or(CURRENT_TIME), ..Default::default() };
+            conn.convert_selection(reading.to, a.CLIPBOARD, a.TARGETS, a.SLIP_DATA, reading.since)?;
         }
         conn.flush()?;
         while let Some(e) = conn.poll_for_event()? {
@@ -105,20 +110,24 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
                 }
                 Event::XfixesSelectionNotify(_) => unread = None,
                 // Too late. Taking it lets the program finish.
-                Event::SelectionNotify(e) if e.requestor == me && e.property != NONE && e.property != reading.slot => {
-                    conn.delete_property(me, e.property)?;
+                Event::SelectionNotify(e) if e.requestor != reading.to => {
+                    if e.property != NONE && readers.contains(&e.requestor) {
+                        conn.delete_property(e.requestor, e.property)?;
+                    }
                 }
-                Event::PropertyNotify(e) if e.window == me && e.state == Property::NEW_VALUE && e.atom != reading.slot => {
-                    conn.delete_property(me, e.atom)?;
+                Event::PropertyNotify(e) if e.window != reading.to && e.state == Property::NEW_VALUE => {
+                    if readers.contains(&e.window) {
+                        conn.delete_property(e.window, e.atom)?;
+                    }
                 }
-                Event::SelectionNotify(e) if e.requestor == me && e.target == a.TARGETS && e.property == NONE && e.time != reading.since => {}
-                Event::SelectionNotify(e) if e.requestor == me && e.target == a.TARGETS => {
+                Event::SelectionNotify(e) if e.target == a.TARGETS && e.property == NONE && e.time != reading.since => {}
+                Event::SelectionNotify(e) if e.target == a.TARGETS => {
                     (reading.kinds, reading.pieces) = Default::default();
                     if e.property == NONE {
                         // Very old programs cannot say what they have.
                         reading.kinds.push_back("UTF8_STRING");
                     } else {
-                        let names: Vec<_> = answer(reading.slot)?.reply()?.value32().into_iter().flatten().take(200).map(|t| conn.get_atom_name(t)).collect::<Result<_, _>>()?;
+                        let names: Vec<_> = answer(reading.to)?.reply()?.value32().into_iter().flatten().take(200).map(|t| conn.get_atom_name(t)).collect::<Result<_, _>>()?;
                         let names: Vec<_> = names.into_iter().filter_map(|n| Some(String::from_utf8_lossy(&n.reply().ok()?.name).into_owned())).collect();
                         reading.kinds = wanted(&names).into();
                     }
@@ -126,7 +135,7 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
                         ask(&reading, atom(first)?)?;
                     }
                 }
-                Event::SelectionNotify(e) if e.requestor == me => {
+                Event::SelectionNotify(e) => {
                     // The answer to a question that is no longer of interest.
                     if reading.kinds.front().map(|k| atom(k)).transpose()? != Some(e.target) {
                         continue;
@@ -136,11 +145,11 @@ pub fn run(mut incoming: Incoming, changed: Changed, look: Look) -> Result<()> {
                         arrived(&mut reading, vec![], mine)?;
                         continue;
                     }
-                    let r = answer(reading.slot)?.reply()?;
+                    let r = answer(reading.to)?.reply()?;
                     if r.type_ == a.INCR { reading.pieces = Some(vec![]) } else { arrived(&mut reading, r.value, mine)? }
                 }
-                Event::PropertyNotify(e) if e.window == me && e.state == Property::NEW_VALUE && reading.pieces.is_some() => {
-                    let r = answer(reading.slot)?.reply()?;
+                Event::PropertyNotify(e) if e.state == Property::NEW_VALUE && reading.pieces.is_some() => {
+                    let r = answer(reading.to)?.reply()?;
                     if r.value.is_empty() {
                         let all = reading.pieces.take().unwrap_or_default();
                         arrived(&mut reading, all, mine.as_ref().map(|m| &m.0))?;
