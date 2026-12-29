@@ -279,9 +279,17 @@ async fn files_arrive_whole_or_not_at_all() {
     assert_eq!(all[0], Ok(vec![to.join("folder"), to.join("a (2).txt")]));
     assert!(all[1..].iter().all(Result::is_err), "{all:?}");
     assert!(std::fs::read(to.join("folder/inside/big")).unwrap() == big && std::fs::read(to.join("a (2).txt")).unwrap() == b"new");
-    // Nothing is left of the others.
-    let mut left: Vec<PathBuf> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().into()).collect();
-    left.sort();
-    assert_eq!(left, ["a (2).txt", "a.txt", "folder"].map(PathBuf::from));
+    // Nothing is left of the others, once the thread that wrote them has cleaned up.
+    let expected = ["a (2).txt", "a.txt", "folder"].map(PathBuf::from);
+    let mut left: Vec<PathBuf> = vec![];
+    for _ in 0..100 {
+        left = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().into()).collect();
+        left.sort();
+        if left == expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(left, expected);
     std::fs::remove_dir_all(&base).unwrap();
 }
