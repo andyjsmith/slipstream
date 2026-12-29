@@ -39,10 +39,12 @@ On desktop content, x264 with a wide motion search needs about as little bandwid
 | --- | --- | --- |
 | NVIDIA, on Linux and Windows | NVENC, preset P3, ultra-low latency | Variable bitrate with a target quality |
 | Intel and AMD, on Linux | VA-API | Constant quality, chosen by the host for each frame |
+| Intel, on Windows | Media Foundation | Variable bitrate with an upper limit for the quality |
 
 The driver libraries are loaded at runtime, so the host also starts on computers without them. If the GPU stops encoding, for example because its driver restarts, the host continues with x264.
 
 - With VA-API, a frame that is larger than the network allows is encoded again with lower quality, up to three times. That takes a few milliseconds, which is less than the network would need for the larger frame.
+- With Media Foundation, the encoder may use all the bandwidth there is, but no more quality than asked for. If the bandwidth changes by more than three to four times, it needs a new keyframe.
 - Some GPUs have two encoders. The host prefers the regular one. On an Intel Iris Plus G7, the low-power one needed twice the bandwidth for a dragged window, at the same speed and quality.
 - While the GPU encodes a frame, the host already prepares the next one.
 
@@ -52,6 +54,13 @@ Full-screen video at 1080p and 60 FPS on a laptop with a Core i7-1065G7 and Fedo
 | --- | --- | --- | --- |
 | x264 | 60 | 36 | 113 % of a core |
 | VA-API | 60 | 47 | 56 % of a core |
+
+A full-screen animation on the same laptop with Windows 11, at 1920×1200 and 60 Hz, over Wi-Fi:
+
+| Encoder | FPS | Bandwidth | CPU usage of the host |
+| --- | --- | --- | --- |
+| x264 | 52 to 58 | 42 to 46 Mbps | 40 % of a core |
+| Media Foundation | 60 | 32 Mbps | 11 % of a core |
 
 Windows 11 at 2560×1440 and 165 Hz on a Core i7-12700K with a GeForce RTX 4070 Ti SUPER, with a viewer on the same computer, at quality 90:
 

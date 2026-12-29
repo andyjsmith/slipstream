@@ -28,7 +28,8 @@ If the host has a GPU, the desktop uses it for rendering, and Slipstream uses it
 | GPU | Linux | Windows |
 | --- | --- | --- |
 | NVIDIA | Yes, with NVIDIA's driver | Yes |
-| Intel, AMD | Yes, with a VA-API driver | No, uses the CPU |
+| Intel | Yes, with a VA-API driver | Yes, with Intel's driver |
+| AMD | Yes, with a VA-API driver | No, uses the CPU |
 
 On Linux, `vainfo` lists what the driver supports. It needs an `EncSlice` or `EncSliceLP` entry for `VAProfileH264High`. Install the driver if it is missing:
 

@@ -25,7 +25,7 @@ fn compare_with_x264() {
     };
     let mut x = Encoder::new(w, h, &s, limit).unwrap();
     let on_processor: Result<(String, Encode)> = Ok(("on the processor".into(), Box::new(move |p, unchanged| x.encode(p, unchanged, false))));
-    for (name, e) in [("x264", on_processor), ("nvenc", on_gpu(Gpu::Nvenc)), ("vaapi", on_gpu(Gpu::VaApi))] {
+    for (name, e) in [("x264", on_processor), ("nvenc", on_gpu(Gpu::Nvenc)), ("vaapi", on_gpu(Gpu::VaApi)), ("mf", on_gpu(Gpu::MediaFoundation))] {
         let (what, mut encode) = match e {
             Ok(e) => e,
             Err(e) => {
@@ -55,6 +55,54 @@ fn compare_with_x264() {
             sizes[1..].iter().max().unwrap() / 1000, sizes[0] / 1000
         );
     }
+}
+
+/// What the host counts on with every graphics card. Needs one. SLIP_OUT is a folder for the videos, to look at them.
+#[test]
+#[ignore]
+fn graphics_cards_do_as_told() {
+    let out = std::env::var("SLIP_OUT").ok().map(PathBuf::from);
+    let mut found = 0;
+    for gpu in Gpu::ALL {
+        for (w, h) in [(1920, 1080), (1366, 768), (2396, 1078), (640, 400), (3840, 2160)] {
+            let s = EncoderSettings { fps: 60, threads: 4, quality: 17.5, thorough: false };
+            let limit = |kbps| Limit { kbps, burst: 4.0 };
+            let e = match GpuEncoder::new(gpu, w, h, &s, limit(40_000)) {
+                Ok(e) => e,
+                Err(e) => {
+                    println!("{gpu:?} {w}x{h}: {e:#}");
+                    continue;
+                }
+            };
+            found += 1;
+            let mut p = Picture::black(w, h);
+            let blocks = p.blocks().0 * p.blocks().1;
+            let (mut film, mut sizes) = (vec![], vec![]);
+            for n in 0..if w == 640 { 700 } else { 90usize } {
+                // The small one goes on for longer, as some cards make keyframes on their own.
+                // Noise that moves, which is hard to encode.
+                let bgra: Vec<u8> = (0..w * h).flat_map(|i| { let v = ((i + n * 7) as u32 / 3).wrapping_mul(2_654_435_761) >> 25; [v as u8, (v / 2) as u8, 255 - v as u8, 255] }).collect();
+                p.convert(&bgra, &vec![true; blocks]);
+                e.upload(n % 2, &p, &vec![0; blocks]).unwrap();
+                // The bandwidth changes, which is no reason for a keyframe as long as it is not by a lot, and somebody wants a keyframe at 45.
+                let (data, key) = e.encode(n % 2, n == 45, limit(match n { 0..30 => 40_000, 30..60 => 15_000, 60..90 => 40_000, _ => 44_000 })).unwrap();
+                assert_eq!(key, n == 0 || n == 45, "picture {n}");
+                sizes.push(data.len());
+                film.extend(data);
+            }
+            let mbps = |r: std::ops::Range<usize>| sizes[r.clone()].iter().sum::<usize>() as f32 * 8.0 * 60.0 / r.len() as f32 / 1e6;
+            println!("{gpu:?} {w}x{h}: {:.1} of 40 Mbps, then {:.1} of 15, then {:.1} of 40", mbps(1..30), mbps(35..45), mbps(65..90));
+            if let Some(out) = &out {
+                std::fs::write(out.join(format!("{gpu:?}-{w}x{h}.h264")), film).unwrap();
+            }
+        }
+        let s = EncoderSettings { fps: 60, threads: 4, quality: 17.5, thorough: false };
+        let t = Instant::now();
+        // Three at a time, as for three monitors.
+        let all: usize = (0..5).map(|_| (0..3).filter_map(|_| GpuEncoder::new(gpu, 1280, 720, &s, Limit { kbps: 20_000, burst: 4.0 }).ok()).collect::<Vec<_>>().len()).sum();
+        println!("{gpu:?}: opened {all} of 15, {:.0} ms each", t.elapsed().as_secs_f32() * 1e3 / 15.0);
+    }
+    assert!(found > 0, "there is no graphics card that encodes");
 }
 
 #[test]

@@ -170,10 +170,12 @@ pub enum Gpu {
     VaApi = 0,
     /// NVIDIA
     Nvenc = 1,
+    /// Intel on Windows
+    MediaFoundation = 2,
 }
 
 impl Gpu {
-    pub const ALL: [Self; 2] = [Self::Nvenc, Self::VaApi];
+    pub const ALL: [Self; 3] = [Self::Nvenc, Self::VaApi, Self::MediaFoundation];
 }
 
 /// x264, on the processor.

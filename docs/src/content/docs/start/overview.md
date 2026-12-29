@@ -62,7 +62,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Printers, USB devices, and microphones do not work with Windows hosts. Printers do not work in Proxmox VM consoles.
 - In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
-- On Windows, only NVIDIA GPUs are used for video encoding. With others, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).
+- On Windows, only Intel and NVIDIA GPUs are used for video encoding. With AMD, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).
 - Gamepads and HDR are not supported.
 - There is no relay or gateway. The viewer must be able to reach the host's UDP port directly, over the local network or a VPN.
 

@@ -66,7 +66,7 @@ int slip_encoder_encode(struct slip_encoder *, uint8_t *y, uint8_t *uv, int pitc
 		      int force_keyframe, const uint8_t **out, int *is_keyframe);
 void slip_encoder_free(struct slip_encoder *);
 
-/* The same on a graphics card. kind 0 is VA-API, 1 is NVENC. why has room for 200 bytes, and says what is wrong. */
+/* The same on a graphics card. kind 0 is VA-API, 1 is NVENC, 2 is Media Foundation. why has room for 200 bytes, and says what is wrong. */
 struct slip_gpu;
 struct slip_gpu *slip_gpu_new(int kind, const struct slip_encoder_config *, char *why);
 const char *slip_gpu_name(const struct slip_gpu *);

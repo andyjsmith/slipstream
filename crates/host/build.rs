@@ -23,6 +23,9 @@ fn main() {
         find(&mut build, "libpipewire-0.3");
         find(&mut build, "libva");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        build.file("csrc/mf.c");
+    }
     build.compile("slipnative");
     // The static library above needs these after it on the link line.
     if linux {

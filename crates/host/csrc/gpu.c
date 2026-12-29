@@ -11,6 +11,10 @@ struct slip_gpu *slip_gpu_new(int kind, const struct slip_encoder_config *c, cha
 	case 1:
 		return slip_nvenc_new(c, why);
 #endif
+#ifdef _WIN32
+	case 2:
+		return slip_mf_new(c, why);
+#endif
 	}
 	snprintf(why, WHY, "not available on this system");
 	return NULL;
