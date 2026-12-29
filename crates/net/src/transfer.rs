@@ -334,7 +334,7 @@ pub fn cache_folder() -> Result<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(target_vendor = "apple") {
         var("HOME").map(|h| h.join("Library/Caches"))
     } else {
         var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")))

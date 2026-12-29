@@ -24,7 +24,7 @@ export default defineConfig({
         { label: 'Getting started', items: ['start/overview', 'start/quick-start'] },
         {
           label: 'Viewer',
-          items: ['viewer/connecting', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/devices', 'viewer/command-line', 'viewer/troubleshooting'],
+          items: ['viewer/connecting', 'viewer/mobile', 'viewer/settings', 'viewer/keys-and-mouse', 'viewer/devices', 'viewer/command-line', 'viewer/troubleshooting'],
         },
         {
           label: 'Host',

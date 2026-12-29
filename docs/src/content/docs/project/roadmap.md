@@ -14,7 +14,8 @@ In approximate order of priority:
 - **Devices**: touch and pen input. Microphone, printers, and USB devices on Windows hosts, which need signed drivers.
 - **Video**: GPU encoding on Windows with Intel and AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
-- **Code signing** for Windows and macOS.
+- **Phones and tablets**: decode video on the graphics processor on Android, type characters outside the US layout, use several monitors, and lock the mouse in games.
+- **Code signing** for Windows, macOS, and iOS, and a fixed key for Android.
 - **Proxmox**: folders and copied files, printers, live migration, and VirGL displays.
 
 ## Known performance issues
@@ -28,6 +29,7 @@ In approximate order of priority:
 ## Needs more testing
 
 - Mouse locking with real games, on macOS, and in nested desktops (COSMIC, Sway, labwc, niri, and Budgie)
+- The Android and iOS viewers on real devices, including their frame rate, sound, and microphone
 - The macOS viewer, which has only been built, not used
 - Existing local sessions with physical monitors and GPUs
 - Hardware video decoding on Linux

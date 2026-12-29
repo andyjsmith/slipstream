@@ -1,0 +1,26 @@
+[package]
+name = "slip-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the Android and iOS viewers have in common: everything but their menus"
+
+[lib]
+name = "slip_mobile"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+slip-proto.workspace = true
+slip-client.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+pollster = "0.4"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "gles", "metal"] }
+
+[target."cfg(target_os = \"android\")".dependencies]
+jni = "0.21"
+libc = "0.2"
+ndk-context = "0.1"
+
+[dev-dependencies]
+slip-net.workspace = true

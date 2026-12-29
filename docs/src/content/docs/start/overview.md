@@ -37,6 +37,8 @@ For these, use software that is made for game streaming:
 | Fedora | Yes | Yes |
 | Debian and Ubuntu | Yes | Yes |
 | macOS 12 or newer | No | Yes, but only the build is tested |
+| Android 10 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the emulator |
+| iOS and iPadOS 17 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the simulator, and not signed |
 | Proxmox VE | Yes, for VM consoles (tested on 9.3) | No |
 
 Packages are available for x86-64 and arm64. The Windows host and the Proxmox VE package are x86-64 only.
@@ -56,7 +58,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 
 ## Limitations
 
-- Touch and pen input are not supported.
+- Applications cannot receive touch and pen input. On [phones and tablets](/slipstream/viewer/mobile/), touch controls the mouse.
 - Printers, USB devices, and microphones do not work with Windows hosts. Printers do not work in Proxmox VM consoles.
 - In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.

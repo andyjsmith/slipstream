@@ -31,6 +31,28 @@ The display driver must be built on Windows with the Visual Studio C++ tools:
 driver\build.ps1 -Out dist\display
 ```
 
+## Phones and tablets
+
+Both apps are thin. The connection, touch gestures, keys, and rendering are in `crates/mobile`, in Rust.
+
+The Android app builds with Docker, on any computer. The result is in `dist/`:
+
+```bash
+scripts/android.sh
+```
+
+Without a key in `ANDROID_KEYSTORE`, each build is signed with a new one. Android then refuses to install it over an earlier build. See the beginning of `apps/android/build.sh`.
+
+The iOS app requires a Mac with Xcode. This writes an unsigned `.ipa` to `dist/`:
+
+```bash
+apps/ios/build.sh
+```
+
+To run the app on your own device, run `./core.sh` and `xcodegen` in `apps/ios`, open `Slipstream.xcodeproj`, choose your team under **Signing & Capabilities**, and start it.
+
+`apps/ios/build.sh test` goes through the app in the simulator. It connects to `crates/mobile/examples/test-host.rs`, a small host that plays a film and prints the input it gets.
+
 ## Packages
 
 | Command | Output |
@@ -38,6 +60,8 @@ driver\build.ps1 -Out dist\display
 | `packaging/linux.sh deb`, `packaging/linux.sh rpm` | Host packages and the Proxmox package |
 | `packaging/appimage.sh` | Linux viewer: AppImage, `.deb` and `.rpm` |
 | `packaging/mac.sh` | macOS viewer |
+| `scripts/android.sh` | Android viewer |
+| `apps/ios/build.sh` | iOS viewer, not signed |
 | `packaging/windows.sh` | Windows installers (requires NSIS) |
 | `packaging/library.sh` | libslipstream archives |
 | `packaging/web.sh` | Browser client, as an npm package (requires Node.js) |

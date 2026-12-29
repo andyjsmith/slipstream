@@ -1,16 +1,13 @@
-//! One screen: a thread that decodes its frames as they arrive and hands the picture to the program.
+//! One screen: a thread that decodes its frames as they arrive and hands over the picture.
 
-use crate::{Program, SlipPicture, SlipRect};
+use crate::{canvas::Canvas, link::{Shared, Update}, stills};
 use anyhow::Result;
-use slip_client::{canvas::Canvas, link::{Shared, Update}, stills};
 use slip_proto::{tiles::{self, Tile}, ClientMsg};
 use std::{
     sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-
-pub const MAX_TEXT: usize = 1 << 20;
 
 #[derive(Default)]
 pub struct State {
@@ -32,16 +29,17 @@ impl State {
     }
 }
 
-pub fn start(screen: usize, shared: &Arc<Shared>, program: Program, gpu: bool) -> std::io::Result<(Arc<State>, JoinHandle<()>)> {
+/// `show` gets the whole picture and what looks different in it. The host sends no more than a few pictures until it returns.
+pub fn start(screen: usize, shared: &Arc<Shared>, gpu: bool, show: impl FnMut(&Canvas, &[Tile]) + Send + 'static) -> std::io::Result<(Arc<State>, JoinHandle<()>)> {
     let state = Arc::<State>::default();
     let (to, updates) = mpsc::channel();
     let (st, sh) = (state.clone(), shared.clone());
-    let thread = std::thread::Builder::new().name(format!("slip screen {screen}")).spawn(move || run(screen as u8, &sh, program, gpu, &st, &updates))?;
+    let thread = std::thread::Builder::new().name(format!("slip screen {screen}")).spawn(move || run(screen as u8, &sh, gpu, show, &st, &updates))?;
     shared.show_on(screen, Some(Box::new(move |u| to.send(u).is_ok())));
     Ok((state, thread))
 }
 
-fn run(screen: u8, shared: &Shared, program: Program, gpu: bool, state: &State, updates: &mpsc::Receiver<Update>) {
+fn run(screen: u8, shared: &Shared, gpu: bool, mut show: impl FnMut(&Canvas, &[Tile]), state: &State, updates: &mpsc::Receiver<Update>) {
     let mut canvas = Canvas::new(gpu);
     let mut waiting_for_key = true;
     let mut last_asked = None::<Instant>;
@@ -106,13 +104,7 @@ fn run(screen: u8, shared: &Shared, program: Program, gpu: bool, state: &State, 
             }
         }
         if !changed.is_empty() {
-            let (width, height) = canvas.size();
-            let rects: Vec<_> = changed.iter().map(|t| SlipRect { x: t.x, y: t.y, width: t.w, height: t.h }).collect();
-            let p = SlipPicture {
-                screen: screen.into(), width, height, stride: width as usize * 4, pixels: canvas.pixels().as_ptr(), changed: rects.as_ptr(),
-                changed_count: rects.len(),
-            };
-            (program.picture)(program.data, &p);
+            show(&canvas, &changed);
             shown += 1;
             state.on_gpu.store(canvas.describe() != "CPU", Relaxed);
         }

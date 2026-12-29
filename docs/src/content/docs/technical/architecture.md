@@ -32,6 +32,8 @@ On Windows, and for hosts started manually, a single host process does everythin
 | `crates/client` | Shared client code: reconnecting, prompts, decoding, and audio | MIT |
 | `crates/viewer` | Viewer window, toolbar, and rendering | MIT |
 | `crates/capi` | [libslipstream](/slipstream/technical/library/), the C API | MIT |
+| `crates/mobile` | Everything the Android and iOS apps share: session, touch gestures, keys, and rendering | MIT |
+| `apps/android`, `apps/ios` | The menus and dialogs of the apps, in Kotlin and Swift | MIT |
 | `crates/clipboard` | Clipboard access for X11, Wayland, Windows, and macOS | MIT |
 | `crates/probe` | Command-line client for tests and measurements | MIT |
 | `crates/host` | Host: desktop backends, capture, encoder, audio, and services | GPL |

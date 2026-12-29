@@ -1,7 +1,7 @@
 // Makes every picture of the icon from the drawings in brand/. Run it after a change: node packaging/icon.mjs
 // It needs what the documentation is built with: (cd docs && npm install)
 import { createRequire } from 'module';
-import { copyFileSync, readFileSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -34,3 +34,14 @@ sizes.forEach((n, i) => {
   offset += pngs[i].length;
 });
 writeFileSync(join(root, 'packaging/icon.ico'), Buffer.concat([head, ...pngs]));
+
+// For phones, which cut out their own shape: the icon in the middle, with room around it.
+const inside = async (n, part, background) => {
+  const m = Math.round(n * part);
+  const side = Math.round((n - m) / 2);
+  const around = { top: side, bottom: n - m - side, left: side, right: n - m - side, background };
+  return sharp(await at('icon.svg', m).png().toBuffer()).extend(around).flatten(background.alpha ? { background } : false).png().toBuffer();
+};
+writeFileSync(join(root, 'apps/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png'), await inside(432, 0.5, { r: 0, g: 0, b: 0, alpha: 0 }));
+mkdirSync(join(root, 'apps/ios/Slipstream/Assets.xcassets/AppIcon.appiconset'), { recursive: true });
+writeFileSync(join(root, 'apps/ios/Slipstream/Assets.xcassets/AppIcon.appiconset/icon.png'), await inside(1024, 0.66, { r: 255, g: 255, b: 255, alpha: 1 }));

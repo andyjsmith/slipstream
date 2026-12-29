@@ -1,10 +1,8 @@
 //! The C library. What everything means is in `include/slipstream.h`; the types here mirror it.
 
-mod screen;
-
 use anyhow::{ensure, Context, Result};
-use slip_client::{hosts, link::{self, Answer, Event, Link, Target, Transfer}, sound, transfers::Give};
-use slip_proto::{ClientMsg, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
+use slip_client::{canvas::Canvas, hosts, link::{self, Answer, Event, Link, Target, Transfer}, screen, sound, transfers::Give};
+use slip_proto::{tiles::Tile, ClientMsg, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
 use std::{
     cell::RefCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
@@ -15,6 +13,8 @@ use std::{
 };
 
 const ABI: c_int = 3;
+/// The longest text that hosts take.
+const MAX_TEXT: usize = 1 << 20;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -163,6 +163,12 @@ fn c_text(s: &str) -> CString {
 }
 
 impl Program {
+    fn show(&self, screen: u32, canvas: &Canvas, changed: &[Tile]) {
+        let (width, height) = canvas.size();
+        let rects: Vec<_> = changed.iter().map(|t| SlipRect { x: t.x, y: t.y, width: t.w, height: t.h }).collect();
+        let p = SlipPicture { screen, width, height, stride: width as usize * 4, pixels: canvas.pixels().as_ptr(), changed: rects.as_ptr(), changed_count: rects.len() };
+        (self.picture)(self.data, &p);
+    }
     fn tell(&self, e: Event) {
         // Programs with this library share no devices but the microphone, and are not told of warnings.
         if matches!(e, Event::Warnings(_) | Event::Usb(..)) {
@@ -319,7 +325,7 @@ unsafe fn connect(o: *const SlipOptions) -> Result<SlipClient> {
     shared.want(settings(o.settings), modes(o.screens, o.screen_count));
     let (mut screens, mut threads) = (vec![], vec![]);
     for i in 0..MAX_SCREENS {
-        let (state, thread) = screen::start(i, &shared, program, !o.no_gpu)?;
+        let (state, thread) = screen::start(i, &shared, !o.no_gpu, move |canvas, changed| program.show(i as u32, canvas, changed))?;
         screens.push(state);
         threads.push(thread);
     }
@@ -489,8 +495,7 @@ pub unsafe extern "C" fn slip_release_all(client: *mut SlipClient) {
 /// `client` is open or NULL, and the text is a C string or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn slip_clipboard(client: *mut SlipClient, t: *const c_char) {
-    // The longest text that hosts take; more would be cut or refused there.
-    if let Some(t) = text(t).ok().flatten().filter(|t| !t.is_empty() && t.len() <= screen::MAX_TEXT) {
+    if let Some(t) = text(t).ok().flatten().filter(|t| !t.is_empty() && t.len() <= MAX_TEXT) {
         with(client, |c| {
             c.shared.give(Give::Outdated);
             c.send(ClientMsg::Clipboard(t.into()));

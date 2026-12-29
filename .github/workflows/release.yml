@@ -5,6 +5,10 @@ permissions: { contents: read }
 jobs:
   build:
     uses: ./.github/workflows/ci.yml
+    # The key for the Android app, if there is one.
+    secrets:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
   publish:
     needs: build
     runs-on: ubuntu-latest

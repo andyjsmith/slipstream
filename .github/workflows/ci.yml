@@ -3,6 +3,7 @@ on:
   push: { branches: [main] }
   pull_request:
   workflow_call:
+    secrets: { ANDROID_KEYSTORE: { required: false }, ANDROID_KEYSTORE_PASSWORD: { required: false } }
 permissions: { contents: read }
 jobs:
   test:
@@ -80,6 +81,30 @@ jobs:
             dist/*.dmg
             dist/*.tar.gz
           if-no-files-found: error
+  viewer-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/android.sh
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - uses: actions/upload-artifact@v7
+        with: { name: viewer-android, path: dist/*.apk, if-no-files-found: error }
+  viewer-ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: apps/ios/build.sh test iPhone
+      - run: mv apps/ios/build/pictures apps/ios/build/pictures-iphone && apps/ios/build.sh test iPad
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: ios-pictures, path: "apps/ios/build/pictures*", if-no-files-found: warn }
+      - run: apps/ios/build.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: viewer-ios, path: dist/*.ipa, if-no-files-found: error }
   display:
     runs-on: windows-latest
     timeout-minutes: 45
