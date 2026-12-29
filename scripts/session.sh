@@ -374,10 +374,12 @@ case $DESKTOP in
     ) >"$LOGS/kwin" 2>&1 &
     wait_wayland kwin
     # KWin starts Xwayland once a program connects here, but tells this address only to programs it starts itself.
-    for x in /tmp/.X11-unix/X*; do
-      if [ -O "$x" ] && ! grep -qx "${x##*/}" <<<"$before"; then
-        export DISPLAY=:${x##*/X}; XAUTHORITY=$(ls -t "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)
+    # KWin 6.8 opens a second one for its own use, which does not start Xwayland, so the oldest is right.
+    for x in $(ls -tr /tmp/.X11-unix 2>/dev/null); do
+      if [ -O "/tmp/.X11-unix/$x" ] && ! grep -qx "$x" <<<"$before"; then
+        export DISPLAY=:${x#X}; XAUTHORITY=$(ls -t "$XDG_RUNTIME_DIR"/xauth_* 2>/dev/null | head -1)
         if [ -n "$XAUTHORITY" ]; then export XAUTHORITY; else unset XAUTHORITY; fi
+        break
       fi
     done
     if [ -z "$SLIP_USER_SESSION" ]; then stop_service org.freedesktop.portal.Desktop; fi
