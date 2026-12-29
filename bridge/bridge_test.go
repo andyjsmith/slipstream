@@ -464,32 +464,33 @@ func TestStreamsWaitForTheBrowser(t *testing.T) {
 			}
 		}
 	})), testContext(t)
-	got, last, aborted := 0, time.Now(), false
-	go func() {
-		time.Sleep(time.Second)
+	// The bridge only notices the end once it reads on, so the browser allows
+	// more then. Until that moment, only the first window may come.
+	var released atomic.Bool
+	time.AfterFunc(time.Second, func() {
+		released.Store(true)
 		close(back)
-	}()
-	for !aborted {
+		ws.Write(ctx, websocket.MessageBinary, part(0, streamTaken, binary.LittleEndian.AppendUint32(nil, 4*minWindow)))
+	})
+	for got := 0; ; {
 		_, msg, err := ws.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if msg[0] == toBrowserStream && msg[5] == streamData {
-			got, last = got+len(msg)-streamHeader, time.Now()
+		if msg[0] != toBrowserStream {
+			continue
 		}
-		if msg[0] == toBrowserStream && msg[5] == streamAborted {
-			aborted = true
+		if msg[5] == streamAborted {
+			if got < 4*minWindow || sent.Load() > 8<<20 {
+				t.Fatalf("%d bytes came, %d left the host", got, sent.Load())
+			}
+			return
 		}
-		// The bridge only notices the end once it reads on.
-		if got >= 4*minWindow && time.Since(last) > 0 && !aborted {
-			select {
-			case <-back:
-			case <-time.After(1200 * time.Millisecond):
-			}
-			ws.Write(ctx, websocket.MessageBinary, part(0, streamTaken, binary.LittleEndian.AppendUint32(nil, uint32(got))))
-			if got > 5*minWindow || sent.Load() > 8<<20 {
-				t.Fatalf("%d bytes came that nobody asked for, %d left the host", got, sent.Load())
-			}
+		if msg[5] == streamData {
+			got += len(msg) - streamHeader
+		}
+		if got > 5*minWindow && !released.Load() {
+			t.Fatalf("%d bytes came that nobody asked for", got)
 		}
 	}
 }
