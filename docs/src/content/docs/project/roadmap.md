@@ -15,7 +15,7 @@ In approximate order of priority:
 - **Video**: GPU encoding on Windows with Intel and AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
-- **Proxmox**: folders and copied files, USB devices in VM consoles, live migration, and VirGL displays.
+- **Proxmox**: folders and copied files, printers, live migration, and VirGL displays.
 
 ## Known performance issues
 
@@ -31,7 +31,7 @@ In approximate order of priority:
 - The macOS viewer, which has only been built, not used
 - Existing local sessions with physical monitors and GPUs
 - Hardware video decoding on Linux
-- USB passthrough with real devices, printing on macOS, and the microphone on macOS
+- USB webcams and other devices that record, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
 - Windows hosts with physical monitors. Turning them on and locking Windows has only been tested in a VM
 - Proxmox clusters and Proxmox VE 8

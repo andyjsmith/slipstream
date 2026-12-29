@@ -132,7 +132,7 @@ The host sends `Accepts` after `Welcome`. The client sends `Offer` after that an
 
 - **Microphone**: the host sends `Microphone` when a program starts or stops recording. The client sends audio datagrams in the same format as the host, only while recording.
 - **Printing**: for each document, the host opens a bidirectional stream and sends `Opening` with `Print`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result, as for [files](#images-and-files).
-- **USB**: for each device, the client opens a bidirectional stream and sends `Opening` with `Usb`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device.
+- **USB**: for each device, the client opens a bidirectional stream and sends `Opening` with `Usb`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device. For a VM, the host translates them to the usbredir protocol, which QEMU speaks.
 
 ## Close codes
 

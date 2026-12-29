@@ -51,13 +51,13 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Uncompressed audio from the host
 - Shared clipboard for text, images, and files
 - Send files by dropping them on the viewer's window
-- Microphone, printers, and USB devices of the local computer, on Linux hosts. The microphone also works in Proxmox VM consoles
+- Microphone, printers, and USB devices of the local computer, on Linux hosts. The microphone and USB devices also work in Proxmox VM consoles
 - Automatic reconnect
 
 ## Limitations
 
 - Touch and pen input are not supported.
-- Printers and USB devices do not work with Windows hosts or Proxmox VM consoles, and microphones do not work with Windows hosts.
+- Printers, USB devices, and microphones do not work with Windows hosts. Printers do not work in Proxmox VM consoles.
 - In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - On Windows, only NVIDIA GPUs are used for video encoding. With others, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).

@@ -151,7 +151,8 @@ Updating the package disconnects all viewers. Running VMs are not affected.
 ## Limitations
 
 - Live migration ends the connection. Reconnect to the new node. This and multi-node clusters are not tested.
-- Printers and USB devices are not supported, so their settings are grayed out in the viewer. Folders and copied files cannot be sent, only single files. For printers and USB devices, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
+- Printers are not supported, so the setting is grayed out in the viewer. Folders and copied files cannot be sent, only single files. For printers, install the [Linux host](/slipstream/host/linux/) inside the VM and connect to it directly. Windows hosts do not support them yet.
+- [USB devices](/slipstream/viewer/devices/#usb-devices) need one free slot for a USB controller, which is added to the VM while a device is attached. To turn them off, add `--no-usb` to `SLIP_OPTIONS`.
 - Only one screen is supported.
 - Tested on Proxmox VE 9.3 with a Fedora VM. The screen, mouse, microphone, clipboard, and files were also tested with a Windows 11 VM. The package should also install on Proxmox VE 8.
 

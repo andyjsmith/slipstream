@@ -15,6 +15,8 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use slip_clipboard::Copied;
+use serde_json::json;
+use slip_net::quinn::{RecvStream, SendStream};
 use slip_proto::{ClientMsg, CursorImage, MouseButton};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -92,6 +94,9 @@ pub async fn open(control: &Path, wait: bool, agent: bool, clipboard: bool) -> R
     let mut rated = monitor.get_property::<bool>("Supported").await.unwrap_or(false);
     let fps = Arc::new(AtomicU32::new(60));
     // Now, while this may still have root's rights.
+    if let Err(e) = Usb::start(control).map(|u| USB.set(u)) {
+        eprintln!("no USB devices for the virtual machine: {e:#}");
+    }
     let mut helper = Helper::start(control).inspect_err(|e| eprintln!("no mouse for games: {e:#}")).ok();
     if let Some((h, port)) = helper.as_mut().filter(|_| agent).and_then(|h| h.port.take().map(|p| (h, p))) {
         if h.ask("agent").unwrap_or(false) {
@@ -392,7 +397,7 @@ impl Drop for Port {
 /// The part that changes the mouse and the agent's port, as a process of its own. On Proxmox that takes root, while the one
 /// that listens to viewers has given up root's rights by then. It does what the words it knows say, and tidies up at the
 /// end. `ends` are the two ends of a connection for the agent.
-pub fn helper(control: &Path, ends: &[i32]) -> Result<()> {
+pub fn helper(control: &Path, ends: &[i32], usb: Option<i32>) -> Result<()> {
     // It ends with its input, after which there is something left to do.
     // SAFETY: plain system calls.
     unsafe { let _ = [libc::SIGTERM, libc::SIGINT].map(|n| libc::signal(n, libc::SIG_IGN)); };
@@ -400,8 +405,14 @@ pub fn helper(control: &Path, ends: &[i32]) -> Result<()> {
     // SAFETY: whoever started this opened them for it, and nothing else here knows them.
     let ends: Vec<UnixStream> = ends.iter().map(|fd| unsafe { UnixStream::from_raw_fd(*fd) }).collect();
     let mut port = ends.try_into().ok().map(|ends| Port { control: control.to_owned(), ends, was: None });
+    // SAFETY: as above.
+    let mut plugs = Plugs { control: control.to_owned(), used: BTreeSet::new(), controller: false, hand: usb.map(|fd| unsafe { UnixStream::from_raw_fd(fd) }) };
     for word in std::io::stdin().lines() {
-        let done = match word?.as_str() {
+        let word = word?;
+        let done = match word.as_str() {
+            "usb?" => plugs.possible(),
+            w if w.starts_with("plug ") => w[5..].split_once(' ').and_then(|(n, s)| Some((n.parse().ok()?, s.parse().ok()?))).context("no numbers").and_then(|(n, s)| plugs.plug(n, s)),
+            w if w.starts_with("unplug ") => w[7..].parse().context("no number").and_then(|n| plugs.unplug(n)),
             "tablet" => mouse.tablet(),
             "start" => mouse.start(),
             "pause" => mouse.pause(),
@@ -411,10 +422,167 @@ pub fn helper(control: &Path, ends: &[i32]) -> Result<()> {
         };
         println!("{}", if done.is_ok() { "yes" } else { "no" });
         if let Err(e) = done {
-            eprintln!("the virtual machine's mouse or agent: {e:#}");
+            eprintln!("the virtual machine's mouse, agent, or USB devices: {e:#}");
         }
     }
     Ok(())
+}
+
+/// USB devices in the machine that stand for those of a viewer.
+struct Plugs {
+    control: PathBuf,
+    used: BTreeSet<u32>,
+    /// Whether the machine got a USB controller for them.
+    controller: bool,
+    /// Takes our ends of the connections to QEMU.
+    hand: Option<UnixStream>,
+}
+
+/// More than anyone needs, but a viewer must not fill the machine with them.
+const PLUGS: u32 = 8;
+
+impl Plugs {
+    fn possible(&self) -> Result<()> {
+        ensure!(self.hand.is_some(), "no connection for it");
+        Qmp::open(&self.control)?.command(r#"{"execute":"device-list-properties","arguments":{"typename":"usb-redir"}}"#, None).context("this QEMU has no usb-redir").map(drop)
+    }
+
+    /// `speed` is as in [`slip_proto::UsbDevice`].
+    fn plug(&mut self, n: u32, speed: u32) -> Result<()> {
+        ensure!(n < PLUGS, "too many USB devices");
+        let hand = self.hand.as_ref().context("no connection for it")?;
+        let mut qmp = Qmp::open(&self.control)?;
+        let id = format!("slipstream-usb{n}");
+        // One that was left behind.
+        let _ = qmp.command(&json!({"execute": "device_del", "arguments": {"id": id}}).to_string(), None);
+        let _ = qmp.command(&json!({"execute": "chardev-remove", "arguments": {"id": id}}).to_string(), None);
+        let (ours, qemus) = UnixStream::pair()?;
+        qmp.command(r#"{"execute":"getfd","arguments":{"fdname":"slipusb"}}"#, Some(&qemus))?;
+        let backend = json!({"type": "socket", "data": {"addr": {"type": "fd", "data": {"str": "slipusb"}}, "server": false}});
+        qmp.command(&json!({"execute": "chardev-add", "arguments": {"id": id, "backend": backend}}).to_string(), None)?;
+        // Fast devices need a fast controller. Proxmox calls its own "xhci", which only some machines have.
+        let add = |qmp: &mut Qmp, bus: Option<&str>| {
+            let mut a = json!({"driver": "usb-redir", "id": id, "chardev": id});
+            if let Some(b) = bus {
+                a["bus"] = b.into();
+            }
+            qmp.command(&json!({"execute": "device_add", "arguments": a}).to_string(), None).map(drop)
+        };
+        let mut done = add(&mut qmp, Some("xhci.0")).or_else(|_| add(&mut qmp, Some("slipstream-xhci.0")));
+        if done.is_err() {
+            // Left to itself, QEMU takes a place that the machine cannot see. The first is where Proxmox would put its own.
+            let places = [json!({"bus": "pci.1", "addr": "0x1b"}), json!({"bus": "pci.1"}), json!({})];
+            self.controller |= places.into_iter().any(|mut a| {
+                (a["driver"], a["id"]) = ("qemu-xhci".into(), "slipstream-xhci".into());
+                qmp.command(&json!({"execute": "device_add", "arguments": a}).to_string(), None).is_ok()
+            });
+            done = add(&mut qmp, Some("slipstream-xhci.0"));
+            // Others work at any controller, though more slowly.
+            if done.is_err() && speed < 5 {
+                done = add(&mut qmp, None);
+            }
+        }
+        if let Err(e) = done {
+            let _ = qmp.command(&json!({"execute": "chardev-remove", "arguments": {"id": id}}).to_string(), None);
+            return Err(e.context("the virtual machine has no place for USB devices"));
+        }
+        self.used.insert(n);
+        send_with(hand, b"+", ours.as_raw_fd())
+    }
+
+    fn unplug(&mut self, n: u32) -> Result<()> {
+        if self.used.remove(&n) {
+            // This takes its connection along.
+            let take = json!({"execute": "device_del", "arguments": {"id": format!("slipstream-usb{n}")}});
+            Qmp::open(&self.control)?.command(&take.to_string(), None)?;
+            if self.used.is_empty() && self.controller {
+                self.take_out()?;
+                self.controller = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Without this, the machine could not move to another computer. The system in it has to agree, which takes a moment.
+    /// It takes longer if a driver is still waiting for the device, usually up to 5 seconds.
+    fn take_out(&self) -> Result<()> {
+        Qmp::open(&self.control)?.command(r#"{"execute":"device_del","arguments":{"id":"slipstream-xhci"}}"#, None)?;
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(10) {
+            // QEMU listens to one at a time, and Proxmox may want to say something.
+            std::thread::sleep(Duration::from_millis(150));
+            if !Qmp::open(&self.control)?.command(r#"{"execute":"qom-list","arguments":{"path":"/machine/peripheral"}}"#, None)?.contains("slipstream-xhci") {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("the machine did not let go of the USB controller")
+    }
+}
+
+impl Drop for Plugs {
+    fn drop(&mut self) {
+        for n in self.used.clone() {
+            let _ = self.unplug(n);
+        }
+    }
+}
+
+/// Plugs USB devices into the machine, through a helper of its own.
+pub struct Usb {
+    helper: Mutex<Helper>,
+    used: Mutex<BTreeSet<u32>>,
+}
+/// There if the machine takes USB devices.
+pub static USB: OnceLock<Usb> = OnceLock::new();
+
+/// Takes the device out again when this is dropped.
+struct Plugged(u32);
+impl Drop for Plugged {
+    fn drop(&mut self) {
+        let n = self.0;
+        std::thread::spawn(move || {
+            let Some(u) = USB.get() else { return };
+            let _ = lock(&u.helper).ask(&format!("unplug {n}"));
+            lock(&u.used).remove(&n);
+        });
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Usb {
+    fn start(control: &Path) -> Result<Self> {
+        let mut helper = Helper::start(control)?;
+        ensure!(helper.ask("usb?")?, "this QEMU cannot do that");
+        Ok(Self { helper: Mutex::new(helper), used: Mutex::default() })
+    }
+
+    /// Returns a connection to QEMU's side of a new device.
+    fn plug(&self, speed: u32) -> Result<(Plugged, UnixStream)> {
+        let n = {
+            let mut used = lock(&self.used);
+            let n = (0..PLUGS).find(|n| !used.contains(n)).context("there are too many USB devices")?;
+            used.insert(n);
+            n
+        };
+        let plugged = Plugged(n);
+        let mut helper = lock(&self.helper);
+        ensure!(helper.ask(&format!("plug {n} {speed}"))?, "the virtual machine has no place for it");
+        let from = helper.hand.as_ref().context("no connection for it")?;
+        let s = crate::service::receive_with_fd(from, &mut [0])?;
+        Ok((plugged, s.into()))
+    }
+}
+
+/// Attaches a device of the viewer to the machine, and carries its traffic until one side ends it.
+pub async fn usb(d: slip_proto::UsbDevice, mut tx: SendStream, rx: RecvStream) -> Result<()> {
+    let plugged = tokio::task::spawn_blocking(move || USB.get().context("this virtual machine takes no USB devices")?.plug(d.speed)).await?;
+    slip_net::write_msg(&mut tx, &plugged.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))).await?;
+    let (_plugged, machine) = plugged?;
+    machine.set_nonblocking(true)?;
+    crate::usbredir::serve(d.speed, d.id, tokio::net::UnixStream::from_std(machine)?, rx, tx).await
 }
 
 /// The process above, seen from the other side.
@@ -423,14 +591,17 @@ struct Helper {
     answers: BufReader<ChildStdout>,
     /// Leads to the machine's agent once the helper has connected it.
     port: Option<UnixStream>,
+    /// Gives us connections to USB devices.
+    hand: Option<UnixStream>,
 }
 
 impl Helper {
     fn start(control: &Path) -> Result<Self> {
         let (ours, theirs) = UnixStream::pair()?;
-        let ends = [ours.as_raw_fd(), theirs.as_raw_fd()];
+        let (hand, giver) = UnixStream::pair()?;
+        let ends = [ours.as_raw_fd(), theirs.as_raw_fd(), giver.as_raw_fd()];
         let mut c = Command::new(std::env::current_exe()?);
-        c.arg("--helper").arg(control).arg("--port-ends").arg(format!("{},{}", ends[0], ends[1])).stdin(Stdio::piped()).stdout(Stdio::piped());
+        c.arg("--helper").arg(control).arg("--port-ends").arg(format!("{},{}", ends[0], ends[1])).arg(format!("--usb-end={}", ends[2])).stdin(Stdio::piped()).stdout(Stdio::piped());
         // SAFETY: only system calls, on files that stay open until the process runs.
         unsafe {
             c.pre_exec(move || match ends.iter().all(|fd| libc::fcntl(*fd, libc::F_SETFD, 0) == 0) {
@@ -440,7 +611,7 @@ impl Helper {
         }
         let mut process = c.spawn()?;
         let answers = BufReader::new(process.stdout.take().context("no way to hear it")?);
-        Ok(Self { process, answers, port: Some(ours) })
+        Ok(Self { process, answers, port: Some(ours), hand: Some(hand) })
     }
 
     fn ask(&mut self, word: &str) -> Result<bool> {

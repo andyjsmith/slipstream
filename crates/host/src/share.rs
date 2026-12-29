@@ -948,7 +948,7 @@ fn accepts(args: &Args) -> slip_proto::Accepts {
     return slip_proto::Accepts {
         microphone: !args.no_microphone && (!args.is_machine() || crate::desktop::qemu::RECORDS.load(Relaxed)),
         printer: args.inner.is_some() && !args.no_printer && !args.is_machine() && crate::printer::possible(),
-        usb: !args.is_machine() && crate::usb::possible(),
+        usb: if machine { !args.no_usb && crate::desktop::qemu::USB.get().is_some() } else { crate::usb::possible() },
         ..more
     };
     #[cfg(not(target_os = "linux"))]
@@ -993,6 +993,10 @@ async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
         let host = host.clone();
         let task = tokio::spawn(async move {
             let done = match what {
+                #[cfg(target_os = "linux")]
+                Opening::Usb(d) if host.args.is_machine() && accepts(&host.args).usb => {
+                    return crate::desktop::qemu::usb(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}"))
+                }
                 #[cfg(target_os = "linux")]
                 Opening::Usb(d) => return crate::usb::serve(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}")),
                 #[cfg(not(target_os = "linux"))]

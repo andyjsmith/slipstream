@@ -38,7 +38,7 @@ All of these are off by default. To turn them on, connect to a host and open the
 | --- | --- | --- | --- |
 | Microphone | Yes | No | Yes |
 | Printers | Yes, with CUPS | No | No |
-| USB devices | Yes, if the administrator allows it | No | No |
+| USB devices | Yes, if the administrator allows it | No | Yes |
 
 Windows hosts need signed drivers for these features, which Slipstream does not have.
 
@@ -67,13 +67,15 @@ Paper size, orientation, and copies are chosen on the remote desktop. Other prin
 
 ## USB devices
 
-Slipstream connects USB devices with USB/IP, which is part of the Linux kernel. The local computer needs a USB/IP server, and the host needs the kernel module `vhci-hcd`.
+Slipstream connects USB devices with USB/IP, which is part of the Linux kernel. The local computer needs a USB/IP server. A Linux host needs the kernel module `vhci-hcd`.
+
+In a [Proxmox VM console](/slipstream/host/proxmox/), the device is plugged into the VM. This is on by default, and nothing needs to be installed on the node or in the VM.
 
 :::caution
 An attached USB device is handled by the host's kernel and its drivers, as if someone had plugged it in at the computer. Only allow this if you trust all users with that.
 :::
 
-**On the host**, add `--usb` to `SLIP_OPTIONS` in `/etc/default/slip-host` and restart the service:
+**On a Linux host**, add `--usb` to `SLIP_OPTIONS` in `/etc/default/slip-host` and restart the service:
 
 ```bash
 sudo systemctl restart slip-host
@@ -105,6 +107,7 @@ sudo usbip bind -b 1-4
 Then connect with the viewer, open the settings and select the device under **USB devices**. The local computer cannot use the device while it is attached. Clear the checkbox to get it back. `--usb 1-4` attaches a device when the viewer starts.
 
 - Serial adapters, security keys, and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
+- Eject a disk on the remote desktop before you clear the checkbox or disconnect, then wait a few seconds. USB/IP resets the device when it is released, and some USB drives lose the last second of writes when that happens.
 - Devices that need constant timing, such as webcams and sound cards, may not work well over slow networks.
 - The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
 

@@ -23,6 +23,8 @@ mod still;
 mod transfers;
 #[cfg(target_os = "linux")]
 mod usb;
+#[cfg(target_os = "linux")]
+mod usbredir;
 use share::{Sink, Sinks};
 
 use clap::Parser;
@@ -60,6 +62,10 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long)]
     usb: bool,
+    /// Do not let viewers attach their USB devices to virtual machines
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    no_usb: bool,
     /// Print this file, or the input for "-", at the viewer of the user given with --print-user. CUPS calls this
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, value_name = "FILE", requires = "print_user")]
@@ -147,6 +153,9 @@ pub struct Args {
     #[cfg(target_os = "linux")]
     #[arg(long, hide = true, value_delimiter = ',', requires = "helper")]
     port_ends: Vec<i32>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, requires = "helper")]
+    usb_end: Option<i32>,
     /// Read and write the clipboard for the service's host
     #[cfg(windows)]
     #[arg(long, hide = true)]
@@ -205,7 +214,7 @@ impl Args {
         all.extend(self.threads.map(|t| format!("--threads={t}")));
         all.extend(clap::ValueEnum::to_possible_value(&self.encoder).map(|e| format!("--encoder={}", e.get_name())));
         let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.no_files, "--no-files"), (self.stats, "--stats"),
-            (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer")];
+            (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer"), (self.no_usb, "--no-usb")];
         all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
         all
     }
@@ -299,7 +308,7 @@ fn start(args: Args) -> anyhow::Result<()> {
     }
     #[cfg(target_os = "linux")]
     if let Some(control) = &args.helper {
-        return desktop::qemu::helper(control, &args.port_ends);
+        return desktop::qemu::helper(control, &args.port_ends, args.usb_end);
     }
     #[cfg(target_os = "linux")]
     if args.show_screen {

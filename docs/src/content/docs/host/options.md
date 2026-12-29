@@ -74,6 +74,7 @@ sudo systemctl restart slip-host
 | `--no-microphone` | Do not offer the viewer's microphone to programs |
 | `--no-printer` | Do not offer the viewer's printer to programs |
 | `--usb` | Let viewers attach [USB devices](/slipstream/viewer/devices/#usb-devices). Service only |
+| `--no-usb` | Do not let viewers attach USB devices to VMs. Proxmox and other QEMU hosts only |
 | `--qemu SOCKET` | Share a VM through the control socket of a QEMU process with a D-Bus display |
 
 ## Windows only
