@@ -44,6 +44,8 @@ export type ClientMessage =
   | { type: 'resize'; width: number; height: number }
   /** Text the user copied. */
   | { type: 'clipboard'; text: string }
+  /** What the viewer takes from the remote clipboard. */
+  | { type: 'offer'; images: boolean; files: boolean }
 
 /** Hosts don't take more text than this for the clipboard, in bytes. */
 export const MAX_CLIPBOARD = 1 << 20
@@ -83,6 +85,10 @@ export function encode(m: ClientMessage, prefix: number[] = []): Uint8Array<Arra
     case 'clipboard':
       w.uint(9).text(m.text)
       break
+    case 'offer':
+      // No microphone, and no printer.
+      w.uint(11).bool(false).bool(false).bool(m.images).bool(m.files)
+      break
     case 'settings': {
       const s = m.settings
       w.uint(7).uint(s.fps).u8(s.quality).uint(s.bitrateMbps).bool(s.exact).bool(s.audio).uint(MODES.indexOf(s.mode))
@@ -101,11 +107,22 @@ export interface CursorImage {
   bgra: Uint8Array
 }
 
+/** What a host takes. */
+export interface Accepts {
+  /** Images on the clipboard. */
+  images: boolean
+  /** Files on the clipboard. */
+  files: boolean
+  /** Files for the downloads of the remote user. */
+  drops: boolean
+}
+
 export type ServerMessage =
   | { type: 'welcome'; maxFps: number; host: string; desktop: string }
   /** null hides the cursor. */
   | { type: 'cursor'; image: CursorImage | null }
   | { type: 'clipboard'; text: string }
+  | { type: 'accepts'; accepts: Accepts }
   /** One that only matters while logging in, which the server does. */
   | { type: 'other' }
 
@@ -126,9 +143,72 @@ export function decode(bytes: Uint8Array): ServerMessage {
     }
     case 5:
       return { type: 'clipboard', text: r.text() }
+    case 7:
+      r.take(3) // microphone, printer, and USB devices
+      return { type: 'accepts', accepts: { images: r.bool(), files: r.bool(), drops: r.bool() } }
     default:
       return { type: 'other' }
   }
+}
+
+/** Largest image on the clipboard, as a PNG file. */
+export const MAX_IMAGE = 64 << 20
+/** Most that copied files may have together. */
+export const MAX_COPIED = 512 << 20
+/** Most files and folders at once. */
+export const MAX_FILES = 20_000
+
+export interface RemoteFile {
+  /** Its name, after those of the folders it is in. */
+  path: string[]
+  /** undefined for folders. */
+  size: number | undefined
+}
+
+/** The first message on a stream with files or an image. */
+export type Opening = { type: 'image' } | { type: 'files'; dropped: boolean; list: RemoteFile[] } | { type: 'other' }
+
+export function encodeOpening(o: Exclude<Opening, { type: 'other' }>): Uint8Array {
+  const w = new Writer()
+  if (o.type === 'image') return w.uint(2).finish()
+  w.uint(3).bool(o.dropped).uint(o.list.length)
+  for (const f of o.list) {
+    w.uint(f.path.length)
+    for (const name of f.path) w.text(name)
+    w.bool(f.size !== undefined)
+    if (f.size !== undefined) w.uint(f.size)
+  }
+  return w.finish()
+}
+
+export function decodeOpening(bytes: Uint8Array): Opening {
+  const r = new Reader(bytes)
+  switch (r.uint()) {
+    case 2:
+      return { type: 'image' }
+    case 3: {
+      const dropped = r.bool()
+      const list = Array.from({ length: Math.min(r.uint(), MAX_FILES + 1) }, () => {
+        const path = Array.from({ length: Math.min(r.uint(), 101) }, () => r.text())
+        if (!path.length || path.length > 100) throw new Error('Bad name of a file')
+        return { path, size: r.bool() ? r.uint() : undefined }
+      })
+      return { type: 'files', dropped, list }
+    }
+    default:
+      return { type: 'other' }
+  }
+}
+
+/** Says how a stream went: well, or why not. */
+export function answer(error?: string): Uint8Array {
+  return error === undefined ? new Writer().uint(0).finish() : new Writer().uint(1).text(error).finish()
+}
+
+/** The error in an answer, if there is one. */
+export function decodeAnswer(bytes: Uint8Array): string | undefined {
+  const r = new Reader(bytes)
+  return r.uint() === 0 ? undefined : r.text()
 }
 
 export interface Rect {

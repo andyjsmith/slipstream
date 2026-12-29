@@ -58,7 +58,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 
 - Touch and pen input are not supported.
 - Printers and USB devices do not work with Windows hosts or Proxmox VM consoles, and microphones do not work with Windows hosts.
-- The [browser client](/slipstream/technical/web/) shares only text, and cannot send files.
+- In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - On Windows, only NVIDIA GPUs are used for video encoding. With others, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).
 - Gamepads and HDR are not supported.

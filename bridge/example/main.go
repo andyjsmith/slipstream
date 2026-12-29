@@ -3,7 +3,8 @@
 //	cd web && npm ci && npm run build && cd ../bridge
 //	SLIP_KEY=$(ssh myserver sudo slip-host --show-key) go run ./example -host myserver
 //
-// Then open http://localhost:8080. It has no login of its own and only listens
+// A host that several people use wants an account as well: add -user NAME, and
+// set SLIP_PASSWORD. Then open http://localhost:8080. It has no login of its own and only listens
 // on this computer: a real server has to check who may connect.
 package main
 
@@ -27,6 +28,7 @@ var page []byte
 func main() {
 	host := flag.String("host", "", "the host, with a port if it isn't "+bridge.DefaultPort)
 	machine := flag.String("machine", "", "a virtual machine on the host")
+	user := flag.String("user", "", "an account on the host, whose password is in SLIP_PASSWORD")
 	listen := flag.String("listen", "localhost:8080", "where to serve the page")
 	client := flag.String("client", "../web/dist", "the folder with the built client")
 	flag.Parse()
@@ -36,6 +38,9 @@ func main() {
 		log.Fatal("SLIP_KEY: ", err)
 	}
 	target := bridge.Target{Addr: *host, Fingerprint: fingerprint, Machine: *machine, Token: token}
+	if *user != "" {
+		target.User, target.Password, target.Token = *user, os.Getenv("SLIP_PASSWORD"), nil
+	}
 	if _, _, err := net.SplitHostPort(*host); err != nil {
 		target.Addr = net.JoinHostPort(*host, bridge.DefaultPort)
 	}

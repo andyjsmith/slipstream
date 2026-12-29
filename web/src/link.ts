@@ -1,8 +1,9 @@
 import { decode, encode, type ClientMessage, type ServerMessage } from './protocol.ts'
+import { Streams, type Stream } from './streams.ts'
 
 export interface LinkEvents {
-  /** The server's protocol version. Comes first. */
-  version(protocol: number): void
+  /** The server's protocol version, and whether it carries files and images. Comes first. */
+  version(protocol: number, streams: boolean): void
   message(m: ServerMessage): void
   /** The whole stream of one picture. */
   picture(stream: Uint8Array): void
@@ -10,6 +11,8 @@ export interface LinkEvents {
   sound(packet: Uint8Array): void
   /** A picture that will never be complete. */
   pictureLost(): void
+  /** The host opened a stream with files or an image. */
+  stream(s: Stream): void
   /** `code` is one of Slipstream's Close codes, or undefined if the connection just ended. */
   closed(code: number | undefined, reason: string): void
 }
@@ -19,6 +22,7 @@ const ABOUT = 0
 const MESSAGE = 1
 const PICTURE = 2
 const SOUND = 3
+const STREAM = 4
 const PICTURE_HEADER = 6
 const PICTURE_END = 1
 const PICTURE_ABORTED = 2
@@ -31,13 +35,16 @@ export class Link {
   private ws: WebSocket
   private events: LinkEvents
   private pictures = new Map<number, Uint8Array[]>()
+  readonly streams: Streams
 
   constructor(url: string, events: LinkEvents) {
     this.events = events
     this.ws = new WebSocket(url)
     this.ws.binaryType = 'arraybuffer'
     this.ws.onmessage = (e: MessageEvent<ArrayBuffer>) => this.receive(new Uint8Array(e.data))
+    this.streams = new Streams((m) => this.ws.readyState === WebSocket.OPEN && this.ws.send(m), (s) => events.stream(s))
     this.ws.onclose = (e) => {
+      this.streams.close()
       const ours = e.code >= CLOSE_CODES && e.code < CLOSE_CODES + 900
       this.events.closed(ours ? e.code - CLOSE_CODES : undefined, e.reason)
     }
@@ -45,7 +52,7 @@ export class Link {
 
   send(m: ClientMessage): void {
     if (this.ws.readyState !== WebSocket.OPEN) return
-    const feedback = m.type === 'ack' || m.type === 'requestKeyframe' || m.type === 'settings' || m.type === 'resize'
+    const feedback = m.type === 'ack' || m.type === 'requestKeyframe' || m.type === 'settings' || m.type === 'resize' || m.type === 'offer'
     this.ws.send(encode(m, [feedback ? FEEDBACK : INPUT]))
   }
 
@@ -55,9 +62,11 @@ export class Link {
 
   private receive(data: Uint8Array): void {
     switch (data[0]) {
-      case ABOUT:
-        this.events.version(JSON.parse(new TextDecoder().decode(data.subarray(1))).protocol)
+      case ABOUT: {
+        const { protocol, streams } = JSON.parse(new TextDecoder().decode(data.subarray(1)))
+        this.events.version(protocol, streams === true)
         break
+      }
       case MESSAGE:
         this.events.message(decode(data.subarray(1)))
         break
@@ -66,6 +75,9 @@ export class Link {
         break
       case SOUND:
         this.events.sound(data.subarray(1))
+        break
+      case STREAM:
+        this.streams.receive(data)
         break
     }
   }

@@ -84,6 +84,10 @@ export class Writer {
   /** The message with its length in front, after `prefix`. */
   finish(prefix: number[] = []): Uint8Array<ArrayBuffer> {
     const n = this.out.length
-    return Uint8Array.from([...prefix, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, n >>> 24, ...this.out])
+    const all = new Uint8Array(prefix.length + 4 + n)
+    all.set(prefix)
+    new DataView(all.buffer).setUint32(prefix.length, n, true)
+    all.set(this.out, prefix.length + 4)
+    return all
   }
 }

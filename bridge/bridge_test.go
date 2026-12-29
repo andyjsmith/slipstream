@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -274,7 +275,7 @@ func TestServe(t *testing.T) {
 		got = append(got, msg[pictureHeader:]...)
 		done = msg[5] == pictureEnd
 	}
-	if string(control[0]) != "\x00"+`{"protocol":9}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
+	if string(control[0]) != "\x00"+`{"protocol":9,"streams":true}` || !bytes.Equal(control[1][1:], vector(t, "welcome")[4:]) || !bytes.Equal(control[2][1:], vector(t, "clipboard")[4:]) {
 		t.Errorf("control messages: %q", control)
 	}
 	if !bytes.Equal(got, picture) {
@@ -372,5 +373,154 @@ func TestServeHoldsBackTheHost(t *testing.T) {
 		t.Errorf("%d MiB were taken for a browser that reads nothing", n>>20)
 	} else {
 		t.Logf("held back after %d MiB", n>>20)
+	}
+}
+
+// echo answers each stream with what came on it.
+func echo(t *testing.T) func(*quic.Conn) {
+	return func(c *quic.Conn) {
+		welcome(t, c)
+		for {
+			s, err := c.AcceptStream(context.Background())
+			if err != nil {
+				return
+			}
+			go func() {
+				io.Copy(s, s)
+				s.Close()
+			}()
+		}
+	}
+}
+
+func part(id uint32, kind byte, data []byte) []byte {
+	b := []byte{fromBrowserStream, 0, 0, 0, 0, kind}
+	binary.LittleEndian.PutUint32(b[1:], id)
+	return append(b, data...)
+}
+
+func TestStreamsGoBothWays(t *testing.T) {
+	ws, ctx := browse(t, host(t, []string{alpn()}, echo(t))), testContext(t)
+	want := make([]byte, 5<<20+3)
+	rand.Read(want)
+	var allowed atomic.Int64
+	allowed.Store(4 * minWindow)
+	go func() {
+		ws.Write(ctx, websocket.MessageBinary, part(1, streamOpen, nil))
+		for rest := want; len(rest) > 0; {
+			n := min(chunkSize, len(rest))
+			for allowed.Load() < int64(n) {
+				time.Sleep(time.Millisecond)
+			}
+			allowed.Add(-int64(n))
+			ws.Write(ctx, websocket.MessageBinary, part(1, streamData, rest[:n]))
+			rest = rest[n:]
+		}
+		ws.Write(ctx, websocket.MessageBinary, part(1, streamEnd, nil))
+	}()
+	var got []byte
+	for {
+		_, msg, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg[0] != toBrowserStream {
+			continue
+		}
+		switch data := msg[streamHeader:]; msg[5] {
+		case streamTaken:
+			allowed.Add(int64(binary.LittleEndian.Uint32(data)))
+		case streamData:
+			got = append(got, data...)
+			ws.Write(ctx, websocket.MessageBinary, part(1, streamTaken, binary.LittleEndian.AppendUint32(nil, uint32(len(data)))))
+		case streamEnd:
+			if !bytes.Equal(got, want) {
+				t.Errorf("%d bytes came back damaged", len(got))
+			}
+			return
+		default:
+			t.Fatalf("message %d", msg[5])
+		}
+	}
+}
+
+// Files that the user hasn't asked for stay at the host, and end when it takes
+// them back.
+func TestStreamsWaitForTheBrowser(t *testing.T) {
+	var sent atomic.Int64
+	back := make(chan struct{})
+	ws, ctx := browse(t, host(t, []string{alpn()}, func(c *quic.Conn) {
+		welcome(t, c)
+		s, _ := c.OpenStream()
+		go func() {
+			<-back
+			s.CancelWrite(1)
+		}()
+		for block := make([]byte, 64<<10); ; {
+			n, err := s.Write(block)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	})), testContext(t)
+	got, last, aborted := 0, time.Now(), false
+	go func() {
+		time.Sleep(time.Second)
+		close(back)
+	}()
+	for !aborted {
+		_, msg, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg[0] == toBrowserStream && msg[5] == streamData {
+			got, last = got+len(msg)-streamHeader, time.Now()
+		}
+		if msg[0] == toBrowserStream && msg[5] == streamAborted {
+			aborted = true
+		}
+		// The bridge only notices the end once it reads on.
+		if got >= 4*minWindow && time.Since(last) > 0 && !aborted {
+			select {
+			case <-back:
+			case <-time.After(1200 * time.Millisecond):
+			}
+			ws.Write(ctx, websocket.MessageBinary, part(0, streamTaken, binary.LittleEndian.AppendUint32(nil, uint32(got))))
+			if got > 5*minWindow || sent.Load() > 8<<20 {
+				t.Fatalf("%d bytes came that nobody asked for, %d left the host", got, sent.Load())
+			}
+		}
+	}
+}
+
+func TestStreamsRejectTooMuch(t *testing.T) {
+	for name, messages := range map[string][][]byte{
+		"cut short":      {{fromBrowserStream, 1, 0}},
+		"the host's id":  {part(2, streamOpen, nil)},
+		"opened twice":   {part(1, streamOpen, nil), part(1, streamOpen, nil)},
+		"unknown kind":   {part(1, streamOpen, nil), part(1, 9, nil)},
+		"large message":  {part(1, streamOpen, nil), part(1, streamData, make([]byte, chunkSize+1))},
+		"above its pace": append([][]byte{part(1, streamOpen, nil)}, slices.Repeat([][]byte{part(1, streamData, make([]byte, chunkSize))}, 40*maxQueue)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// This host never reads.
+			ws, ctx := browse(t, host(t, []string{alpn()}, func(c *quic.Conn) { welcome(t, c) })), testContext(t)
+			go func() {
+				for _, m := range messages {
+					if ws.Write(ctx, websocket.MessageBinary, m) != nil {
+						return
+					}
+				}
+			}()
+			for {
+				if _, _, err := ws.Read(ctx); err != nil {
+					if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+						t.Errorf("closed with %v", err)
+					}
+					return
+				}
+			}
+		})
 	}
 }

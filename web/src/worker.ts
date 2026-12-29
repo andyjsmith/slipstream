@@ -4,15 +4,22 @@ import { loadExact } from './exact.ts'
 import { Link } from './link.ts'
 import { Order } from './order.ts'
 import type { Paint } from './painter.ts'
-import { Close, decodePicture, PROTOCOL_VERSION, type ClientMessage, type CursorImage, type Settings } from './protocol.ts'
+import { Close, decodePicture, PROTOCOL_VERSION, type Accepts, type ClientMessage, type CursorImage, type RemoteFile, type Settings } from './protocol.ts'
 import { Screen } from './screen.ts'
 import { SoundJoiner, type Piece } from './sound.ts'
+import { Transfers, type Destination, type LocalFile, type Transfer } from './transfers.ts'
 
 export type ToWorker =
-  | { type: 'start'; url: string; settings: Settings }
+  | { type: 'start'; url: string; settings: Settings; takes: { images: boolean; files: boolean } }
   /** The picture was drawn. */
   | { type: 'shown'; seq: number }
   | { type: 'send'; message: ClientMessage }
+  /** `id` is a number above 0 that wasn't used yet. */
+  | { type: 'sendImage'; id: number; png: Blob }
+  | { type: 'sendFiles'; id: number; files: LocalFile[]; to: Destination }
+  /** Fetches files that were offered. */
+  | { type: 'download'; id: number }
+  | { type: 'cancel'; id: number }
   | { type: 'stop' }
 
 export type FromWorker =
@@ -25,6 +32,13 @@ export type FromWorker =
   | { type: 'cursor'; image: CursorImage | null }
   /** Text copied on the desktop. */
   | { type: 'clipboard'; text: string }
+  | { type: 'accepts'; accepts: Accepts }
+  | { type: 'image'; png: Blob }
+  | { type: 'offered'; id: number; files: RemoteFile[]; total: number }
+  | { type: 'withdrawn'; id: number }
+  | { type: 'received'; id: number; name: string; content: Blob }
+  | { type: 'transfer'; transfer: Transfer }
+  | { type: 'transferEnded'; transfer: Transfer; error: string | undefined }
   /**
    * The last message. `code` is one of Close's, or undefined if the connection just ended. `lost` says that it was
    * the other end or the network, so another try may work.
@@ -47,6 +61,7 @@ const scope = self as unknown as {
 
 let link: Link | undefined
 let screen: Screen | undefined
+let transfers: Transfers | undefined
 let over = false
 
 /** When pictures that show something new and aren't drawn yet arrived, by their number. */
@@ -78,7 +93,7 @@ function end(code: number | undefined, reason: string, lost = false) {
   scope.postMessage({ type: 'closed', code, reason, lost })
 }
 
-async function start({ url, settings }: Extract<ToWorker, { type: 'start' }>) {
+async function start({ url, settings, takes }: Extract<ToWorker, { type: 'start' }>) {
   await loadExact()
   if (over) return
   const order = new Order()
@@ -96,14 +111,30 @@ async function start({ url, settings }: Extract<ToWorker, { type: 'start' }>) {
     failed: (message) => end(Close.error, message),
   })
   const show = screen
+  const files = new Transfers(() => link!.streams.start(), (s) => link!.streams.done(s), {
+    progress: (transfer) => scope.postMessage({ type: 'transfer', transfer }),
+    ended: (transfer, error) => scope.postMessage({ type: 'transferEnded', transfer, error }),
+    image: (png) => scope.postMessage({ type: 'image', png }),
+    offered: (id, files, total) => scope.postMessage({ type: 'offered', id, files, total }),
+    withdrawn: (id) => scope.postMessage({ type: 'withdrawn', id }),
+    received: (id, name, content) => scope.postMessage({ type: 'received', id, name, content }),
+  })
+  transfers = files
+  let carries = false
   link = new Link(url, {
-    version(protocol) {
+    version(protocol, streams) {
+      carries = streams
       if (protocol !== PROTOCOL_VERSION) {
         end(Close.version, `This page speaks Slipstream protocol ${PROTOCOL_VERSION}, but the server ${protocol}. Reload the page.`)
       }
     },
     message(m) {
       if (m.type === 'cursor' || m.type === 'clipboard') scope.postMessage(m)
+      if (m.type === 'accepts' && carries) {
+        files.accepts = m.accepts
+        link?.send({ type: 'offer', ...takes })
+        scope.postMessage(m)
+      }
       if (m.type !== 'welcome') return
       link?.send({ type: 'settings', settings })
       scope.postMessage({ type: 'connected', host: m.host, desktop: m.desktop })
@@ -128,6 +159,7 @@ async function start({ url, settings }: Extract<ToWorker, { type: 'start' }>) {
       order.skip()
       requestKeyframe()
     },
+    stream: (s) => void files.receive(s),
     closed: (code, reason) => end(code, reason, true),
   })
 }
@@ -144,6 +176,18 @@ scope.onmessage = ({ data }) => {
       break
     case 'send':
       link?.send(data.message)
+      break
+    case 'sendImage':
+      void transfers?.sendImage(data.id, data.png)
+      break
+    case 'sendFiles':
+      void transfers?.sendFiles(data.id, data.files, data.to)
+      break
+    case 'download':
+      void transfers?.download(data.id)
+      break
+    case 'cancel':
+      transfers?.cancel(data.id)
       break
     case 'stop':
       end(Close.done, '')

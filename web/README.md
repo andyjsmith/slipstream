@@ -17,6 +17,8 @@ server that forwards the host's data over a websocket, see [`bridge`](../bridge)
 | `cursor.ts` | Makes a CSS cursor of the desktop's |
 | `sound.ts`, `player.ts` | Put packets of sound together, and play them |
 | `link.ts` | The websocket |
-| `worker.ts` | Runs all but `viewer.ts`, `painter.ts`, `cursor.ts`, and `player.ts` in a worker, off the page's own thread |
+| `streams.ts` | Streams for files and images, and how much of them is on its way |
+| `transfers.ts`, `zip.ts`, `pick.ts` | Send and receive files and images, archive several files, and find what was dropped |
+| `worker.ts` | Runs all but `viewer.ts`, `pick.ts`, `painter.ts`, `cursor.ts`, and `player.ts` in a worker, off the page's own thread |
 
 `npm test` checks the format against messages encoded by Slipstream itself, and `npm run build` writes `dist`.

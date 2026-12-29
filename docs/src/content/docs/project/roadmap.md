@@ -15,12 +15,11 @@ In approximate order of priority:
 - **Video**: GPU encoding on Windows with Intel and AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Code signing** for Windows and macOS.
-- **Clipboard**: images and files in the browser client.
 - **Proxmox**: folders and copied files, USB devices in VM consoles, live migration, and VirGL displays.
 
 ## Known performance issues
 
-- **GNOME and KDE**: 55 and 51 FPS in a full-page Firefox animation on Fedora 44 with 4 CPUs and no GPU. On GNOME, Firefox's window has no alpha channel (`XRGB`), and Mesa converts every pixel on GNOME's main thread instead of using its fast path. KDE probably has the same problem, but this is not confirmed.
+- **GNOME**: about 60 FPS in a full-page Firefox animation on Fedora 44 with 4 CPUs and no GPU, with nothing to spare. Firefox's window has no alpha channel (`XRGB`), and Mesa converts every pixel on GNOME's main thread instead of using its fast path.
 - **KDE in WSL** (the demo environment) renders each frame twice, because reading DMA-BUFs is too slow there.
 - **niri**: 37 to 39 FPS in the same animation, because it redraws the screen about twice for each change when nested.
 - **COSMIC**: 46 FPS when scrolling and 36 FPS when dragging a window. Its rounded corners, shadows, and window borders are slow without a GPU.

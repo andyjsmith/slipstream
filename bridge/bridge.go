@@ -17,14 +17,17 @@ import (
 //
 // To the browser, the first byte says what follows:
 //
-//	0  JSON about this end: {"protocol": 7}. Always the first message.
+//	0  JSON about this end: {"protocol": 9, "streams": true}. Always the first
+//	   message.
 //	1  A ServerMsg.
 //	2  Part of a picture's stream: a 32-bit little-endian number that tells
 //	   streams apart, a byte with flags, and the bytes that come next.
 //	3  A packet of sound, as the host sent it.
+//	4  Part of a stream with files or images. See streams.go.
 //
 // From the browser, the first byte is the stream to put the rest on: 0 for
 // input, 1 for feedback. The rest is one ClientMsg with its length in front.
+// With 2, it is part of a stream with files or images.
 //
 // Closing codes are the host's own plus 4000.
 const (
@@ -32,11 +35,13 @@ const (
 	toBrowserMessage = 1
 	toBrowserPicture = 2
 	toBrowserSound   = 3
+	toBrowserStream  = 4
 
 	pictureEnd     = 1 // the stream is complete
 	pictureAborted = 2 // the rest of the stream will never come
 
-	fromBrowserStreams = 2
+	fromBrowserStreams = 2 // for input and feedback
+	fromBrowserStream  = 2
 
 	closeCodeBase = 4000
 )
@@ -60,11 +65,13 @@ func (c *Conn) Serve(ctx context.Context, ws *websocket.Conn) {
 	defer cancel()
 	ws.SetReadLimit(maxMessage + 5)
 
+	both := &streams{ctx: ctx, conn: c, ws: ws, open: map[uint32]*stream{}}
 	errs := make(chan error, 3)
 	go func() { errs <- c.sendControl(ctx, ws) }()
 	go func() { errs <- c.sendPictures(ctx, ws) }()
 	go c.sendSound(ctx, ws)
-	go func() { errs <- c.receive(ctx, ws) }()
+	go both.accept()
+	go func() { errs <- c.receive(ctx, ws, both) }()
 	err := <-errs
 
 	code, reason := c.whyClosed(err)
@@ -74,7 +81,7 @@ func (c *Conn) Serve(ctx context.Context, ws *websocket.Conn) {
 }
 
 func (c *Conn) sendControl(ctx context.Context, ws *websocket.Conn) error {
-	about, err := json.Marshal(map[string]int{"protocol": ProtocolVersion})
+	about, err := json.Marshal(map[string]any{"protocol": ProtocolVersion, "streams": true})
 	if err != nil {
 		return err
 	}
@@ -142,12 +149,18 @@ var errBadInput = errors.New("bridge: malformed message from the browser")
 
 // receive passes on what the browser sends. The host treats it like that of
 // any client, so only the framing is checked here.
-func (c *Conn) receive(ctx context.Context, ws *websocket.Conn) error {
+func (c *Conn) receive(ctx context.Context, ws *websocket.Conn, both *streams) error {
 	var streams [fromBrowserStreams]*quic.SendStream
 	for {
 		kind, msg, err := ws.Read(ctx)
 		if err != nil {
 			return err
+		}
+		if kind == websocket.MessageBinary && len(msg) > 0 && msg[0] == fromBrowserStream {
+			if err := both.receive(msg); err != nil {
+				return err
+			}
+			continue
 		}
 		if kind != websocket.MessageBinary || len(msg) < 6 || int(msg[0]) >= len(streams) ||
 			uint64(binary.LittleEndian.Uint32(msg[1:])) != uint64(len(msg)-5) {

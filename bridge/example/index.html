@@ -6,8 +6,13 @@
   html, body { margin: 0; height: 100%; background: #111; color: #ccc; font: 14px system-ui; }
   canvas { display: block; max-width: 100%; max-height: 100%; margin: auto; outline: none; }
   p { position: fixed; left: 12px; bottom: 0; }
+  #transfers { position: fixed; right: 12px; bottom: 12px; display: grid; gap: 8px; width: 300px; }
+  #transfers div { display: grid; gap: 6px; padding: 10px; border-radius: 8px; background: #222e; overflow-wrap: anywhere; }
+  #transfers progress { width: 100%; }
+  .dragging canvas { box-shadow: inset 0 0 0 4px #39f; opacity: .7; }
 </style>
 <p id="status">Connecting…</p>
+<div id="transfers"></div>
 <script type="module">
   import { Viewer, unsupported } from '/client/index.js'
 
@@ -16,6 +21,31 @@
   if (unsupported()) {
     status.textContent = 'This needs a current browser, and HTTPS or localhost.'
   } else {
+    // One box for each transfer and offer.
+    const boxes = new Map()
+    const box = (id, text, button, action) => {
+      let b = boxes.get(id)
+      if (!b) {
+        b = document.createElement('div')
+        b.append(document.createElement('span'), document.createElement('progress'), document.createElement('button'))
+        document.getElementById('transfers').append(b)
+        boxes.set(id, b)
+      }
+      const [name, , press] = b.children
+      name.textContent = text
+      press.textContent = button
+      press.onclick = () => {
+        action()
+        viewer.focus()
+      }
+      return b
+    }
+    const remove = (id) => {
+      boxes.get(id)?.remove()
+      boxes.delete(id)
+    }
+    let offered
+
     const viewer = new Viewer({ url }, {
       connected({ host, desktop }) {
         document.title = host
@@ -25,6 +55,32 @@
       },
       stats: (s) => (window.stats = [...(window.stats ?? []), s]),
       clipboard: (text) => navigator.clipboard.writeText(text).catch(() => {}),
+      clipboardImage: (png) => navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).catch(() => {}),
+      files(offer) {
+        remove(offered)
+        offered = offer?.id
+        if (!offer) return
+        const names = offer.files.filter((f) => f.path.length === 1).map((f) => f.path[0]).join(', ')
+        box(offer.id, `Copied: ${names} (${(offer.total / 1e6).toFixed(1)} MB)`, 'Download', offer.download).children[1].hidden = true
+      },
+      downloaded({ name, content }) {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(content)
+        a.download = name
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
+      },
+      dragging: (over) => document.body.classList.toggle('dragging', over),
+      transfer(t) {
+        const bar = box(t.id, t.name, 'Cancel', () => viewer.cancel(t.id)).children[1]
+        bar.hidden = false
+        bar.max = t.total || 1
+        bar.value = t.done
+      },
+      transferEnded(t, error) {
+        if (error) box(t.id, `${t.name}: ${error}`, 'Close', () => remove(t.id)).children[1].hidden = true
+        else remove(t.id)
+      },
       closed: ({ reason }) => (status.textContent = reason || 'Connection lost'),
     })
     document.body.prepend(viewer.canvas)

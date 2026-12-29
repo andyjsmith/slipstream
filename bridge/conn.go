@@ -176,9 +176,10 @@ func connect(ctx context.Context, port *quic.Transport, addr *net.UDPAddr, finge
 		MaxIncomingUniStreams: 64,
 		// Pictures come in bursts, but when the browser is slow these windows
 		// are all that is kept here for it: the host has to wait.
-		InitialStreamReceiveWindow:     2 << 20,
-		MaxStreamReceiveWindow:         8 << 20,
-		InitialConnectionReceiveWindow: 4 << 20,
+		InitialStreamReceiveWindow: 2 << 20,
+		MaxStreamReceiveWindow:     8 << 20,
+		// Files that the user hasn't asked for yet wait in one of these.
+		InitialConnectionReceiveWindow: 6 << 20,
 		MaxConnectionReceiveWindow:     16 << 20,
 	})
 	var te *quic.TransportError
