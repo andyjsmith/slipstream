@@ -470,9 +470,12 @@ impl Plugs {
         };
         let mut done = add(&mut qmp, Some("xhci.0")).or_else(|_| add(&mut qmp, Some("slipstream-xhci.0")));
         if done.is_err() {
-            // Left to itself, QEMU takes a place that the machine cannot see. The first is where Proxmox would put its own.
-            let places = [json!({"bus": "pci.1", "addr": "0x1b"}), json!({"bus": "pci.1"}), json!({})];
-            self.controller |= places.into_iter().any(|mut a| {
+            // Left to itself, QEMU takes a place that the machine cannot see. Machines of the kind q35 have ports made for
+            // this, of which Proxmox uses the first ones for passed-through devices. For the others, it is where Proxmox
+            // would put its own controller: older q35 machines are not told about what appears there.
+            let ports = (1..=4).rev().map(|n| json!({"bus": format!("ich9-pcie-port-{n}")}));
+            let places = ports.chain([json!({"bus": "pci.1", "addr": "0x1b"}), json!({"bus": "pci.1"}), json!({})]);
+            self.controller |= { places }.any(|mut a| {
                 (a["driver"], a["id"]) = ("qemu-xhci".into(), "slipstream-xhci".into());
                 qmp.command(&json!({"execute": "device_add", "arguments": a}).to_string(), None).is_ok()
             });
