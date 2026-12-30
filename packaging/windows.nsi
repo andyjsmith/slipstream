@@ -17,9 +17,11 @@ SetCompressor /SOLID lzma
 Name "${NAME}"
 !ifdef ARM64
   !define FROM "${ROOT}/dist/arm64"
+  !define USBIPD "usbipd-arm64.msi"
   OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-arm64-setup.exe"
 !else
   !define FROM "${ROOT}/dist"
+  !define USBIPD "usbipd-x64.msi"
   OutFile "${ROOT}/dist/slip-${PART}-${VERSION}-setup.exe"
 !endif
 InstallDir "$PROGRAMFILES64\Slipstream\${PART}"
@@ -30,9 +32,7 @@ RequestExecutionLevel admin
   !define LICENSE "${ROOT}/LICENSE-MIT"
 !endif
 !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
-!ifdef HOST
-  !insertmacro MUI_PAGE_COMPONENTS
-!endif
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -50,9 +50,7 @@ Function .onInit
   ${EndIf}
 !endif
   SetRegView 64
-!ifdef HOST
   Call CheckUsb
-!endif
 FunctionEnd
 Function un.onInit
   SetRegView 64
@@ -160,12 +158,37 @@ Section "Start with Windows" SERVICE
 SectionEnd
 !endif
 
-!ifdef HOST
+!ifdef VIEWER
+; The service of usbipd-win, by its own installer, which stays in charge of updating and removing it.
+Section /o "USB devices" USB
+  ReadRegStr $0 HKLM "SOFTWARE\usbipd-win" "APPLICATIONFOLDER"
+  ${If} $0 == ""
+    SetOutPath "$PLUGINSDIR"
+    File "${ROOT}/dist/usbip/${USBIPD}"
+    DetailPrint "Installing usbipd-win"
+    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\${USBIPD}" /qn /norestart' $0
+    SetOutPath "$INSTDIR"
+    ${If} $0 == 0
+    ${OrIf} $0 == 3010
+      ; It lets the local network in without a password. The viewer connects from this computer only.
+      nsExec::Exec 'netsh advfirewall firewall set rule name="usbipd" new enable=no'
+      Pop $0
+    ${Else}
+      MessageBox MB_ICONEXCLAMATION "usbipd-win was not installed (code $0). The viewer works without it, but cannot share USB devices." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+!endif
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+!ifdef VIEWER
+  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Lets you use this computer's USB devices on the remote desktop. Installs the open source program usbipd-win."
+!else
   !insertmacro MUI_DESCRIPTION_TEXT ${PUBLIC} "Windows treats new networks as public, including those of VMs. Clear this if the computer uses real public networks."
   !insertmacro MUI_DESCRIPTION_TEXT ${DISPLAY} "A display driver for any resolution and up to four screens. Much faster in VMs."
   !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Lets this computer use the USB devices and the microphone of the viewer. Installs the open source driver usbip-win2. USB devices here may stop for a few seconds meanwhile."
   !insertmacro MUI_DESCRIPTION_TEXT ${SERVICE} "Installs a service that shares the login screen and the desktop of whoever is logged in. Without it, the host runs only when you start it."
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function CheckUsb
@@ -176,7 +199,6 @@ Function CheckUsb
     !insertmacro SelectSection ${USB}
   ${EndIf}
 FunctionEnd
-!endif
 
 Section "Uninstall"
   SetShellVarContext all

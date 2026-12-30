@@ -95,7 +95,7 @@ On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname 
 
 **On a Windows host**, select **USB and microphone** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
 
-**On a Windows computer with the viewer**, install [usbipd-win](https://github.com/dorssel/usbipd-win). Then share a device once, as administrator:
+**On a Windows computer with the viewer**, select **USB devices** in the viewer's installer. This installs the open source program [usbipd-win](https://github.com/dorssel/usbipd-win), which stays installed if you uninstall Slipstream. Then share each device once, in a terminal that you open as administrator:
 
 ```powershell
 usbipd list
@@ -124,5 +124,5 @@ Then connect with the viewer, open the settings and select the device under **US
 - The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
 
 :::caution
-usbipd accepts connections from the network without a password. Block TCP port 3240 in the local firewall. Slipstream connects to it only from the same computer.
+usbipd accepts connections from the network without a password. Slipstream connects to it only from the same computer, so the viewer's installer turns off the firewall rule `usbipd` that usbipd-win adds. If you installed usbipd-win yourself, or use Linux, block TCP port 3240 in the local firewall.
 :::

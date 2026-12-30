@@ -165,6 +165,10 @@ jobs:
           $command
           if ("$command" -notlike '*\slip-viewer.exe" "%1"*') { throw 'not registered' }
           & "$env:ProgramFiles\Slipstream\viewer\slip-viewer.exe" --version
+          if (Get-Service usbipd -ErrorAction Ignore) { throw 'usbipd-win was not asked for' }
+          Start-Process $setup.FullName -ArgumentList '/S /USB' -Wait
+          if ((Get-Service usbipd).Status -ne 'Running') { throw 'usbipd-win does not run' }
+          if ((Get-NetFirewallRule -DisplayName usbipd).Enabled -ne 'False') { throw 'the network can reach usbipd-win' }
           Start-Process "$env:ProgramFiles\Slipstream\viewer\uninstall.exe" -ArgumentList '/S', "_?=$env:ProgramFiles\Slipstream\viewer" -Wait
           if ((Test-Path HKLM:\Software\Classes\.slipstream) -or (Test-Path HKLM:\Software\Classes\Slipstream.Connection)) { throw 'still registered' }
           exit 0
