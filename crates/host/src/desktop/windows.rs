@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     codec::{CaptureSink, Captured, Rect},
-    native::{counter_us, monotonic_us},
+    native::{counter_us, monotonic_us, mute},
     LocalMonitors, Sink, Sinks,
 };
 use anyhow::{ensure, Context, Result};
@@ -29,10 +29,10 @@ use windows::{
 /// Windows refuses to go from here to a lower rate. For fewer frames than that, only capture slows down.
 const LEAST_HZ: u32 = 60;
 
-pub fn open(local: LocalMonitors) -> Result<Desktop> {
+pub fn open(local: LocalMonitors, local_sound: bool) -> Result<Desktop> {
     let ours = virtual_display::installed();
     let mut scales = Scales::default();
-    let monitors = Arc::new(Mutex::new(Monitors::new(if ours { local } else { LocalMonitors::Off })?));
+    let monitors = Arc::new(Mutex::new(Monitors::new(if ours { local } else { LocalMonitors::Off }, local_sound)?));
     let keep = Box::new(Restore(monitors.clone()));
     let resting = lock(&monitors).resting;
     if ours && !resting {
@@ -515,10 +515,14 @@ struct Monitors {
     real: bool,
     /// How they were arranged.
     before: Option<Layout>,
+    /// The speakers may play on while the monitors are off.
+    sound: bool,
+    /// We silenced them.
+    muted: bool,
 }
 
 impl Monitors {
-    fn new(local: LocalMonitors) -> Result<Self> {
+    fn new(local: LocalMonitors, sound: bool) -> Result<Self> {
         let now = Layout::current()?;
         // Our screens are still there if the previous host crashed, and the desktop may be unlocked.
         let left_over = now.has_ours();
@@ -526,7 +530,15 @@ impl Monitors {
         // Until the first viewer comes, a virtual machine's console keeps the desktop too: somebody may be installing us there.
         let resting = !left_over && local != LocalMonitors::Off && !now.is_empty();
         stay_awake(!resting);
-        Ok(Self { local, resting, real, before: (!left_over).then_some(now) })
+        // A host that crashed left the speakers silent too.
+        let mut m = Self { local, resting, real, before: (!left_over).then_some(now), sound, muted: false };
+        m.muted = left_over && m.hidden() && !sound;
+        Ok(m)
+    }
+
+    /// Whether the computer's own monitors are off and it is locked afterwards, rather than showing what the viewer does.
+    fn hidden(&self) -> bool {
+        self.local == LocalMonitors::On || self.local == LocalMonitors::Auto && self.real
     }
 
     /// A viewer needs the desktop.
@@ -534,6 +546,10 @@ impl Monitors {
         if self.resting {
             (self.before, self.real) = (Some(Layout::current()?), virtual_display::real_monitors());
             self.resting = false;
+            if self.hidden() && !self.sound {
+                // Without speakers there is nothing to do.
+                self.muted = mute(true).unwrap_or(false);
+            }
         }
         stay_awake(true);
         Ok(())
@@ -542,10 +558,12 @@ impl Monitors {
     /// Nobody needs it anymore. Whoever sits at the computer must not find it open.
     fn rest(&mut self, stop_capture: impl FnOnce()) -> Result<()> {
         self.real |= virtual_display::real_monitors();
-        if self.resting || self.local == LocalMonitors::Off || self.local == LocalMonitors::Auto && !self.real {
+        // Without our screens, the viewer saw the computer's own monitor, which got another size for that.
+        let shared = !virtual_display::installed();
+        if self.resting || !shared && !self.hidden() {
             return Ok(());
         }
-        ensure!(lock_computer(), "Windows did not lock the computer");
+        ensure!(shared || lock_computer(), "Windows did not lock the computer");
         stop_capture();
         self.give_back();
         stay_awake(false);
@@ -554,13 +572,40 @@ impl Monitors {
 
     fn give_back(&mut self) {
         follow_desktop();
-        // SAFETY: no arguments means the saved settings.
-        unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
-        if let Some(Err(e)) = self.before.take().map(|l| l.apply(false)) {
-            eprintln!("could not bring the screens back: {e:#}");
+        let before = self.before.take();
+        if !before.as_ref().is_some_and(Layout::is_shown) {
+            // SAFETY: no arguments means the saved settings.
+            unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
+            if let Some(Err(e)) = before.as_ref().map(|l| l.apply(false)) {
+                eprintln!("could not bring the screens back: {e:#}");
+            }
         }
         virtual_display::off();
+        if let Some(l) = before {
+            bring_back(&l);
+        }
+        if std::mem::take(&mut self.muted) {
+            let _ = mute(false);
+        }
         self.resting = true;
+    }
+}
+
+/// Monitors take a moment to wake up. Until then, Windows arranges what it has by its own ideas, often at 60 Hz.
+fn bring_back(before: &Layout) {
+    let (start, mut good) = (Instant::now(), 0);
+    while good < 5 {
+        if before.is_shown() {
+            good += 1;
+        } else if start.elapsed() > Duration::from_secs(6) {
+            // Perhaps somebody switched one off or unplugged it.
+            return eprintln!("the monitors are not as they were before");
+        } else {
+            good = 0;
+            follow_desktop();
+            let _ = before.apply(false);
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -570,7 +615,7 @@ impl Drop for Restore {
     fn drop(&mut self) {
         let mut m = lock(&self.0);
         if !m.resting {
-            if m.local != LocalMonitors::Off && (m.real || m.local == LocalMonitors::On) && !lock_computer() {
+            if m.hidden() && !lock_computer() {
                 eprintln!("Windows did not lock the computer");
             }
             m.give_back();
@@ -598,12 +643,21 @@ fn stay_awake(screens: bool) {
 
 /// Locks the computer and waits until it is. True as well if nobody is logged in.
 fn lock_computer() -> bool {
-    let start = Instant::now();
+    let (start, mut ours) = (Instant::now(), false);
     loop {
         match locked() {
-            Some(true) => return true,
-            // SAFETY: no preconditions.
-            Some(false) => drop(unsafe { LockWorkStation() }),
+            Some(true) => {
+                if ours {
+                    // The lock screen is still being drawn, and may stay unfinished if the monitors change meanwhile.
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                return true;
+            }
+            Some(false) => {
+                ours = true;
+                // SAFETY: no preconditions.
+                drop(unsafe { LockWorkStation() });
+            }
             None => {}
         }
         if start.elapsed() > Duration::from_secs(3) {

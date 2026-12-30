@@ -5,7 +5,7 @@ use slip_proto::audio::{CHANNELS, RATE};
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::CloseHandle,
-    Media::{timeBeginPeriod, Audio::*},
+    Media::{timeBeginPeriod, Audio::{Endpoints::IAudioEndpointVolume, *}},
     System::{
         Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED},
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
@@ -50,6 +50,22 @@ pub fn monotonic_us() -> u64 {
     // SAFETY: writes to a valid integer.
     let _ = unsafe { QueryPerformanceCounter(&mut t) };
     counter_us(t)
+}
+
+/// Silences the computer's own speakers, or lets them play again. What is played can still be recorded.
+/// False if they were like that already.
+pub fn mute(on: bool) -> Result<bool> {
+    // SAFETY: COM calls with valid arguments. Initializing twice does no harm.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let volume: IAudioEndpointVolume = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+        if volume.GetMute()?.as_bool() == on {
+            return Ok(false);
+        }
+        volume.SetMute(on, std::ptr::null())?;
+    }
+    Ok(true)
 }
 
 /// Passes on whatever the default sound output plays, as interleaved 48 kHz stereo. Never returns.

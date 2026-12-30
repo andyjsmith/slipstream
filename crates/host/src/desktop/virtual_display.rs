@@ -255,6 +255,20 @@ impl Layout {
         Ok(())
     }
 
+    /// Whether the same screens are in use now, at the same places, sizes and rates.
+    pub fn is_shown(&self) -> bool {
+        let screens = |l: &Self| {
+            let mut all: Vec<_> = l.0.iter().map(|p| {
+                let (r, a) = (p.targetInfo.refreshRate, l.area(p));
+                let rate = (f64::from(r.Numerator) / f64::from(r.Denominator.max(1))).round() as u32;
+                (p.targetInfo.adapterId.LowPart, p.targetInfo.id, rate, a.map(|a| (a.position.x, a.position.y, a.width, a.height)))
+            }).collect();
+            all.sort_unstable();
+            all
+        };
+        Self::current().is_ok_and(|now| screens(&now) == screens(self))
+    }
+
     /// Position and size of an active path's part of the desktop.
     fn area(&self, p: &DISPLAYCONFIG_PATH_INFO) -> Option<DISPLAYCONFIG_SOURCE_MODE> {
         // SAFETY: an active path's index leads to a source mode, which the type confirms.

@@ -352,7 +352,7 @@ async fn open(args: &Args) -> Result<Desktop> {
         return Ok(desktop);
     }
     #[cfg(windows)]
-    return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off });
+    return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off }, args.local_sound);
     #[cfg(not(windows))]
     desktop::open(args.fps, args.borrowed()).await
 }

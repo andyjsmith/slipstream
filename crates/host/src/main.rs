@@ -118,6 +118,10 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long, value_enum, default_value_t = LocalMonitors::Auto)]
     local_monitors: LocalMonitors,
+    /// Go on playing sound at the computer while its monitors are off for a viewer. Only for the service
+    #[cfg(windows)]
+    #[arg(long)]
+    local_sound: bool,
     /// Run as the system's service, which lets users log in and gives each a desktop: the one open here, or a new one
     #[cfg(target_os = "linux")]
     #[arg(long)]
