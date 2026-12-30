@@ -21,7 +21,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         encode(&m).unwrap()
     }
     let t = |x, y, w, h| Tile { x, y, w, h };
-    let settings = |fps, quality, bitrate_mbps| Settings { fps, quality, bitrate_mbps, exact: true, audio: false, mode: Mode::Speed };
+    let settings = |fps, quality, bitrate_mbps| Settings { fps, quality, bitrate_mbps, exact: true, audio: false, mode: Mode::Speed, fit: Fit::Host };
     let hello = ClientHello {
         version: PROTOCOL_VERSION, machine: "231".into(), auth: Auth::Password { user: "ann@pve!quicksand".into(), password: "s3cret".into() },
         codecs: vec![Codec::H264], settings: settings(60, 75, 0), screens: vec![],

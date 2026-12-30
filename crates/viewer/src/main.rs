@@ -82,9 +82,10 @@ pub struct Args {
     /// Can be given several times
     #[arg(long, value_name = "BUSID")]
     usb: Vec<String>,
-    /// Resize the remote desktop along with the window
-    #[arg(long)]
-    auto_resize: Option<bool>,
+    /// The size of the remote desktop: viewer (it follows the window), host (it keeps its own), or auto, which keeps it on
+    /// computers with real monitors
+    #[arg(long, value_name = "WHOSE")]
+    size: Option<slip_proto::Fit>,
     /// How large the desktop draws things, in percent; 0 is like this display, 1 leaves it to the desktop
     #[arg(long)]
     scale: Option<u32>,

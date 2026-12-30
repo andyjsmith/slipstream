@@ -35,7 +35,7 @@ object Core {
     @JvmStatic external fun init(context: Context, files: String, cache: String)
     @JvmStatic external fun start(
         listener: Listener, address: String, user: String, password: String, width: Int, height: Int, scale: Int,
-        density: Float, touchpad: Boolean, clipboard: Boolean, fps: Int, quality: Int, mbps: Int, mode: Int, sound: Boolean,
+        density: Float, touchpad: Boolean, clipboard: Boolean, fps: Int, quality: Int, mbps: Int, mode: Int, sound: Boolean, fit: Int,
     ): Long
     /** Waits a moment, so not on the main thread. */
     @JvmStatic external fun stop(session: Long)
@@ -67,7 +67,7 @@ object Core {
     @JvmStatic external fun sendFiles(session: Long, files: Array<String>)
     @JvmStatic external fun cancel(session: Long, transfer: Long)
     @JvmStatic external fun microphone(session: Long, on: Boolean)
-    @JvmStatic external fun settings(session: Long, fps: Int, quality: Int, mbps: Int, mode: Int, sound: Boolean)
+    @JvmStatic external fun settings(session: Long, fps: Int, quality: Int, mbps: Int, mode: Int, sound: Boolean, fit: Int)
     @JvmStatic external fun screen(session: Long, width: Int, height: Int, scale: Int)
     @JvmStatic external fun stats(session: Long): String
     @JvmStatic external fun forget(address: String)

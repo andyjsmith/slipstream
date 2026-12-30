@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 /* Changes whenever programs have to be compiled again. */
-#define SLIP_ABI 3
+#define SLIP_ABI 4
 #define SLIP_NO_LIMIT UINT32_MAX
 #define SLIP_MAX_SCREENS 4
 
@@ -26,6 +26,10 @@ typedef struct slip_client slip_client;
 
 /* What matters most: the highest frame rate, less work for the host, or little bandwidth. */
 enum { SLIP_MODE_SPEED, SLIP_MODE_LOW_CPU, SLIP_MODE_LOW_BANDWIDTH };
+
+/* Which size the desktop has: that of the computer's own monitors if it has real ones and else the one asked for, always the
+   one asked for, or always its own. */
+enum { SLIP_SIZE_AUTO, SLIP_SIZE_VIEWER, SLIP_SIZE_HOST };
 
 /* What to ask the host for. It may cap any of it. */
 typedef struct {
@@ -35,6 +39,7 @@ typedef struct {
     bool exact;            /* send areas that stopped changing again as exact pixels */
     bool sound;            /* play the host's sound */
     int mode;              /* one of SLIP_MODE_ */
+    int size;              /* one of SLIP_SIZE_ */
 } slip_settings;
 
 /* One screen of the desktop: its place among the others and its size, in pixels. */

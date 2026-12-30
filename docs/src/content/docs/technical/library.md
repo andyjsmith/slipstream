@@ -65,7 +65,7 @@ slip_close(c);
 - **Host verification.** Respond to `SLIP_TRUST` with `slip_trust`. This event occurs for unknown hosts, unless `accept_new` is set, and always when a known host's fingerprint changed. Always show changed fingerprints to the user. If you set `fingerprint`, only that host is accepted and the event does not occur.
 - **Login.** Respond to `SLIP_LOGIN` with `slip_login`.
 - **Reconnecting.** After `SLIP_LOST`, the library reconnects automatically. After `SLIP_ENDED`, it does not.
-- **Resizing.** Call `slip_change_screens` after your window was resized, with a short delay. Some desktops cannot be resized, so always scale the picture from `on_picture` to your window.
+- **Resizing.** Call `slip_change_screens` after your window was resized, with a short delay. Some desktops cannot be resized, and computers with a real monitor keep their resolution unless `size` is `SLIP_SIZE_VIEWER`. So always scale the picture from `on_picture` to your window.
 - **Keyboard.** Send scan codes, not characters. The remote system applies its own keyboard layout.
 - **Clipboard.** `SLIP_CLIPBOARD`, `SLIP_COPIED_IMAGE`, and `SLIP_COPIED_FILES` report what was copied on the remote desktop. Send what was copied locally with `slip_clipboard`, `slip_copy_image`, and `slip_copy_files`. The flags in `SLIP_ACCEPTS` say what the host supports. Copied files are already on the local computer when the event occurs.
 - **Files.** `slip_send_files` sends files to the remote user's `Downloads` folder. `SLIP_TRANSFER` reports the progress, `SLIP_TRANSFER_ENDED` the result, and `slip_cancel_transfer` cancels.

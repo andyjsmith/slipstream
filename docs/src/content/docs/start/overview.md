@@ -49,7 +49,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 
 - H.264 video at up to 240 FPS
 - Lossless pixels for areas that are not changing
-- Up to four monitors, resized to match the viewer
+- Up to four monitors, resized to match the viewer. Computers with a real monitor keep their resolution, if you want
 - Uncompressed audio from the host
 - Shared clipboard for text, images, and files
 - Send files by dropping them on the viewer's window

@@ -46,7 +46,7 @@ data class Moving(val id: Long, val name: String, val sending: Boolean, val perc
 class Notice(val text: String, val action: String? = null, val act: () -> Unit = {})
 
 /** A connection and what is known about it. Everything here is for the main thread. */
-class Desktop(private val context: Context, private val store: Store, val computer: Computer, shape: Shape?, density: Float) : Core.Listener {
+class Desktop(private val context: Context, private val store: Store, val computer: Computer, shape: Shape, density: Float) : Core.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor()
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -71,6 +71,9 @@ class Desktop(private val context: Context, private val store: Store, val comput
         private set
     var touchpad by mutableStateOf(store.prefs.touchpad)
         private set
+    /** A place in [Fit]. */
+    var fit by mutableIntStateOf(store.computers.firstOrNull { it.id == computer.id }?.fit ?: store.prefs.fit)
+        private set
     /** Bits of the keys that wait for the next one. */
     var modifiers by mutableIntStateOf(0)
         private set
@@ -86,8 +89,8 @@ class Desktop(private val context: Context, private val store: Store, val comput
         val p = store.prefs
         val password = store.password(computer.id).orEmpty()
         session = Core.start(
-            this, computer.address, computer.user, password, shape?.width ?: 0, shape?.height ?: 0, shape?.scale ?: 0, density,
-            p.touchpad, p.clipboard, p.fps, p.quality, p.mbps, p.mode, p.sound,
+            this, computer.address, computer.user, password, shape.width, shape.height, shape.scale, density,
+            p.touchpad, p.clipboard, p.fps, p.quality, p.mbps, p.mode, p.sound, fit,
         )
         if (session == 0L) question = Question.Over("Something went wrong inside the app.")
     }
@@ -108,7 +111,7 @@ class Desktop(private val context: Context, private val store: Store, val comput
                 live = true
                 offered?.let { (user, password) ->
                     if (store.computers.any { it.id == computer.id }) {
-                        store.put(computer.copy(user = user))
+                        store.put(computer.copy(user = user, fit = store.computers.first { it.id == computer.id }.fit))
                         store.setPassword(computer.id, password.ifEmpty { null })
                     }
                 }
@@ -214,6 +217,14 @@ class Desktop(private val context: Context, private val store: Store, val comput
         touchpad = on
         store.change(store.prefs.copy(touchpad = on))
         Core.touchpad(session, on)
+    }
+
+    /** Remembered for this computer, if it is in the list. */
+    fun useFit(to: Fit) {
+        fit = to.ordinal
+        store.computers.firstOrNull { it.id == computer.id }?.let { store.put(it.copy(fit = fit)) }
+        val p = store.prefs
+        Core.settings(session, p.fps, p.quality, p.mbps, p.mode, p.sound, fit)
     }
 
     fun useMicrophone(on: Boolean) {

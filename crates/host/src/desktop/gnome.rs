@@ -72,6 +72,7 @@ impl Dark {
 /// `borrowed`: the desktop is on real screens, which stay off as long as ours are there.
 pub async fn open(fps: u32, borrowed: bool, dark: Option<Dark>) -> Result<Desktop> {
     let bus = Connection::session().await.context("no session bus")?;
+    let own = if borrowed && !super::x11::is_virtual_card() { main_monitor(&bus).await.unwrap_or_default() } else { vec![] };
     let remote = Proxy::new(&bus, REMOTE, "/org/gnome/Mutter/RemoteDesktop", REMOTE).await?;
     let path: OwnedObjectPath = remote.call("CreateSession", &()).await.context("GNOME refused remote control")?;
     let session = Proxy::new(&bus, REMOTE, path, "org.gnome.Mutter.RemoteDesktop.Session").await?;
@@ -118,6 +119,7 @@ pub async fn open(fps: u32, borrowed: bool, dark: Option<Dark>) -> Result<Deskto
             }
         }),
         clipboard: Box::new(move |rx, changed| clip_rt.block_on(clipboard(clip, rx, changed))),
+        own: Box::new(move || own.clone()),
         set_mode: Box::new(move |want, r| rt.block_on(screens.set(want, r.turns()))),
         alone: borrowed,
         keep: Box::new((bus, session, casting)),
@@ -240,6 +242,20 @@ async fn state(bus: &Connection) -> Result<State> {
     let changeable = more.get("supports-changing-layout-mode").is_some_and(|v| bool::try_from(v).unwrap_or(false));
     let in_pixels = !changeable && more.get("layout-mode").is_some_and(|v| u32::try_from(v) == Ok(2));
     Ok(State { display: p, serial, monitors, places, in_pixels })
+}
+
+/// The main one of the computer's monitors, if it has any.
+async fn main_monitor(bus: &Connection) -> Result<Vec<ScreenMode>> {
+    let p = Proxy::new(bus, DISPLAY, "/org/gnome/Mutter/DisplayConfig", DISPLAY).await?;
+    let (_, monitors, places, _): (u32, Vec<Monitor>, Vec<Logical>, HashMap<String, OwnedVariant>) = p.call("GetCurrentState", &()).await?;
+    let found = places.iter().find(|l| l.4).and_then(|l| {
+        let (_, modes, _) = monitors.iter().find(|m| l.5.first() == Some(&m.0))?;
+        let mode = modes.iter().find(|m| m.6.get("is-current").is_some_and(|v| bool::try_from(v).unwrap_or(false)))?;
+        // Turned by a quarter, as odd numbers say, it is as wide as the mode is high.
+        let (width, height) = if l.3 % 2 == 1 { (mode.2, mode.1) } else { (mode.1, mode.2) };
+        Some(ScreenMode { x: 0, y: 0, width: width as u32, height: height as u32, scale: (l.2 * 100.0).round() as u32 })
+    });
+    Ok(found.into_iter().collect())
 }
 
 /// Waits until GNOME has this many of our screens. They come with their first picture.

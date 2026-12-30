@@ -116,6 +116,7 @@ pub async fn open(control: &Path, wait: bool, agent: bool, clipboard: bool) -> R
             Some(a) => clip_rt.block_on(a.run(incoming, changed, clipboard)),
             None => clip_rt.block_on(text_only(&clip_bus, incoming, changed)),
         }),
+        own: Box::new(Vec::new),
         set_mode: Box::new(move |screens, r| {
             fps.store(r.fps, Relaxed);
             let Some(s) = screens.first() else { return Ok(()) };

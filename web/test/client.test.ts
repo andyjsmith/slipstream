@@ -35,7 +35,7 @@ test('client messages match Slipstream', () => {
     requestKeyframe: { type: 'requestKeyframe' },
     clientClipboard: { type: 'clipboard', text: 'héllo' },
     screens: { type: 'resize', width: 1920, height: 1080 },
-    settings: { type: 'settings', settings: { fps: 144, quality: 80, bitrateMbps: 300, exact: true, audio: false, mode: 'speed' } },
+    settings: { type: 'settings', settings: { fps: 144, quality: 80, bitrateMbps: 300, exact: true, audio: false, mode: 'speed', size: 'host' } },
   }
   for (const [name, m] of Object.entries(messages)) assert.deepEqual(encode(m), bytes(name), name)
   assert.deepEqual(encode({ type: 'releaseAll' }, [1]), Uint8Array.of(1, 1, 0, 0, 0, 4))

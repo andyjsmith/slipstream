@@ -84,6 +84,9 @@ struct Args {
     /// Put this text on the desktop's clipboard. Texts copied there are always printed
     #[arg(long)]
     copy: Option<String>,
+    /// The size of the desktop: auto, viewer, or host
+    #[arg(long, default_value = "auto")]
+    fit: slip_proto::Fit,
     /// Share a microphone that hears a tone of 440 Hz
     #[arg(long)]
     tone: bool,
@@ -144,7 +147,7 @@ fn key_for(c: char) -> Option<(u16, bool)> {
 async fn main() -> Result<()> {
     let a = Args::parse();
     ON.store(a.on, std::sync::atomic::Ordering::Relaxed);
-    let settings = Settings { fps: a.fps, quality: a.quality, exact: !a.no_exact, bitrate_mbps: a.bitrate_mbps, ..Default::default() };
+    let settings = Settings { fps: a.fps, quality: a.quality, exact: !a.no_exact, bitrate_mbps: a.bitrate_mbps, fit: a.fit, ..Default::default() };
     let first = a.size.map(|s| s.0).unwrap_or_default();
     let dialed = Client::dial(a.host, a.key.as_ref().map(|k| k.fingerprint).or(a.fingerprint)).await?;
     let auth = match (a.user, &a.key) {

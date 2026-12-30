@@ -53,6 +53,13 @@ struct DesktopScreen: View {
             if menu {
                 tool("Keyboard", "keyboard") { typing.toggle(); menu = false }
                 tool(desktop.touchpad ? "Touchpad. Change to direct touch" : "Direct touch. Change to touchpad", desktop.touchpad ? "cursorarrow" : "hand.tap") { desktop.useTouchpad(!desktop.touchpad) }
+                Menu {
+                    Picker("Desktop size", selection: Binding(get: { desktop.fit }, set: { desktop.useFit($0); menu = false })) {
+                        Text("Automatic size").tag(Fit.automatic)
+                        Text("Size of this device").tag(Fit.device)
+                        Text("Its own size").tag(Fit.host)
+                    }
+                } label: { Image(systemName: "aspectratio").frame(width: 43, height: 38) }.accessibilityLabel("Desktop size").foregroundStyle(Color.primary)
                 tool("Zoom", "plus.magnifyingglass") { desktop.zoom(); menu = false }
                 if desktop.takesFiles { tool("Send files", "square.and.arrow.up") { picking = true; menu = false } }
                 if desktop.takesMicrophone { tool(desktop.microphone ? "Stop sharing the microphone" : "Share the microphone", desktop.microphone ? "mic" : "mic.slash") { desktop.useMicrophone(!desktop.microphone) } }
@@ -72,7 +79,7 @@ struct DesktopScreen: View {
     }
 
     private func tool(_ name: String, _ image: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Image(systemName: image).frame(width: 46, height: 38) }.accessibilityLabel(name).foregroundStyle(Color.primary)
+        Button(action: act) { Image(systemName: image).frame(width: 43, height: 38) }.accessibilityLabel(name).foregroundStyle(Color.primary)
     }
 
     private func transfer(_ m: Moving) -> some View {

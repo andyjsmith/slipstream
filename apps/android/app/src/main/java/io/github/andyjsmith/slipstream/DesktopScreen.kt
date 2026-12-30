@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -183,6 +188,17 @@ private fun Controls(desktop: Desktop, open: Boolean, change: (Boolean) -> Unit,
                     desktop.useTouchpad(!desktop.touchpad)
                     desktop.notice = Notice(if (desktop.touchpad) "Your finger moves the pointer" else "You click what you touch")
                 }
+                var sizes by remember { mutableStateOf(false) }
+                Box {
+                    Tool(Icons.Default.AspectRatio, "Desktop size") { sizes = true }
+                    DropdownMenu(sizes, { sizes = false }) {
+                        for (f in Fit.entries) DropdownMenuItem(
+                            { Text(if (f == Fit.Automatic) "Automatic size" else if (f == Fit.Device) "Size of this device" else "Its own size") },
+                            { desktop.useFit(f); sizes = false; change(false) },
+                            trailingIcon = { if (desktop.fit == f.ordinal) Icon(Icons.Default.Check, "Chosen") },
+                        )
+                    }
+                }
                 Tool(Icons.Default.ZoomIn, "Zoom", then(desktop::zoom))
                 if (desktop.takesFiles) Tool(Icons.Default.UploadFile, "Send files", then { files.launch(arrayOf("*/*")) })
                 if (desktop.takesMicrophone) Tool(if (desktop.microphone) Icons.Default.Mic else Icons.Default.MicOff, if (desktop.microphone) "Stop sharing the microphone" else "Share the microphone", ::microphone)
@@ -194,7 +210,7 @@ private fun Controls(desktop: Desktop, open: Boolean, change: (Boolean) -> Unit,
 }
 
 @Composable
-private fun Tool(icon: ImageVector, about: String, act: () -> Unit) = IconButton(act) { Icon(icon, about) }
+private fun Tool(icon: ImageVector, about: String, act: () -> Unit) = IconButton(act, Modifier.size(42.dp, 48.dp)) { Icon(icon, about) }
 
 /** Keys that keyboards on phones do not have. */
 @Composable

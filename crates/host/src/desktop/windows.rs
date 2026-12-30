@@ -33,6 +33,7 @@ pub fn open(local: LocalMonitors, local_sound: bool) -> Result<Desktop> {
     let ours = virtual_display::installed();
     let mut scales = Scales::default();
     let monitors = Arc::new(Mutex::new(Monitors::new(if ours { local } else { LocalMonitors::Off }, local_sound)?));
+    let owner = monitors.clone();
     let keep = Box::new(Restore(monitors.clone()));
     let resting = lock(&monitors).resting;
     if ours && !resting {
@@ -54,6 +55,7 @@ pub fn open(local: LocalMonitors, local_sound: bool) -> Result<Desktop> {
         capture: Box::new(move |sinks| capture_all(&sinks, &rate, &for_capture)),
         clipboard: Box::new(crate::clipboard_windows::share),
         input: Box::new(move |rx| input(rx, &for_input)),
+        own: Box::new(move || lock(&owner).own()),
         set_mode: Box::new(move |want, r| {
             if want.is_empty() {
                 return lock(&monitors).rest(|| arranged.set(vec![]));
@@ -539,6 +541,13 @@ impl Monitors {
     /// Whether the computer's own monitors are off and it is locked afterwards, rather than showing what the viewer does.
     fn hidden(&self) -> bool {
         self.local == LocalMonitors::On || self.local == LocalMonitors::Auto && self.real
+    }
+
+    /// The real monitors as they are without a viewer.
+    fn own(&self) -> Vec<ScreenMode> {
+        let now = if self.resting { Layout::current().ok() } else { None };
+        let real = if self.resting { virtual_display::real_monitors() } else { self.real };
+        now.as_ref().or(self.before.as_ref()).filter(|_| real).map(Layout::screens).unwrap_or_default()
     }
 
     /// A viewer needs the desktop.

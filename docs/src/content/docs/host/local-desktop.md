@@ -12,7 +12,7 @@ When you connect:
 1. The host checks your password and finds your local session.
 2. It unlocks the session if it is locked.
 3. It turns off the computer's monitors and blocks its keyboards and mice.
-4. It resizes the desktop to match the viewer.
+4. The desktop keeps the resolution of the main monitor, unless the viewer's [**Desktop size**](/slipstream/viewer/settings/#desktop-size) says otherwise. In a VM, it is resized to match the viewer.
 
 When you close the viewer, the host locks the session and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The session is also locked if the host stops or crashes.
 

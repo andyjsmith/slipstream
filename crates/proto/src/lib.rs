@@ -18,9 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/9";
+pub const ALPN: &[u8] = b"slip/10";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -71,6 +71,38 @@ impl std::str::FromStr for Mode {
     }
 }
 
+/// Which size the desktop has while it is shared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fit {
+    /// That of its own monitors, if it has real ones, and otherwise the one that the viewer asks for.
+    #[default]
+    Auto,
+    /// The one that the viewer asks for.
+    Viewer,
+    /// The one it has by itself.
+    Host,
+}
+
+impl Fit {
+    pub const ALL: [Fit; 3] = [Fit::Auto, Fit::Viewer, Fit::Host];
+
+    /// As it is written on command lines and in files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Fit::Auto => "auto",
+            Fit::Viewer => "viewer",
+            Fit::Host => "host",
+        }
+    }
+}
+
+impl std::str::FromStr for Fit {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Fit::ALL.into_iter().find(|f| f.name() == s).ok_or_else(|| "use auto, viewer, or host".into())
+    }
+}
+
 /// As [`Settings::bitrate_mbps`]: as much as the host allows, whatever the network does.
 pub const NO_LIMIT: u32 = u32::MAX;
 
@@ -88,11 +120,12 @@ pub struct Settings {
     pub exact: bool,
     pub audio: bool,
     pub mode: Mode,
+    pub fit: Fit,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { fps: 60, quality: 75, bitrate_mbps: 0, exact: true, audio: true, mode: Mode::Speed }
+        Self { fps: 60, quality: 75, bitrate_mbps: 0, exact: true, audio: true, mode: Mode::Speed, fit: Fit::Auto }
     }
 }
 

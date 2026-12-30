@@ -7,6 +7,8 @@ struct Computer: Codable, Identifiable, Equatable {
     var name = ""
     var address = ""
     var user = ""
+    /// Nil takes the one of the settings.
+    var fit: Fit?
 
     var bare: String { address.hasPrefix("slip://") ? String(address.dropFirst(7)) : address }
     var title: String { name.isEmpty ? bare : name }
@@ -18,9 +20,20 @@ enum Sizes: Int, Codable, CaseIterable {
     var more: Int { [-50, 0, 50][rawValue] }
 }
 
+/// Which size a desktop has. The numbers are those of the native half.
+enum Fit: Int, Codable, CaseIterable {
+    case automatic, device, host
+    var title: String { ["Automatic", "This device", "Its own"][rawValue] }
+    var about: String {
+        ["Computers with a monitor keep their resolution. Others, such as virtual machines, get the size of this device.",
+         "The desktop gets the size of this device, where the host can do that.",
+         "The desktop keeps its resolution, and is shown smaller or larger."][rawValue]
+    }
+}
+
 struct Prefs: Codable, Equatable {
     var touchpad = true
-    var matchScreen = true
+    var fit = Fit.automatic
     var sizes = Sizes.automatic
     var fps = 0
     var quality = 75.0

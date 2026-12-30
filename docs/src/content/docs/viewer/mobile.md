@@ -49,6 +49,14 @@ Links that begin with `slip://` open in the app.
 
 A mouse works as it does on a computer.
 
+## Desktop size
+
+A computer with a real monitor keeps its resolution. Everything else, such as VMs, gets the size of your device. **Desktop size** in the menu changes this for one computer, and the app remembers it. The app's settings have the default for all others:
+
+- **Automatic**: as described above.
+- **This device**: the desktop always gets the size of your device.
+- **Its own**: the desktop is never resized.
+
 ## Keyboard
 
 **Keyboard** in the menu opens the on-screen keyboard, with a row for keys that phones do not have. Scroll the row sideways for more of them. **Ctrl**, **Alt**, **Shift**, and **Win** stay pressed until the next key.

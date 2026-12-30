@@ -14,6 +14,13 @@ pub struct AppSettings {
     mbps: i32,
     mode: i32,
     sound: bool,
+    fit: i32,
+}
+
+impl From<AppSettings> for slip_proto::Settings {
+    fn from(s: AppSettings) -> Self {
+        settings(s.fps, s.quality, s.mbps, s.mode, s.sound, s.fit)
+    }
 }
 
 struct Listener(*mut c_void, Tell);
@@ -47,7 +54,7 @@ pub unsafe extern "C" fn slip_app_start(
     let listener = Listener(user, news);
     let options = Options {
         target: Target { address: string(address), user: string(name), password: string(password), remember: true, ..Default::default() },
-        settings: settings(s.fps, s.quality, s.mbps, s.mode, s.sound), screen: screen(width, height, scale), clipboard, touchpad, density,
+        settings: s.into(), screen: screen(width, height, scale), clipboard, touchpad, density,
     };
     match Session::start(options, Arc::new(move |n| listener.tell(&n))) {
         Ok(s) => Box::into_raw(Box::new(s)),
@@ -97,6 +104,7 @@ calls! {
     slip_app_again(s) { s.again() }
     slip_app_resize(s, width: u32, height: u32) { s.resize((width.max(1), height.max(1))) }
     slip_app_covered(s, pixels: f32) { s.set_covered(pixels) }
+    slip_app_settings_change(s, to: AppSettings) { s.set_settings(to.into()) }
     slip_app_touchpad(s, on: bool) { s.set_touchpad(on) }
     slip_app_zoom(s) { s.toggle_zoom() }
     slip_app_touch(s, p: i32, id: i64, x: f32, y: f32) { s.touch(phase(p), id, x, y) }

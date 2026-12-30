@@ -22,7 +22,7 @@ struct SlipstreamApp: App {
         close()
         let screen = UIScreen.main
         let p = store.prefs
-        desktop = Desktop(c, store: store, shape: p.matchScreen ? Shape(pixels: screen.nativeBounds.size, density: screen.nativeScale, sizes: p.sizes) : Shape(), density: screen.nativeScale)
+        desktop = Desktop(c, store: store, shape: Shape(pixels: screen.nativeBounds.size, density: screen.nativeScale, sizes: p.sizes), density: screen.nativeScale)
         UIApplication.shared.isIdleTimerDisabled = true
     }
 

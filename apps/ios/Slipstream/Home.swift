@@ -99,8 +99,8 @@ private struct SettingsView: View {
                     Text(store.prefs.touchpad ? "Your finger moves the pointer from wherever you touch." : "You click what you touch.")
                 }
                 Section {
-                    Toggle("Match this screen", isOn: $store.prefs.matchScreen)
-                    if store.prefs.matchScreen {
+                    Picker("Desktop size", selection: $store.prefs.fit) { ForEach(Fit.allCases, id: \.self) { Text($0.title) } }
+                    if store.prefs.fit != .host {
                         Picker("Size of text and windows", selection: $store.prefs.sizes) { ForEach(Sizes.allCases, id: \.self) { Text($0.title) } }
                     }
                     Picker("What matters most", selection: $store.prefs.mode) {
@@ -115,7 +115,7 @@ private struct SettingsView: View {
                         Slider(value: $store.prefs.quality, in: 10...100, step: 1)
                     }
                     Toggle("Show statistics", isOn: $store.prefs.stats)
-                } header: { Text("Picture") } footer: { Text("The desktop gets the size of this device, where the host can do that.") }
+                } header: { Text("Picture") } footer: { Text(store.prefs.fit.about + " The menu of a desktop can change it for that computer.") }
                 Section {
                     Toggle("Sound", isOn: $store.prefs.sound)
                     Toggle("Clipboard", isOn: $store.prefs.clipboard)

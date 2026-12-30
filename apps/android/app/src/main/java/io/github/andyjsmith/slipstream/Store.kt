@@ -20,15 +20,25 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-data class Computer(val id: String = UUID.randomUUID().toString(), val name: String = "", val address: String = "", val user: String = "") {
+data class Computer(val id: String = UUID.randomUUID().toString(), val name: String = "", val address: String = "", val user: String = "",
+    /** A place in [Fit], or null for the one of the settings. */
+    val fit: Int? = null,
+) {
     val title get() = name.ifBlank { address.removePrefix("slip://") }
 }
 
 enum class Sizes(val title: String, val more: Int) { Small("Small", -50), Automatic("Automatic", 0), Large("Large", 50) }
 
+/** Which size a desktop has. The order is that of the native half. */
+enum class Fit(val title: String, val about: String) {
+    Automatic("Automatic", "Computers with a monitor keep their resolution. Others, such as virtual machines, get the size of this device."),
+    Device("This device", "The desktop gets the size of this device, where the host can do that."),
+    Host("Its own", "The desktop keeps its resolution, and is shown smaller or larger."),
+}
+
 data class Prefs(
     val touchpad: Boolean = true,
-    val matchScreen: Boolean = true,
+    val fit: Int = 0,
     val sizes: Sizes = Sizes.Automatic,
     val fps: Int = 0,
     val quality: Int = 75,
@@ -66,12 +76,12 @@ class Store(context: Context) {
 
     private fun load(): List<Computer> = runCatching {
         val all = JSONArray(saved.getString("computers", "[]"))
-        (0 until all.length()).map { all.getJSONObject(it) }.map { Computer(it.getString("id"), it.optString("name"), it.getString("address"), it.optString("user")) }
+        (0 until all.length()).map { all.getJSONObject(it) }.map { Computer(it.getString("id"), it.optString("name"), it.getString("address"), it.optString("user"), it.optInt("fit", -1).takeIf { f -> f in Fit.entries.indices }) }
     }.getOrDefault(emptyList())
 
     private fun write(all: List<Computer>) {
         computers = all
-        val json = JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name).put("address", it.address).put("user", it.user) })
+        val json = JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name).put("address", it.address).put("user", it.user).put("fit", it.fit) })
         saved.edit { putString("computers", json.toString()) }
     }
 
@@ -91,7 +101,7 @@ class Store(context: Context) {
     private fun loadPrefs(): Prefs {
         val d = Prefs()
         return Prefs(
-            saved.getBoolean("touchpad", d.touchpad), saved.getBoolean("matchScreen", d.matchScreen),
+            saved.getBoolean("touchpad", d.touchpad), saved.getInt("fit", d.fit).coerceIn(Fit.entries.indices),
             Sizes.entries.getOrElse(saved.getInt("sizes", d.sizes.ordinal)) { d.sizes }, saved.getInt("fps", d.fps), saved.getInt("quality", d.quality),
             saved.getInt("mbps", d.mbps), saved.getInt("mode", d.mode), saved.getBoolean("sound", d.sound), saved.getBoolean("clipboard", d.clipboard),
             saved.getBoolean("stats", d.stats),
@@ -101,7 +111,7 @@ class Store(context: Context) {
     fun change(p: Prefs) {
         prefs = p
         saved.edit {
-            putBoolean("touchpad", p.touchpad).putBoolean("matchScreen", p.matchScreen).putInt("sizes", p.sizes.ordinal).putInt("fps", p.fps)
+            putBoolean("touchpad", p.touchpad).putInt("fit", p.fit).putInt("sizes", p.sizes.ordinal).putInt("fps", p.fps)
             putInt("quality", p.quality).putInt("mbps", p.mbps).putInt("mode", p.mode).putBoolean("sound", p.sound).putBoolean("clipboard", p.clipboard)
             putBoolean("stats", p.stats)
         }

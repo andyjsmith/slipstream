@@ -17,7 +17,7 @@ import (
 //
 // To the browser, the first byte says what follows:
 //
-//	0  JSON about this end: {"protocol": 9, "streams": true}. Always the first
+//	0  JSON about this end: {"protocol": 10, "streams": true}. Always the first
 //	   message.
 //	1  A ServerMsg.
 //	2  Part of a picture's stream: a 32-bit little-endian number that tells

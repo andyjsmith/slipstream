@@ -55,6 +55,7 @@ final class Desktop {
     private(set) var microphone = false
     private(set) var takesFiles = false
     private(set) var touchpad: Bool
+    private(set) var fit: Fit
     /// Bits of the keys that wait for the next one.
     private(set) var modifiers: UInt32 = 0
 
@@ -63,6 +64,7 @@ final class Desktop {
         self.store = store
         let p = store.prefs
         touchpad = p.touchpad
+        fit = store.computers.first { $0.id == computer.id }?.fit ?? p.fit
         Desktop.listen(record: false)
         let l = Listener()
         let held = Unmanaged.passRetained(l)
@@ -74,7 +76,7 @@ final class Desktop {
             let bytes = size > 0 ? Data(bytes: data!, count: size) : Data()
             DispatchQueue.main.async { l.desktop?.news(kind, flag, number, said, more, bytes) }
         }, computer.address, computer.user, store.password(computer.id) ?? "", Int32(shape.width), Int32(shape.height), Int32(shape.scale), Float(density),
-            p.touchpad, p.clipboard, slip_app_settings(fps: Int32(p.fps), quality: Int32(p.quality), mbps: Int32(p.mbps), mode: Int32(p.mode), sound: p.sound))
+            p.touchpad, p.clipboard, Desktop.settings(p, fit))
         l.desktop = self
         if app == nil { question = .over("Something went wrong inside the app.") }
     }
@@ -184,6 +186,20 @@ final class Desktop {
     func zoom() { slip_app_zoom(app) }
     func key(_ usage: Int, _ pressed: Bool) { slip_app_key(app, UInt32(usage), pressed) }
     func cancel(_ id: Int64) { slip_app_cancel(app, id) }
+
+    private static func settings(_ p: Prefs, _ fit: Fit) -> slip_app_settings {
+        slip_app_settings(fps: Int32(p.fps), quality: Int32(p.quality), mbps: Int32(p.mbps), mode: Int32(p.mode), sound: p.sound, fit: Int32(fit.rawValue))
+    }
+
+    /// Remembered for this computer, if it is in the list.
+    func useFit(_ to: Fit) {
+        fit = to
+        if var c = store.computers.first(where: { $0.id == computer.id }) {
+            c.fit = to
+            store.put(c)
+        }
+        slip_app_settings_change(app, Desktop.settings(store.prefs, to))
+    }
 
     func useTouchpad(_ on: Bool) {
         touchpad = on

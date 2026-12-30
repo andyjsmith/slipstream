@@ -3,7 +3,7 @@
 import { Reader, Writer } from './wire.ts'
 
 /** The protocol version spoken here. The bridge has its own (bridge/wire.go), and both must be the same. */
-export const PROTOCOL_VERSION = 9
+export const PROTOCOL_VERSION = 10
 
 /** Why a host closes the connection. */
 export const Close = { done: 0, refused: 1, replaced: 2, error: 3, stopped: 4, notAllowed: 5, version: 6 } as const
@@ -11,6 +11,12 @@ export const Close = { done: 0, refused: 1, replaced: 2, error: 3, stopped: 4, n
 /** What matters most: the highest frame rate, less work for the host, or as few bytes as possible. */
 export type Mode = 'speed' | 'lowCpu' | 'lowBandwidth'
 const MODES: Mode[] = ['speed', 'lowCpu', 'lowBandwidth']
+/**
+ * Which size the desktop has: that of the computer's own monitors if it has real ones and else the viewer's, always the
+ * viewer's, or always its own.
+ */
+export type Size = 'auto' | 'viewer' | 'host'
+const SIZES: Size[] = ['auto', 'viewer', 'host']
 
 export interface Settings {
   /** Highest frame rate; 0 means as fast as the host allows. */
@@ -23,6 +29,7 @@ export interface Settings {
   exact: boolean
   audio: boolean
   mode: Mode
+  size: Size
 }
 
 export type MouseButton = 'left' | 'right' | 'middle' | 'back' | 'forward'
@@ -91,7 +98,7 @@ export function encode(m: ClientMessage, prefix: number[] = []): Uint8Array<Arra
       break
     case 'settings': {
       const s = m.settings
-      w.uint(7).uint(s.fps).u8(s.quality).uint(s.bitrateMbps).bool(s.exact).bool(s.audio).uint(MODES.indexOf(s.mode))
+      w.uint(7).uint(s.fps).u8(s.quality).uint(s.bitrateMbps).bool(s.exact).bool(s.audio).uint(MODES.indexOf(s.mode)).uint(SIZES.indexOf(s.size))
       break
     }
   }

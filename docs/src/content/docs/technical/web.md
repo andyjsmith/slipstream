@@ -89,7 +89,7 @@ viewer.focus()
 
 ### Usage notes
 
-- **Size.** The canvas has the size of the remote screen. Scale it with CSS. `viewer.resize(width, height)` requests another size, and the `resized` event reports the actual size.
+- **Size.** The canvas has the size of the remote screen. Scale it with CSS. `viewer.resize(width, height)` requests another size, which computers with a real monitor ignore unless `size` is `'viewer'`. The `resized` event reports the actual size.
 - **Input.** The viewer sends mouse and keyboard input while the canvas has the focus. Browsers keep some shortcuts for themselves, such as Ctrl+W. Send these with `viewer.sendKey(code, pressed)`.
 - **Sound.** Browsers block sound until the user clicks or presses a key on the page. The viewer then starts it. The `audio` event reports whether sound is blocked.
 - **Clipboard.** The `clipboard` event contains text copied on the remote desktop. `viewer.sendClipboard(text)` sends text to it. The `clipboardImage` event contains a copied image as a PNG file, and `viewer.sendImage(png)` sends one. Your application writes to the browser's clipboard. Firefox only allows this shortly after a click or key press.
@@ -97,7 +97,7 @@ viewer.focus()
 - **Sending files.** Files and folders dropped on the canvas go to the remote user's downloads. `viewer.sendFiles(files)` does the same with files from an `<input>` element. With `'clipboard'` as the second argument, it puts them on the remote clipboard. The `transfer` event reports the progress, `transferEnded` the result, and `viewer.cancel(id)` ends a transfer. The `dragging` event reports when files are dragged over the canvas.
 - **Receiving files.** When files are copied on the remote desktop, the `files` event contains their names and sizes. They stay on the host until you call `download()`, for example when the user clicks a button. The `downloaded` event then contains the file, or a ZIP archive if there are several files or a folder. The limit is 512 MB.
 - **Reconnecting.** The viewer does not reconnect. If `lost` is true in the `closed` event, create a new `Viewer` to try again.
-- **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, performance mode (`mode`: `'speed'`, `'lowCpu'`, or `'lowBandwidth'`), and volume while connected. By default, the frame rate follows the user's screen.
+- **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, performance mode (`mode`: `'speed'`, `'lowCpu'`, `'lowBandwidth'`), desktop size (`size`: `'auto'`, `'viewer'`, or `'host'`), and volume while connected. By default, the frame rate follows the user's screen.
 
 Printing, USB devices, the microphone, and multiple screens are not supported.
 

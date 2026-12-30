@@ -10,12 +10,13 @@ pub mod keys;
 pub mod session;
 pub mod view;
 
-use slip_proto::{Mode, ScreenMode, Settings};
+use slip_proto::{Fit, Mode, ScreenMode, Settings};
 
 /// What the apps' settings come as.
-pub fn settings(fps: i32, quality: i32, mbps: i32, mode: i32, sound: bool) -> Settings {
+pub fn settings(fps: i32, quality: i32, mbps: i32, mode: i32, sound: bool, fit: i32) -> Settings {
     let mode = usize::try_from(mode).ok().and_then(|m| Mode::ALL.get(m)).copied().unwrap_or_default();
-    Settings { fps: fps.max(0) as u32, quality: quality.clamp(1, 100) as u8, bitrate_mbps: mbps.max(0) as u32, mode, audio: sound, ..Settings::default() }
+    let fit = usize::try_from(fit).ok().and_then(|f| Fit::ALL.get(f)).copied().unwrap_or_default();
+    Settings { fps: fps.max(0) as u32, quality: quality.clamp(1, 100) as u8, bitrate_mbps: mbps.max(0) as u32, mode, fit, audio: sound, ..Settings::default() }
 }
 
 /// One screen of this size. None leaves it as it is there.

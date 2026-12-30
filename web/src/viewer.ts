@@ -4,7 +4,7 @@ import { Painter } from './painter.ts'
 import { GlPainter } from './painter_gl.ts'
 import { filesOf, plain } from './pick.ts'
 import { Player, type PlayerStatus } from './player.ts'
-import { Close, MAX_CLIPBOARD, type Accepts, type ClientMessage, type Mode, type MouseButton, type RemoteFile, type Settings } from './protocol.ts'
+import { Close, MAX_CLIPBOARD, type Accepts, type ClientMessage, type Mode, type MouseButton, type RemoteFile, type Settings, type Size } from './protocol.ts'
 import type { Destination, LocalFile, Transfer } from './transfers.ts'
 import type { FromWorker, Stats, ToWorker } from './worker.ts'
 
@@ -36,6 +36,8 @@ export interface VideoSettings {
   exact: boolean
   /** What matters most: the highest frame rate, less work for the host, or as few bytes as possible. */
   mode: Mode
+  /** Whether the desktop takes the size of the page or keeps its own. `auto` keeps it on computers with real monitors. */
+  size: Size
 }
 
 export interface AudioSettings {
@@ -138,7 +140,7 @@ export class Viewer {
 
   constructor(options: ViewerOptions, events: ViewerEvents = {}) {
     this.events = events
-    this.video = { fps: 0, quality: 75, bitrateMbps: 0, exact: true, mode: 'speed', ...options.video }
+    this.video = { fps: 0, quality: 75, bitrateMbps: 0, exact: true, mode: 'speed', size: 'auto', ...options.video }
     this.audio = { muted: false, volume: 1, ...options.audio }
     this.paste = options.paste ?? true
     this.canvas = options.canvas ?? document.createElement('canvas')

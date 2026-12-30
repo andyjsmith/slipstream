@@ -57,6 +57,8 @@ pub fn open(kind: Kind) -> Result<Desktop> {
     let rate = fps.clone();
     let screens = one_screen(g.width.into(), g.height.into());
     let arranged = Arrangement::new(screens.clone());
+    // Our own sessions have no monitor, whatever the computer has.
+    let own = if nested || std::env::var_os("SLIP_DIR").is_some() || is_virtual_card() { vec![] } else { screens.clone() };
     let (for_capture, for_input) = (arranged.clone(), arranged.clone());
     // What the viewer asked for last, and how often it was put back since.
     let asked = Arc::new(Mutex::new((Vec::<ScreenMode>::new(), 60, 0)));
@@ -71,6 +73,7 @@ pub fn open(kind: Kind) -> Result<Desktop> {
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: if nested { Box::new(|rx, changed| slip_clipboard::wayland::run(rx, changed, slip_clipboard::Look::always())) } else { Box::new(|rx, changed| slip_clipboard::x11::run(rx, changed, slip_clipboard::Look::always())) },
+        own: Box::new(move || own.clone()),
         set_mode: Box::new(move |screens, r| {
             let hz = r.fps;
             fps.store(r.turns(), Relaxed);
@@ -110,6 +113,7 @@ fn borrow() -> Result<Desktop> {
         eprintln!("the computer's screen cannot be turned black, so the desktop can be seen there");
     }
     let screens = one_screen(g.width.into(), g.height.into());
+    let own = if is_virtual_card() { vec![] } else { screens.clone() };
     let (fps, arranged) = (Arc::new(AtomicU32::new(60)), Arrangement::new(screens.clone()));
     let (rate, for_capture, for_input) = (fps.clone(), arranged.clone(), arranged.clone());
     let real = Real { before: only_output()? };
@@ -131,6 +135,7 @@ fn borrow() -> Result<Desktop> {
         capture: Box::new(move |sinks| capture(&sinks, &rate, &for_capture)),
         input: Box::new(move |rx| input(rx, &for_input)),
         clipboard: Box::new(|rx, changed| slip_clipboard::x11::run(rx, changed, slip_clipboard::Look::always())),
+        own: Box::new(move || own.clone()),
         set_mode: Box::new(move |want, r| {
             fps.store(r.turns(), Relaxed);
             if let Some(m) = want.first() {
@@ -144,7 +149,7 @@ fn borrow() -> Result<Desktop> {
 }
 
 /// Whether the graphics card is a virtual machine's. Those take color tables and do nothing with them.
-fn is_virtual_card() -> bool {
+pub fn is_virtual_card() -> bool {
     let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
     let drivers = cards.filter_map(|c| std::fs::read_link(c.path().join("device/driver")).ok());
     let names = drivers.filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()));

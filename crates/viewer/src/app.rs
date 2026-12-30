@@ -211,7 +211,7 @@ fn from_command_line(args: &Args, prefs: &mut Prefs) {
     s.quality = args.quality.unwrap_or(s.quality);
     s.bitrate_mbps = args.bitrate_mbps.unwrap_or(s.bitrate_mbps);
     s.audio = args.sound.unwrap_or(s.audio);
-    prefs.auto_resize = args.auto_resize.unwrap_or(prefs.auto_resize);
+    s.fit = args.size.unwrap_or(s.fit);
     prefs.scale = args.scale.unwrap_or(prefs.scale);
     prefs.all_displays |= args.all_displays;
     prefs.full_screen |= args.fullscreen;
@@ -772,10 +772,10 @@ impl App {
         self.main().focus_window();
     }
 
-    /// The screens the desktop should have. None leaves it as it is.
+    /// The screens the desktop should have. The host may prefer its own, depending on the settings.
     fn modes(&self, connecting: bool) -> Vec<ScreenMode> {
         let p = &self.ui.prefs;
-        if self.panes.is_empty() || (!p.auto_resize && self.panes.len() == 1) {
+        if self.panes.is_empty() {
             return vec![];
         }
         let (x0, y0) = self.panes[0].corner();

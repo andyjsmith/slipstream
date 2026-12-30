@@ -24,7 +24,7 @@ import (
 // ProtocolVersion is the version of Slipstream's protocol spoken here. The
 // browser is told it, and refuses to go on if it knows another. The same number
 // is PROTOCOL_VERSION in web/src/protocol.ts and crates/proto/src/lib.rs.
-const ProtocolVersion = 9
+const ProtocolVersion = 10
 
 // versionALPN is offered by every version. The two sides only settle on it if
 // they have no version in common, and then the host says which one it has.
@@ -71,6 +71,7 @@ func (h hello) encode() []byte {
 	b = binary.AppendUvarint(b, 0)  // bandwidth: up to the host
 	b = append(b, 1, 0)             // exact pixels, no sound
 	b = append(b, 0)                // optimized for the frame rate
+	b = append(b, 2)                // the desktop keeps its size
 	return append(b, 0)             // no screens: keep the size there is
 }
 

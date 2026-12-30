@@ -3,7 +3,7 @@
 use crate::{layout::{self, Area as Place}, prefs::Prefs, saved::Saved};
 use slip_client::{hosts::{readable, Hosts}, link::{Answer, Transfer}, print::To, usb::Local};
 use egui::{vec2, Align, Align2, Area, Color32, ComboBox, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect, RichText, Stroke, TextEdit, Ui};
-use slip_proto::{Accepts, Mode, StreamInfo, Warning, NO_LIMIT};
+use slip_proto::{Accepts, Fit, Mode, StreamInfo, Warning, NO_LIMIT};
 use std::path::PathBuf;
 
 pub const ACCENT: Color32 = Color32::from_rgb(56, 132, 255);
@@ -619,6 +619,16 @@ impl Screen {
                 Mode::ALL.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.mode, m, mode(m))));
             });
             ui.end_row();
+            let fit = |f: Fit| match f {
+                Fit::Auto => "Automatic",
+                Fit::Viewer => "Like this window",
+                Fit::Host => "Its own",
+            };
+            ui.label("Desktop size").on_hover_text("Automatic keeps the resolution of computers with real monitors, and fits others to this window");
+            ComboBox::from_id_salt("fit").width(170.0).selected_text(fit(s.fit)).show_ui(ui, |ui| {
+                Fit::ALL.into_iter().for_each(|f| drop(ui.selectable_value(&mut s.fit, f, fit(f))));
+            });
+            ui.end_row();
             ui.label("Frame rate");
             ComboBox::from_id_salt("fps").width(170.0).selected_text(rate(s.fps)).show_ui(ui, |ui| {
                 let mut rates = vec![0, 30, 60, 90, 120, 144, 165, 240, view.display_hz, s.fps];
@@ -664,7 +674,6 @@ impl Screen {
         ui.checkbox(&mut self.prefs.settings.exact, "Sharpen still areas to exact pixels");
         ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
         ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard").on_hover_text("Text, images, and files of up to 512 MB together. They are sent as soon as they are copied");
-        ui.checkbox(&mut self.prefs.auto_resize, "Fit the desktop to this window");
         ui.checkbox(&mut self.prefs.games, "Lock the mouse in games")
             .on_hover_text("When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time");
         let why_not = if self.info.as_ref().is_some_and(|i| i.max_screens < 2) {

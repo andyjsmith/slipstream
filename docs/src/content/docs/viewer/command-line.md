@@ -49,7 +49,7 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--microphone true\|false` | Share the [microphone](/slipstream/viewer/devices/#microphone) |
 | `--printing off\|printer\|open` | Print documents from the host on the default printer, or open them as PDF. See [Printers](/slipstream/viewer/devices/#printers) |
 | `--usb BUSID` | Attach a [USB device](/slipstream/viewer/devices/#usb-devices), such as `1-4`. Can be repeated |
-| `--auto-resize true\|false` | Resize the remote desktop to match the window |
+| `--size auto\|viewer\|host` | [Desktop size](/slipstream/viewer/settings/#desktop-size): match the window (`viewer`), or keep the desktop's own (`host`) |
 | `--scale N` | Display scale in percent. 0 matches the local display, 1 keeps the remote setting |
 | `--fullscreen` | Start in full screen |
 | `--all-displays` | Use up to four monitors in full screen |

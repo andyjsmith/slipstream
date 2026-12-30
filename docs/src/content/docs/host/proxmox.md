@@ -79,7 +79,7 @@ With recent kernels, such as 6.19 in Fedora 44, a VM with VirtIO-GPU draws at th
 
 **Older versions**: the refresh rate is 60 or 75 Hz by default, whatever the viewer's setting. `kvm --version` on the node shows the version. The host inside the VM does not have this limit, because it creates its own display.
 
-To add a faster mode with an older version, add this kernel parameter in the VM and restart it. Then select the mode in the VM's display settings, and turn off *Fit the desktop to this window* in the viewer:
+To add a faster mode with an older version, add this kernel parameter in the VM and restart it. Then select the mode in the VM's display settings, and set *Desktop size* to *Its own* in the viewer:
 
 ```
 video=Virtual-1:1920x1080@144

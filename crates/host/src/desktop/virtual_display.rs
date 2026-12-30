@@ -278,6 +278,18 @@ impl Layout {
         }
     }
 
+    /// The screens that are not ours, the main one first.
+    pub fn screens(&self) -> Vec<ScreenMode> {
+        let mut all: Vec<_> = self.0.iter().filter(|p| index(p).is_none()).filter_map(|p| {
+            let a = self.area(p)?;
+            Some(ScreenMode { x: a.position.x, y: a.position.y, width: a.width, height: a.height, scale: scale(p).unwrap_or(0) })
+        }).collect();
+        all.sort_by_key(|s| ((s.x, s.y) != (0, 0), s.x, s.y));
+        // Two monitors with the same picture are one screen.
+        all.dedup_by_key(|s| (s.x, s.y));
+        all
+    }
+
     /// Whether no screen is in use, as in a machine without any.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

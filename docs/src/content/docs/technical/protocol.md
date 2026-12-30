@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 9. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 10. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
@@ -20,7 +20,7 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/9` | Protocol version 9 |
+| `slip/10` | Protocol version 10 |
 | `slip-version` | Fallback if there is no common version |
 
 If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `9 0.6.0`. This mechanism stays the same in all protocol versions.
@@ -93,6 +93,8 @@ The host sends no frames while the screen is unchanged.
 
 ## Settings and screens
 
+The client always sends the sizes it would like in `Screens`. `fit` in `Settings` decides whether the host uses them: `Viewer` always does, `Host` never does, and `Auto` does unless the computer has a real monitor.
+
 The client can send `Settings` and `Screens` at any time. The host does not confirm changes. The frames show the resulting size.
 
 `bitrate_mbps` in `Settings` is 0 for automatic bandwidth, 4294967295 for no limit, or a fixed limit.
@@ -160,7 +162,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
-| `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool, `mode` (0 `Speed`, 1 `LowCpu`, 2 `LowBandwidth`) |
+| `settings` | `Settings` | `fps` u32, `quality` u8, `bitrate_mbps` u32, `exact` bool, `audio` bool, `mode` (0 `Speed`, 1 `LowCpu`, 2 `LowBandwidth`), `fit` (0 `Auto`, 1 `Viewer`, 2 `Host`) |
 | `screens` | [`ScreenMode`] | `x` i32, `y` i32, `width` u32, `height` u32, `scale` u32 in percent. An empty list keeps the current screens |
 
 ### ServerMsg (host)

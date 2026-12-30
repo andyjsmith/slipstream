@@ -97,6 +97,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(|rx, changed| slip_clipboard::wayland::run(rx, changed, slip_clipboard::Look::always())),
+        own: Box::new(Vec::new),
         set_mode: Box::new(move |want, r| screens.set(want, r)),
         alone: false,
         keep: Box::new((remote, session)),
@@ -107,6 +108,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
 /// It is unlocked only after that, so that nobody at the computer sees it.
 pub async fn borrow(fps: u32, unlock: impl std::future::Future<Output = ()>) -> Result<Desktop> {
     let steady = kwin_version().is_none_or(|v| v >= STEADY_SINCE);
+    let own: Vec<_> = outputs().unwrap_or_default().iter().filter(|o| o.priority.is_some()).min_by_key(|o| o.priority).and_then(Output::screen).filter(|_| !super::x11::is_virtual_card()).into_iter().collect();
     let mut cast = Cast::open()?;
     let size = (1920, 1080);
     let mut screen = cast.add(&format!("{EXTRA}0"), size)?;
@@ -151,6 +153,7 @@ pub async fn borrow(fps: u32, unlock: impl std::future::Future<Output = ()>) -> 
         capture: Box::new(move |s| first.watch(source, sinks.get_or_init(|| s).on(0))),
         input: Box::new(move |rx| super::run_ei(eis, mapping, rx)),
         clipboard: Box::new(|rx, changed| slip_clipboard::wayland::run(rx, changed, slip_clipboard::Look::always())),
+        own: Box::new(move || own.clone()),
         set_mode: Box::new(move |want, r| screens.set(want, r)),
         alone: true,
         keep: Box::new((remote, session)),
@@ -310,6 +313,18 @@ struct Output {
     custom: usize,
     current: u32,
     scale: f64,
+    /// The lowest is the main one. None if it is not in use.
+    priority: Option<u32>,
+    /// By a quarter, so that it is as wide as its modes are high.
+    turned: bool,
+}
+
+impl Output {
+    fn screen(&self) -> Option<ScreenMode> {
+        let &(_, width, height, _) = self.modes.iter().find(|m| m.0 == self.current)?;
+        let (width, height) = if self.turned { (height, width) } else { (width, height) };
+        Some(ScreenMode { x: 0, y: 0, width, height, scale: (self.scale * 100.0).round() as u32 })
+    }
 }
 
 /// Reads the screens from `kscreen-doctor -o`.
@@ -327,6 +342,12 @@ fn parse(text: &str) -> Vec<Output> {
 }
 
 fn parse_one(text: &str) -> Option<Output> {
+    // Older versions say "primary".
+    let words: Vec<_> = text.split_whitespace().collect();
+    let after = |name: &str| words.iter().position(|w| *w == name).and_then(|i| words.get(i + 1)?.parse::<u32>().ok());
+    let place = after("priority").unwrap_or(if words.contains(&"primary") { 0 } else { u32::MAX });
+    let priority = words.contains(&"enabled").then_some(place);
+    let turned = matches!(after("Rotation:"), Some(2 | 8));
     let mut lines = text.lines();
     let name = lines.next()?.split_whitespace().nth(1)?.to_string();
     let line = lines.find_map(|l| l.trim().strip_prefix("Modes:"))?;
@@ -341,7 +362,7 @@ fn parse_one(text: &str) -> Option<Output> {
     let modes = modes.collect::<Vec<_>>();
     let scale = lines.find_map(|l| l.trim().strip_prefix("Scale:")?.trim().parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0);
     // Every mode but the built-in one is ours.
-    Some(Output { name, current, scale, custom: modes.len().saturating_sub(1), modes })
+    Some(Output { name, current, scale, custom: modes.len().saturating_sub(1), modes, priority, turned })
 }
 
 fn outputs() -> Result<Vec<Output>> {
@@ -411,5 +432,9 @@ mod tests {
         assert_eq!(find(o, mode(1916, 1080, 60)), Some(1));
         assert_eq!(find(o, mode(1280, 1080, 60)), None);
         assert_eq!(parse("nothing"), []);
+        let real = "Output: 1 DP-1 a\n\tenabled\n\tpriority 2\n\tModes: 1:1920x1080@60.00*!\n\tScale: 1\n\tRotation: 8\nOutput: 2 DP-2 b\n\tdisabled\n\tpriority 0\n\tModes: 1:800x600@60.00*\n";
+        let all = parse(real);
+        assert_eq!((all[0].priority, all[1].priority), (Some(2), None));
+        assert_eq!(all[0].screen(), Some(ScreenMode { x: 0, y: 0, width: 1080, height: 1920, scale: 100 }));
     }
 }

@@ -82,6 +82,9 @@ pub struct Desktop {
     pub input: Job<UnboundedReceiver<ClientMsg>>,
     /// Passes text between the clipboard and the viewer.
     pub clipboard: Clipboard,
+    /// The computer's real monitors as they are without a viewer, the main one first. None in virtual machines and in
+    /// sessions that were started for viewers.
+    pub own: Box<dyn FnMut() -> Vec<ScreenMode> + Send>,
     /// Changes the screens and their refresh rate. May take a moment.
     pub set_mode: Box<dyn FnMut(&[ScreenMode], Rate) -> Result<()> + Send>,
     /// The desktop has moved to screens of ours, and [`Desktop::set_mode`] turns the computer's own off.

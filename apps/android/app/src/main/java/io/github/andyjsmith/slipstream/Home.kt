@@ -158,8 +158,10 @@ private fun SettingsScreen(store: Store, back: () -> Unit) {
             Choice(listOf("Touchpad", "Direct"), if (p.touchpad) 0 else 1) { store.change(p.copy(touchpad = it == 0)) }
             Hint(if (p.touchpad) "Your finger moves the pointer from wherever you touch." else "You click what you touch.")
             Title("Picture")
-            Toggle("Match this screen", "The desktop gets the size of this device, where the host can do that.", p.matchScreen) { store.change(p.copy(matchScreen = it)) }
-            if (p.matchScreen) {
+            Text("Desktop size", Modifier.padding(top = 8.dp))
+            Choice(Fit.entries.map { it.title }, p.fit) { store.change(p.copy(fit = it)) }
+            Hint(Fit.entries[p.fit].about + " The menu of a desktop can change it for that computer.")
+            if (p.fit != Fit.Host.ordinal) {
                 Text("Size of text and windows", Modifier.padding(top = 8.dp))
                 Choice(Sizes.entries.map { it.title }, p.sizes.ordinal) { store.change(p.copy(sizes = Sizes.entries[it])) }
             }

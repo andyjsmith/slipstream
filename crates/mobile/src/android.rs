@@ -105,7 +105,7 @@ pub extern "system" fn Java_io_github_andyjsmith_slipstream_Core_init(mut env: J
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_github_andyjsmith_slipstream_Core_start(
     mut env: JNIEnv, _: JClass, listener: JObject, address: JString, user: JString, password: JString, width: jint, height: jint, scale: jint,
-    density: jfloat, touchpad: jboolean, clipboard: jboolean, fps: jint, quality: jint, mbps: jint, mode: jint, sound: jboolean,
+    density: jfloat, touchpad: jboolean, clipboard: jboolean, fps: jint, quality: jint, mbps: jint, mode: jint, sound: jboolean, fit: jint,
 ) -> jlong {
     let target = Target { address: string(&mut env, &address), user: string(&mut env, &user), password: string(&mut env, &password), remember: true, ..Default::default() };
     let made = || -> anyhow::Result<Session> {
@@ -116,7 +116,7 @@ pub extern "system" fn Java_io_github_andyjsmith_slipstream_Core_start(
             }
         });
         let options = Options {
-            target, settings: settings(fps, quality, mbps, mode, sound != 0), screen: screen(width, height, scale), clipboard: clipboard != 0,
+            target, settings: settings(fps, quality, mbps, mode, sound != 0, fit), screen: screen(width, height, scale), clipboard: clipboard != 0,
             touchpad: touchpad != 0, density,
         };
         Session::start(options, emit)
@@ -213,8 +213,8 @@ calls! {
     }
     Java_io_github_andyjsmith_slipstream_Core_cancel(env, s, id: jlong) { s.cancel(id) }
     Java_io_github_andyjsmith_slipstream_Core_microphone(env, s, on: jboolean) { s.set_microphone(on != 0) }
-    Java_io_github_andyjsmith_slipstream_Core_settings(env, s, fps: jint, quality: jint, mbps: jint, mode: jint, sound: jboolean) {
-        s.set_settings(settings(fps, quality, mbps, mode, sound != 0))
+    Java_io_github_andyjsmith_slipstream_Core_settings(env, s, fps: jint, quality: jint, mbps: jint, mode: jint, sound: jboolean, fit: jint) {
+        s.set_settings(settings(fps, quality, mbps, mode, sound != 0, fit))
     }
     Java_io_github_andyjsmith_slipstream_Core_screen(env, s, w: jint, h: jint, scale: jint) {
         if let Some(m) = screen(w, h, scale) {

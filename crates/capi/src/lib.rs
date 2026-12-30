@@ -2,7 +2,7 @@
 
 use anyhow::{ensure, Context, Result};
 use slip_client::{canvas::Canvas, hosts, link::{self, Answer, Event, Link, Target, Transfer}, screen, sound, transfers::Give};
-use slip_proto::{tiles::Tile, ClientMsg, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
+use slip_proto::{tiles::Tile, ClientMsg, Fit, Mode, MouseButton, ScreenMode, Settings, MAX_SCREENS};
 use std::{
     cell::RefCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-const ABI: c_int = 3;
+const ABI: c_int = 4;
 /// The longest text that hosts take.
 const MAX_TEXT: usize = 1 << 20;
 
@@ -25,6 +25,7 @@ pub struct SlipSettings {
     exact: bool,
     sound: bool,
     mode: c_int,
+    size: c_int,
 }
 
 #[repr(C)]
@@ -296,7 +297,13 @@ unsafe fn modes(p: *const SlipScreen, n: usize) -> Vec<ScreenMode> {
 }
 
 fn settings(s: SlipSettings) -> Settings {
-    Settings { fps: s.fps, quality: s.quality.clamp(1, 100) as u8, bitrate_mbps: s.bitrate_mbps, exact: s.exact, audio: s.sound, mode: usize::try_from(s.mode).ok().and_then(|m| Mode::ALL.get(m)).copied().unwrap_or_default() }
+    fn pick<T: Copy + Default>(all: &[T], n: c_int) -> T {
+        usize::try_from(n).ok().and_then(|n| all.get(n)).copied().unwrap_or_default()
+    }
+    Settings {
+        fps: s.fps, quality: s.quality.clamp(1, 100) as u8, bitrate_mbps: s.bitrate_mbps, exact: s.exact, audio: s.sound,
+        mode: pick(&Mode::ALL, s.mode), fit: pick(&Fit::ALL, s.size),
+    }
 }
 
 /// # Safety
@@ -345,7 +352,7 @@ pub extern "C" fn slip_version() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn slip_default_settings() -> SlipSettings {
     let s = Settings::default();
-    SlipSettings { fps: s.fps, quality: s.quality.into(), bitrate_mbps: s.bitrate_mbps, exact: s.exact, sound: s.audio, mode: s.mode as c_int }
+    SlipSettings { fps: s.fps, quality: s.quality.into(), bitrate_mbps: s.bitrate_mbps, exact: s.exact, sound: s.audio, mode: s.mode as c_int, size: s.fit as c_int }
 }
 
 /// # Safety

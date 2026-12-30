@@ -21,6 +21,8 @@ typedef void (*slip_app_news)(void *user, int32_t kind, bool flag, int64_t numbe
 typedef struct {
     int32_t fps, quality, mbps, mode;
     bool sound;
+    /* The desktop's size: 0 its own on computers with real monitors and else this one, 1 always this one, 2 always its own. */
+    int32_t fit;
 } slip_app_settings;
 
 /* A size of 0 leaves the desktop as it is. NULL if it cannot start. */
@@ -36,6 +38,7 @@ void slip_app_layer(slip_app *app, void *layer, uint32_t width, uint32_t height)
 void slip_app_resize(slip_app *app, uint32_t width, uint32_t height);
 /* Something covers this many pixels from below. */
 void slip_app_covered(slip_app *app, float pixels);
+void slip_app_settings_change(slip_app *app, slip_app_settings settings);
 void slip_app_touchpad(slip_app *app, bool on);
 void slip_app_zoom(slip_app *app);
 /* Phases: 0 down, 1 move, 2 up, 3 canceled. */

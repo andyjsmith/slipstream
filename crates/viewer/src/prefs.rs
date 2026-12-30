@@ -1,13 +1,11 @@
 //! What the viewer remembers between runs, in a small text file of "name = value" lines.
 
 use slip_client::{files::{read, write}, print::To};
-use slip_proto::Settings;
+use slip_proto::{Fit, Settings};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
     pub settings: Settings,
-    /// Change the remote desktop's size along with the window.
-    pub auto_resize: bool,
     /// Keep the text on both clipboards the same.
     pub clipboard: bool,
     /// How large the desktop draws things, in percent. 0 follows this computer's display.
@@ -28,7 +26,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), auto_resize: true, clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, printing: To::Nowhere }
+        Self { settings: Settings::default(), clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, printing: To::Nowhere }
     }
 }
 
@@ -56,7 +54,9 @@ impl Prefs {
                 "mode" => set(&mut p.settings.mode, value),
                 "exact" => set(&mut p.settings.exact, value),
                 "sound" => set(&mut p.settings.audio, value),
-                "auto_resize" => set(&mut p.auto_resize, value),
+                "size" => set(&mut p.settings.fit, value),
+                // From before there was a choice
+                "auto_resize" if value == "false" => p.settings.fit = Fit::Host,
                 "scale" => set(&mut p.scale, value),
                 "all_displays" => set(&mut p.all_displays, value),
                 "skip_displays" => p.skip_displays = value.split_whitespace().map(str::to_string).collect(),
@@ -74,8 +74,8 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nauto_resize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\n",
-            s.mode.name(), s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, self.auto_resize, self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
+            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nsize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\n",
+            s.mode.name(), s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, s.fit.name(), self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
             self.microphone, self.printing.name()
         )
     }
@@ -97,10 +97,11 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { auto_resize: false, clipboard: false, games: false, microphone: true, printing: To::Printer, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
-        (p.settings.fps, p.settings.quality, p.settings.audio) = (144, 90, false);
+        let mut p = Prefs { clipboard: false, games: false, microphone: true, printing: To::Printer, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
+        (p.settings.fps, p.settings.quality, p.settings.audio, p.settings.fit) = (144, 90, false, Fit::Viewer);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolor = red"), Prefs::default());
+        assert_eq!(Prefs::parse("auto_resize = false").settings.fit, Fit::Host);
         assert_eq!(Prefs::parse("quality = 0").settings.quality, 1);
     }
 }

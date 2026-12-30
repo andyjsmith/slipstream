@@ -39,7 +39,7 @@ class Model(app: Application) : AndroidViewModel(app) {
         val (width, height) = activity.size()
         val density = activity.resources.displayMetrics.density
         val p = store.prefs
-        desktop = Desktop(getApplication(), store, c, if (p.matchScreen) shapeFor(width, height, density, p.sizes) else null, density)
+        desktop = Desktop(getApplication(), store, c, shapeFor(width, height, density, p.sizes), density)
     }
 
     fun close() {

@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use slip_clipboard::Copied;
 use slip_net::{quinn::{Connection, ConnectionError}, transfer::{self, Shelf}, Identity};
 use slip_proto::{
-    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, FrameHeader, Mode, Offer, Opening, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
+    audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, Fit, FrameHeader, Mode, Offer, Opening, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
     sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
@@ -96,6 +96,28 @@ const FRUGAL_FPS: u32 = 60;
 struct Wanted {
     screens: Vec<ScreenMode>,
     rate: Rate,
+    fit: Fit,
+}
+
+/// The screens to set up. The number is always the one that was asked for.
+/// `own` are the computer's real monitors, and `now` what the desktop has.
+fn fitting(want: &[ScreenMode], fit: Fit, own: &[ScreenMode], now: &[ScreenMode]) -> Vec<ScreenMode> {
+    let keep = match fit {
+        Fit::Viewer => &[],
+        Fit::Host if own.is_empty() => now,
+        _ => own,
+    };
+    let mut all: Vec<_> = keep.iter().take(want.len()).copied().collect();
+    if !all.is_empty() {
+        slip_proto::tidy_screens(&mut all);
+    }
+    for w in &want[all.len()..] {
+        // More than the computer has. These go to the right of those that it does.
+        let x = if all.is_empty() || keep.is_empty() { w.x } else { all.iter().map(|s| s.x + s.width as i32).max().unwrap_or(0) };
+        let y = if keep.is_empty() { w.y } else { 0 };
+        all.push(ScreenMode { x, y, ..*w });
+    }
+    all
 }
 
 /// Shared by every part of the host.
@@ -173,6 +195,7 @@ impl Host {
             m.screens = new;
         }
         m.rate = Rate { fps: self.fps(settings), low_cpu: settings.mode == Mode::LowCpu };
+        m.fit = if self.args.fixed_size { Fit::Viewer } else { settings.fit };
         let _ = self.mode.lock().unwrap_or_else(|e| e.into_inner()).send(m.clone());
         for (i, s) in self.screens.iter().enumerate() {
             match (i < m.screens.len(), s.has(viewer)) {
@@ -271,21 +294,29 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     }
     let alone = desktop.alone;
     let (mode, mode_rx) = std::sync::mpsc::channel::<Wanted>();
-    let mut set_mode = desktop.set_mode;
+    let (mut set_mode, mut own, first_size) = (desktop.set_mode, desktop.own, desktop.screens);
     std::thread::Builder::new().name("mode".into()).spawn(move || {
         let mut last = None;
         let mut next = mode_rx.recv().ok();
         let mut tries = 0;
-        while let Some(m) = next.take() {
+        let mut size = first_size;
+        while let Some(mut m) = next.take() {
             let newer = mode_rx.try_iter().last();
             if newer.is_some() {
                 (next, tries) = (newer, 0);
                 continue;
             }
+            // From here on these are the real sizes, so that a viewer whose wishes change nothing changes nothing.
+            m = Wanted { screens: fitting(&m.screens, m.fit, &own(), &size), fit: Fit::Viewer, ..m };
             if last.as_ref() != Some(&m) {
                 let sizes = || m.screens.iter().map(|s| format!("{}x{}", s.width, s.height)).collect::<Vec<_>>().join(" + ");
                 match set_mode(&m.screens, m.rate) {
-                    Ok(()) => last = Some(m),
+                    Ok(()) => {
+                        if !m.screens.is_empty() {
+                            size.clone_from(&m.screens);
+                        }
+                        last = Some(m);
+                    }
                     // A desktop that was just opened may not be ready yet.
                     Err(e) if tries < 10 && !m.screens.is_empty() => {
                         if tries == 0 {
@@ -411,7 +442,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         next_viewer: AtomicU64::new(1),
         stats: Mutex::default(),
         info: Mutex::new(StreamInfo { max_fps: args.fps, codec: Codec::H264, max_screens: 1, host: host_name(), desktop: String::new() }),
-        wanted: Mutex::new(Wanted { screens: desktop.screens.clone(), rate: Rate { fps: args.fps.min(60), low_cpu: false } }),
+        wanted: Mutex::new(Wanted { screens: desktop.screens.clone(), rate: Rate { fps: args.fps.min(60), low_cpu: false }, fit: Fit::Auto }),
         mode: Mutex::new(std::sync::mpsc::channel().0),
         input: Mutex::new(mpsc::unbounded_channel().0),
         paste: Mutex::new(mpsc::unbounded_channel().0),
@@ -532,7 +563,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     if cfg!(windows) && given_up && !std::mem::replace(&mut resting, true) {
                         // While no new viewer can get in between. No screens means that the desktop is not needed.
                         let rate = Rate { fps: 60, low_cpu: false };
-                        let _ = host.mode.lock().unwrap_or_else(|e| e.into_inner()).send(Wanted { screens: vec![], rate });
+                        let _ = host.mode.lock().unwrap_or_else(|e| e.into_inner()).send(Wanted { screens: vec![], rate, fit: Fit::Viewer });
                     }
                     given_up
                 };
@@ -1169,6 +1200,25 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_monitors_keep_their_size() {
+        let at = |x, width, height, scale| ScreenMode { x, y: 0, width, height, scale };
+        let (phone, own, was) = ([at(0, 2220, 1080, 200)], [at(0, 3440, 1440, 100), at(-1920, 1920, 1080, 100)], [at(0, 1280, 800, 0)]);
+        assert_eq!(fitting(&phone, Fit::Auto, &own, &was), own[..1]);
+        assert_eq!(fitting(&phone, Fit::Host, &own, &was), own[..1]);
+        assert_eq!(fitting(&phone, Fit::Viewer, &own, &was), phone);
+        // Virtual machines have none.
+        assert_eq!(fitting(&phone, Fit::Auto, &[], &was), phone);
+        assert_eq!(fitting(&phone, Fit::Host, &[], &was), was);
+        // Two displays here, and one or two there.
+        let two = [at(0, 2560, 1440, 125), at(2560, 1280, 1024, 100)];
+        assert_eq!(fitting(&two, Fit::Auto, &own, &was), own);
+        assert_eq!(fitting(&two, Fit::Auto, &own[..1], &was), [own[0], at(3440, 1280, 1024, 100)]);
+        assert_eq!(fitting(&two, Fit::Viewer, &own, &was), two);
+        // The computer's own monitors are wanted back.
+        assert_eq!(fitting(&[], Fit::Auto, &own, &was), []);
+    }
 
     #[test]
     fn bandwidth_follows_the_link() {
