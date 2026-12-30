@@ -671,7 +671,8 @@ mod tests {
             assert!(!slip_key_scancode(c, 0x7f, true));
             slip_microphone(c, true);
             assert!((&*c).shared.offers.microphone.load(Relaxed));
-            for _ in 0..200 {
+            // Some networks take half a minute to say that there is no such name.
+            for _ in 0..1200 {
                 if SEEN.lock().unwrap().contains(&(Kind::Ended as u32)) {
                     break;
                 }
