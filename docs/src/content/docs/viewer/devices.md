@@ -36,11 +36,19 @@ All of these are off by default. To turn them on, connect to a host and open the
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |
-| Microphone | Yes | No | Yes |
+| Microphone | Yes | Yes, with the driver usbip-win2 | Yes |
 | Printers | Yes, with CUPS | No | No |
-| USB devices | Yes, if the administrator allows it | No | Yes |
+| USB devices | Yes, if the administrator allows it | Yes, with the driver usbip-win2 and if the administrator allows it | Yes |
 
-Windows hosts need signed drivers for these features, which Slipstream does not have.
+### Driver for Windows hosts
+
+Windows only accepts new devices from signed drivers. For the microphone and USB devices, Slipstream uses the open source driver [usbip-win2](https://github.com/vadimgrn/usbip-win2), which is signed. To install it, run the host's installer and select **Microphone and USB devices of the viewer**. This also allows USB devices with the option `--usb`.
+
+- The computer's own USB devices, such as the mouse and keyboard, may stop for a few seconds during the installation.
+- The driver stays installed if you uninstall Slipstream. Remove **USBip** in the Windows settings.
+- The driver needs an x86-64 computer, like the host.
+
+Printers need a driver that Slipstream does not have.
 
 ## Microphone
 
@@ -48,6 +56,8 @@ Windows hosts need signed drivers for these features, which Slipstream does not 
 2. In the remote program, select the microphone **Slipstream microphone**. It is usually selected automatically.
 
 In a [Proxmox VM console](/slipstream/host/proxmox/), the microphone is the input of the sound card that `slip-proxmox on` adds. Nothing needs to be installed in the VM. Windows calls it **Line In (High Definition Audio Device)**.
+
+On a Windows host, the microphone is a pretend USB microphone, which needs the [driver](#driver-for-windows-hosts). It is plugged in while a viewer shares its microphone, and Windows usually makes it the default. Only the sound is sent, not your microphone's USB traffic.
 
 The viewer records only while a program on the remote desktop is recording. A red microphone in the toolbar shows when it does. The sound is not compressed and uses about 1.5 Mbps.
 
@@ -67,12 +77,12 @@ Paper size, orientation, and copies are chosen on the remote desktop. Other prin
 
 ## USB devices
 
-Slipstream connects USB devices with USB/IP, which is part of the Linux kernel. The local computer needs a USB/IP server. A Linux host needs the kernel module `vhci-hcd`.
+Slipstream connects USB devices with USB/IP, which is part of the Linux kernel. The local computer needs a USB/IP server. A Linux host needs the kernel module `vhci-hcd`, and a Windows host needs the [driver](#driver-for-windows-hosts).
 
 In a [Proxmox VM console](/slipstream/host/proxmox/), the device is plugged into the VM. This is on by default, and nothing needs to be installed on the node or in the VM.
 
 :::caution
-An attached USB device is handled by the host's kernel and its drivers, as if someone had plugged it in at the computer. Only allow this if you trust all users with that.
+An attached USB device is handled by the host's system and its drivers, as if someone had plugged it in at the computer. Only allow this if you trust all users with that.
 :::
 
 **On a Linux host**, add `--usb` to `SLIP_OPTIONS` in `/etc/default/slip-host` and restart the service:
@@ -82,6 +92,8 @@ sudo systemctl restart slip-host
 ```
 
 On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname -r)`. Fedora includes it in `kernel-modules-extra`.
+
+**On a Windows host**, select **Microphone and USB devices of the viewer** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
 
 **On a Windows computer with the viewer**, install [usbipd-win](https://github.com/dorssel/usbipd-win). Then share a device once, as administrator:
 

@@ -187,4 +187,9 @@ jobs:
           Start-Process $setup -ArgumentList '/S' -Wait
           Check 48123
           if ((Get-CimInstance Win32_Service -Filter "Name='Slipstream'").PathName -notlike '*"--port" "48123" "--fps" "90"*') { throw 'the options are gone' }
+          if (Test-Path "$env:ProgramFiles\USBip") { throw 'the USB driver was not asked for' }
+          Start-Process $setup -ArgumentList '/S /USB' -Wait
+          Check 48123
+          if (-not (Test-Path "$env:ProgramFiles\USBip\usbip.exe")) { throw 'the USB driver is missing' }
+          if ((Get-CimInstance Win32_Service -Filter "Name='Slipstream'").PathName -notlike '*"--fps" "90" "--usb"*') { throw 'USB devices are not allowed' }
           exit 0

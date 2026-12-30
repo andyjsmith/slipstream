@@ -3461,6 +3461,7 @@ dependencies = [
  "libc",
  "pkg-config",
  "reis",
+ "ring",
  "serde_json",
  "slip-clipboard",
  "slip-net",

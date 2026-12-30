@@ -21,8 +21,10 @@ mod service;
 mod share;
 mod still;
 mod transfers;
-#[cfg(target_os = "linux")]
+#[cfg_attr(windows, path = "usb_windows.rs")]
 mod usb;
+#[cfg(any(windows, test))]
+mod usb_microphone;
 #[cfg(target_os = "linux")]
 mod usbredir;
 use share::{Sink, Sinks};
@@ -51,15 +53,13 @@ pub struct Args {
     #[arg(long)]
     no_audio: bool,
     /// Do not offer viewers' microphones to programs
-    #[cfg(target_os = "linux")]
     #[arg(long)]
     no_microphone: bool,
     /// Do not offer viewers' printers to programs
     #[cfg(target_os = "linux")]
     #[arg(long)]
     no_printer: bool,
-    /// Let viewers attach their USB devices to this computer. Only for the service
-    #[cfg(target_os = "linux")]
+    /// Let viewers attach their USB devices to this computer. On Linux only for the service. On Windows it needs usbip-win2
     #[arg(long)]
     usb: bool,
     /// Do not let viewers attach their USB devices to virtual machines

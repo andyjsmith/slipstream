@@ -37,7 +37,7 @@ For these, use software that is made for game streaming:
 | Fedora | Yes | Yes |
 | Debian and Ubuntu | Yes | Yes |
 | macOS 12 or newer | No | Yes, but only the build is tested |
-| Android 10 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the emulator |
+| Android 9 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the emulator |
 | iOS and iPadOS 17 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the simulator, and not signed |
 | Proxmox VE | Yes, for VM consoles (tested on 9.3) | No |
 
@@ -53,13 +53,14 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Uncompressed audio from the host
 - Shared clipboard for text, images, and files
 - Send files by dropping them on the viewer's window
-- Microphone, printers, and USB devices of the local computer, on Linux hosts. The microphone and USB devices also work in Proxmox VM consoles
+- Microphone and USB devices of the local computer. Windows hosts need an extra driver, which the installer offers
+- Printers of the local computer, on Linux hosts
 - Automatic reconnect
 
 ## Limitations
 
 - Applications cannot receive touch and pen input. On [phones and tablets](/slipstream/viewer/mobile/), touch controls the mouse.
-- Printers, USB devices, and microphones do not work with Windows hosts. Printers do not work in Proxmox VM consoles.
+- Printers do not work with Windows hosts or in Proxmox VM consoles.
 - In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.
 - On Windows, only Intel and NVIDIA GPUs are used for video encoding. With AMD, the CPU encodes. See [Hosts with a GPU](/slipstream/host/performance/#hosts-with-a-gpu).

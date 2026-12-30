@@ -50,6 +50,11 @@ impl Microphone {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub fn is_offered(&self) -> bool {
+        *self.offered()
+    }
+
     /// Takes sound out, silence if there is none.
     pub fn pull(&self, samples: &mut [i16]) {
         self.sound().pull(samples);
@@ -67,6 +72,26 @@ impl Microphone {
             let ended = crate::native::microphone(self);
             self.recording.send_replace(false);
             ended?;
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Microphone {
+    /// As above, with a driver that the user may install at any time.
+    pub fn run(&self) -> Result<()> {
+        loop {
+            drop(self.changed.wait_while(self.offered(), |on| !*on).unwrap_or_else(|e| e.into_inner()));
+            let start = std::time::Instant::now();
+            let ended = crate::usb::attach(&crate::usb_microphone::DEVICE).and_then(|driver| crate::usb_microphone::run(driver, self));
+            self.set_recording(false);
+            if let Err(e) = ended {
+                eprintln!("no microphone: {e:#}");
+                // Somebody may have unplugged it in Windows. Then it comes back, but not over and over.
+                if start.elapsed() < Duration::from_secs(10) {
+                    drop(self.changed.wait_while(self.offered(), |on| *on).unwrap_or_else(|e| e.into_inner()));
+                }
+            }
         }
     }
 }

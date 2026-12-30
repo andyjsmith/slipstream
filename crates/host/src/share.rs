@@ -444,10 +444,10 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    if host.args.no_microphone {
-    } else if host.args.is_machine() {
+    if host.args.is_machine() && !host.args.no_microphone {
         let _ = crate::desktop::qemu::MICROPHONE.set(host.microphone.clone());
-    } else {
+    }
+    if !host.args.no_microphone && !host.args.is_machine() {
         let m = host.microphone.clone();
         std::thread::Builder::new().name("microphone".into()).spawn(move || {
             if let Err(e) = m.run() {
@@ -951,8 +951,12 @@ fn accepts(args: &Args) -> slip_proto::Accepts {
         usb: if machine { !args.no_usb && crate::desktop::qemu::USB.get().is_some() } else { crate::usb::possible() },
         ..more
     };
-    #[cfg(not(target_os = "linux"))]
-    more
+    #[cfg(windows)]
+    return slip_proto::Accepts {
+        microphone: !args.no_microphone && crate::usb::possible(),
+        usb: args.usb && crate::usb::possible(),
+        ..more
+    };
 }
 
 /// What was copied, on its way to the other side. Ends when this is dropped.
@@ -997,10 +1001,8 @@ async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
                 Opening::Usb(d) if host.args.is_machine() && accepts(&host.args).usb => {
                     return crate::desktop::qemu::usb(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}"))
                 }
-                #[cfg(target_os = "linux")]
-                Opening::Usb(d) => return crate::usb::serve(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}")),
-                #[cfg(not(target_os = "linux"))]
-                Opening::Usb(_) => Err(anyhow::anyhow!("this host cannot take USB devices")),
+                Opening::Usb(d) if accepts(&host.args).usb => return crate::usb::serve(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}")),
+                Opening::Usb(_) => Err(anyhow::anyhow!("this host does not take USB devices; the option --usb of its service allows them")),
                 Opening::Image if accepts(&host.args).images => transfer::receive_image(&mut rx).await.map(|png| host.paste(Copied::Image(png.into()))),
                 Opening::Files(f) if f.dropped && accepts(&host.args).drops => transfers::receive_dropped(&mut rx, f).await,
                 Opening::Files(f) if !f.dropped && accepts(&host.args).files => {

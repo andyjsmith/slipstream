@@ -3,7 +3,13 @@ Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
 !include LogicLib.nsh
+!include Sections.nsh
 !include x64.nsh
+!include FileFunc.nsh
+!include StrFunc.nsh
+!ifdef HOST
+  ${StrLoc}
+!endif
 !define MUI_ICON "${ROOT}/packaging/icon.ico"
 !define MUI_UNICON "${ROOT}/packaging/icon.ico"
 !define NAME "Slipstream ${PART}"
@@ -25,6 +31,7 @@ RequestExecutionLevel admin
 !endif
 !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !ifdef HOST
+  !define MUI_COMPONENTSPAGE_SMALLDESC
   !insertmacro MUI_PAGE_COMPONENTS
 !endif
 !insertmacro MUI_PAGE_INSTFILES
@@ -44,6 +51,9 @@ Function .onInit
   ${EndIf}
 !endif
   SetRegView 64
+!ifdef HOST
+  Call CheckUsb
+!endif
 FunctionEnd
 Function un.onInit
   SetRegView 64
@@ -104,11 +114,11 @@ SectionEnd
 
 !ifdef HOST
 ; Windows treats new networks as public, those of VMs too. Its own Remote Desktop is reachable there as well.
-Section "Reachable on public networks too"
+Section "Reachable on public networks too" PUBLIC
   nsExec::Exec 'netsh advfirewall firewall set rule name="Slipstream host" new profile=any'
 SectionEnd
 
-Section "Virtual display (any screen size, much faster in VMs)"
+Section "Virtual display (any screen size, much faster in VMs)" DISPLAY
   SetOutPath "$INSTDIR\display"
   File "${ROOT}/dist/display/*.*"
   SetOutPath "$INSTDIR"
@@ -119,7 +129,29 @@ Section "Virtual display (any screen size, much faster in VMs)"
   ${EndIf}
 SectionEnd
 
-Section "Service (starts with Windows, shows the login screen too)"
+; The drivers of usbip-win2, by its own installer, which stays in charge of updating and removing them. Without a check mark at
+; first, because it restarts USB 3 hubs. /USB asks for it in silent installations.
+Section /o "Microphone and USB devices of the viewer" USB
+  IfFileExists "$PROGRAMFILES64\USBip\usbip.exe" there
+  SetOutPath "$PLUGINSDIR"
+  File "${ROOT}/dist/usbip/usbip-setup.exe"
+  DetailPrint "Installing usbip-win2. USB devices may stop for a moment."
+  ExecWait '"$PLUGINSDIR\usbip-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /COMPONENTS=main,client' $0
+  SetOutPath "$INSTDIR"
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "usbip-win2 was not installed (code $0). The host works without it, but cannot take the viewer's microphone and USB devices." /SD IDOK
+    Goto done
+  ${EndIf}
+there:
+  ; The option that lets viewers attach USB devices, unless it is there already
+  ${StrLoc} $0 "$Options " '--usb' ">"
+  ${If} $0 == ""
+    StrCpy $Options '$Options "--usb"'
+  ${EndIf}
+done:
+SectionEnd
+
+Section "Service (starts with Windows)" SERVICE
   nsExec::ExecToLog '"$INSTDIR\slip-host.exe" --install-service $Options'
   Pop $0
   ${If} $0 != 0
@@ -127,6 +159,24 @@ Section "Service (starts with Windows, shows the login screen too)"
     SetErrorLevel 1
   ${EndIf}
 SectionEnd
+!endif
+
+!ifdef HOST
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${PUBLIC} "Windows treats new networks as public, including those of VMs. Clear this if the computer uses real public networks."
+  !insertmacro MUI_DESCRIPTION_TEXT ${DISPLAY} "A display driver for any resolution and up to four screens."
+  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Installs the open source driver usbip-win2, and lets viewers attach USB devices. This computer's own USB devices may stop for a few seconds during the installation."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SERVICE} "Shares the login screen and the desktop of whoever is logged in. Without it, the host runs only when you start it."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Function CheckUsb
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/USB" $1
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${USB}
+  ${EndIf}
+FunctionEnd
 !endif
 
 Section "Uninstall"
