@@ -31,8 +31,8 @@ The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.
 ## Desktop size
 
 - **Automatic**: a computer with a real monitor keeps its resolution and scale. Everything else, such as VMs and new virtual sessions, is resized to match the window.
-- **Like this window**: always resizes the desktop to match the window.
-- **Its own**: never resizes the desktop.
+- **Always resize**: the desktop always matches the window, even if the computer has a real monitor.
+- **Never resize**: the desktop always keeps its resolution and scale.
 
 If the desktop keeps its size, the picture is scaled to the window, and **Text size** has no effect. If the computer has several monitors, you see the main one. In full screen on [multiple monitors](#multiple-monitors), you see as many as you use here.
 

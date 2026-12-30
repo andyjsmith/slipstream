@@ -23,10 +23,10 @@ enum Sizes: Int, Codable, CaseIterable {
 /// Which size a desktop has. The numbers are those of the native half.
 enum Fit: Int, Codable, CaseIterable {
     case automatic, device, host
-    var title: String { ["Automatic", "This device", "Its own"][rawValue] }
+    var title: String { ["Automatic", "Always resize", "Never resize"][rawValue] }
     var about: String {
         ["Computers with a monitor keep their resolution. Others, such as virtual machines, get the size of this device.",
-         "The desktop gets the size of this device, where the host can do that.",
+         "The desktop always gets the size of this device, where the host can do that.",
          "The desktop keeps its resolution, and is shown smaller or larger."][rawValue]
     }
 }

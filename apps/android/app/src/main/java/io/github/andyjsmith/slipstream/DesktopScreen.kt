@@ -193,7 +193,7 @@ private fun Controls(desktop: Desktop, open: Boolean, change: (Boolean) -> Unit,
                     Tool(Icons.Default.AspectRatio, "Desktop size") { sizes = true }
                     DropdownMenu(sizes, { sizes = false }) {
                         for (f in Fit.entries) DropdownMenuItem(
-                            { Text(if (f == Fit.Automatic) "Automatic size" else if (f == Fit.Device) "Size of this device" else "Its own size") },
+                            { Text(f.title) },
                             { desktop.useFit(f); sizes = false; change(false) },
                             trailingIcon = { if (desktop.fit == f.ordinal) Icon(Icons.Default.Check, "Chosen") },
                         )

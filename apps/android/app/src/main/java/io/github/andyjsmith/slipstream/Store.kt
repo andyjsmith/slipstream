@@ -32,8 +32,8 @@ enum class Sizes(val title: String, val more: Int) { Small("Small", -50), Automa
 /** Which size a desktop has. The order is that of the native half. */
 enum class Fit(val title: String, val about: String) {
     Automatic("Automatic", "Computers with a monitor keep their resolution. Others, such as virtual machines, get the size of this device."),
-    Device("This device", "The desktop gets the size of this device, where the host can do that."),
-    Host("Its own", "The desktop keeps its resolution, and is shown smaller or larger."),
+    Device("Always resize", "The desktop always gets the size of this device, where the host can do that."),
+    Host("Never resize", "The desktop keeps its resolution, and is shown smaller or larger."),
 }
 
 data class Prefs(

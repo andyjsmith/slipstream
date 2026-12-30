@@ -55,9 +55,7 @@ struct DesktopScreen: View {
                 tool(desktop.touchpad ? "Touchpad. Change to direct touch" : "Direct touch. Change to touchpad", desktop.touchpad ? "cursorarrow" : "hand.tap") { desktop.useTouchpad(!desktop.touchpad) }
                 Menu {
                     Picker("Desktop size", selection: Binding(get: { desktop.fit }, set: { desktop.useFit($0); menu = false })) {
-                        Text("Automatic size").tag(Fit.automatic)
-                        Text("Size of this device").tag(Fit.device)
-                        Text("Its own size").tag(Fit.host)
+                        ForEach(Fit.allCases, id: \.self) { Text($0.title) }
                     }
                 } label: { Image(systemName: "aspectratio").frame(width: 43, height: 38) }.accessibilityLabel("Desktop size").foregroundStyle(Color.primary)
                 tool("Zoom", "plus.magnifyingglass") { desktop.zoom(); menu = false }

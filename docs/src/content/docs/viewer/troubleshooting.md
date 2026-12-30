@@ -39,7 +39,7 @@ Start the viewer with `--stats`, or check the statistics on the toolbar while so
 ## Image quality
 
 - **Blurry while moving, then sharp**: this is normal. Raise **Quality** to reduce it.
-- **Always blurry**: turn on **Sharpen still areas to exact pixels** and set **Desktop size** to **Like this window**.
+- **Always blurry**: turn on **Sharpen still areas to exact pixels** and set **Desktop size** to **Always resize**.
 - **Text too small or too large**: change **Text size**. On X11 desktops, change the scale in the desktop's own settings.
 
 ## Audio, clipboard, and keyboard

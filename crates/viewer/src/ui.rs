@@ -621,8 +621,8 @@ impl Screen {
             ui.end_row();
             let fit = |f: Fit| match f {
                 Fit::Auto => "Automatic",
-                Fit::Viewer => "Like this window",
-                Fit::Host => "Its own",
+                Fit::Viewer => "Always resize",
+                Fit::Host => "Never resize",
             };
             ui.label("Desktop size").on_hover_text("Automatic keeps the resolution of computers with real monitors, and fits others to this window");
             ComboBox::from_id_salt("fit").width(170.0).selected_text(fit(s.fit)).show_ui(ui, |ui| {
