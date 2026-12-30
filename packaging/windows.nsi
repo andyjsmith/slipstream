@@ -160,7 +160,7 @@ SectionEnd
 
 !ifdef VIEWER
 ; The service of usbipd-win, by its own installer, which stays in charge of updating and removing it.
-Section /o "USB devices" USB
+Section /o "USB passthrough" USB
   ReadRegStr $0 HKLM "SOFTWARE\usbipd-win" "APPLICATIONFOLDER"
   ${If} $0 == ""
     SetOutPath "$PLUGINSDIR"
