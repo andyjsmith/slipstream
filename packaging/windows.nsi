@@ -31,7 +31,6 @@ RequestExecutionLevel admin
 !endif
 !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !ifdef HOST
-  !define MUI_COMPONENTSPAGE_SMALLDESC
   !insertmacro MUI_PAGE_COMPONENTS
 !endif
 !insertmacro MUI_PAGE_INSTFILES
@@ -114,11 +113,11 @@ SectionEnd
 
 !ifdef HOST
 ; Windows treats new networks as public, those of VMs too. Its own Remote Desktop is reachable there as well.
-Section "Reachable on public networks too" PUBLIC
+Section "Allow on public networks" PUBLIC
   nsExec::Exec 'netsh advfirewall firewall set rule name="Slipstream host" new profile=any'
 SectionEnd
 
-Section "Virtual display (any screen size, much faster in VMs)" DISPLAY
+Section "Virtual display" DISPLAY
   SetOutPath "$INSTDIR\display"
   File "${ROOT}/dist/display/*.*"
   SetOutPath "$INSTDIR"
@@ -131,7 +130,7 @@ SectionEnd
 
 ; The drivers of usbip-win2, by its own installer, which stays in charge of updating and removing them. Without a check mark at
 ; first, because it restarts USB 3 hubs. /USB asks for it in silent installations.
-Section /o "Microphone and USB devices of the viewer" USB
+Section /o "USB and microphone" USB
   IfFileExists "$PROGRAMFILES64\USBip\usbip.exe" there
   SetOutPath "$PLUGINSDIR"
   File "${ROOT}/dist/usbip/usbip-setup.exe"
@@ -139,7 +138,7 @@ Section /o "Microphone and USB devices of the viewer" USB
   ExecWait '"$PLUGINSDIR\usbip-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /COMPONENTS=main,client' $0
   SetOutPath "$INSTDIR"
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "usbip-win2 was not installed (code $0). The host works without it, but cannot take the viewer's microphone and USB devices." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION "usbip-win2 was not installed (code $0). The host works without it, but has no USB and microphone passthrough." /SD IDOK
     Goto done
   ${EndIf}
 there:
@@ -151,7 +150,7 @@ there:
 done:
 SectionEnd
 
-Section "Service (starts with Windows)" SERVICE
+Section "Start with Windows" SERVICE
   nsExec::ExecToLog '"$INSTDIR\slip-host.exe" --install-service $Options'
   Pop $0
   ${If} $0 != 0
@@ -164,9 +163,9 @@ SectionEnd
 !ifdef HOST
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${PUBLIC} "Windows treats new networks as public, including those of VMs. Clear this if the computer uses real public networks."
-  !insertmacro MUI_DESCRIPTION_TEXT ${DISPLAY} "A display driver for any resolution and up to four screens."
-  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Installs the open source driver usbip-win2, and lets viewers attach USB devices. This computer's own USB devices may stop for a few seconds during the installation."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SERVICE} "Shares the login screen and the desktop of whoever is logged in. Without it, the host runs only when you start it."
+  !insertmacro MUI_DESCRIPTION_TEXT ${DISPLAY} "A display driver for any resolution and up to four screens. Much faster in VMs."
+  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Lets this computer use the USB devices and the microphone of the viewer. Installs the open source driver usbip-win2. USB devices here may stop for a few seconds meanwhile."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SERVICE} "Installs a service that shares the login screen and the desktop of whoever is logged in. Without it, the host runs only when you start it."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function CheckUsb

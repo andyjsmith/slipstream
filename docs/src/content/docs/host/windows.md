@@ -10,16 +10,16 @@ Run `slip-host-…-setup.exe` on Windows 10 or 11 (x86-64) and select the compon
 | Component | Description |
 | --- | --- |
 | **Slipstream host** | The host, and a firewall rule that allows UDP connections to it on private and domain networks |
-| **Reachable on public networks too** | Extends the firewall rule to public networks. Windows classifies new networks as public, including VM networks. Clear this option if the computer is connected to a real public network |
+| **Allow on public networks** | Extends the firewall rule to public networks. Windows classifies new networks as public, including VM networks. Clear this option if the computer is connected to a real public network |
 | **Virtual display** | Display driver for any resolution and multiple screens. Much faster in VMs |
-| **Microphone and USB devices of the viewer** | Off by default. Installs the driver [usbip-win2](/slipstream/viewer/devices/#driver-for-windows-hosts), and lets viewers attach USB devices |
-| **Service** | Starts the host with Windows and shares the login screen |
+| **USB and microphone** | Off by default. Lets the host use the USB devices and the microphone of the viewer. Installs the driver [usbip-win2](/slipstream/viewer/devices/#driver-for-windows-hosts) |
+| **Start with Windows** | Installs a service that starts with Windows and shares the login screen |
 
 The installer is not signed yet. If Windows shows a warning, select **More info**, then **Run anyway**.
 
 ### Silent install
 
-Run the installer as administrator with `/S`. Use `/D` to set the install folder, and `/USB` to include the driver for the microphone and USB devices.
+Run the installer as administrator with `/S`. Use `/D` to set the install folder, and `/USB` to include USB and microphone passthrough.
 
 ```bat
 slip-host-0.7.0-setup.exe /S

@@ -53,7 +53,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Uncompressed audio from the host
 - Shared clipboard for text, images, and files
 - Send files by dropping them on the viewer's window
-- Microphone and USB devices of the local computer. Windows hosts need an extra driver, which the installer offers
+- USB and microphone passthrough from the local computer. Windows hosts need an extra driver, which the installer offers
 - Printers of the local computer, on Linux hosts
 - Automatic reconnect
 

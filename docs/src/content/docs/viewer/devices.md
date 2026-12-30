@@ -42,7 +42,7 @@ All of these are off by default. To turn them on, connect to a host and open the
 
 ### Driver for Windows hosts
 
-Windows only accepts new devices from signed drivers. For the microphone and USB devices, Slipstream uses the open source driver [usbip-win2](https://github.com/vadimgrn/usbip-win2), which is signed. To install it, run the host's installer and select **Microphone and USB devices of the viewer**. This also allows USB devices with the option `--usb`.
+Windows only accepts new devices from signed drivers. For the microphone and USB devices, Slipstream uses the open source driver [usbip-win2](https://github.com/vadimgrn/usbip-win2), which is signed. To install it, run the host's installer and select **USB and microphone**. This also allows USB devices with the option `--usb`.
 
 - The computer's own USB devices, such as the mouse and keyboard, may stop for a few seconds during the installation.
 - The driver stays installed if you uninstall Slipstream. Remove **USBip** in the Windows settings.
@@ -93,7 +93,7 @@ sudo systemctl restart slip-host
 
 On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname -r)`. Fedora includes it in `kernel-modules-extra`.
 
-**On a Windows host**, select **Microphone and USB devices of the viewer** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
+**On a Windows host**, select **USB and microphone** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
 
 **On a Windows computer with the viewer**, install [usbipd-win](https://github.com/dorssel/usbipd-win). Then share a device once, as administrator:
 
