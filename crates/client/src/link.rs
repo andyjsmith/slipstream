@@ -584,34 +584,115 @@ fn joined(a: &ClientMsg, b: &ClientMsg) -> Option<ClientMsg> {
     }
 }
 
-/// Writes messages in order on a stream of their own. Mouse messages that have to wait become one.
+/// The shortest time between two messages of a moving mouse. Some mice report 1000 times a second and more, which only
+/// makes work for the network and for programs there. This is still twice as often as the fastest streams show a picture.
+const MOUSE: Duration = Duration::from_millis(2);
+
+/// Has Windows keep time to the millisecond, rather than to 16 of them, while this lives.
+struct FineTimers;
+impl FineTimers {
+    fn new() -> Self {
+        #[cfg(windows)]
+        // SAFETY: no preconditions. It is undone once, when this is dropped.
+        unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+        Self
+    }
+}
+impl Drop for FineTimers {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        // SAFETY: as above.
+        unsafe { windows::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
+/// Writes messages in order on a stream of their own. Mouse messages that have to wait become one. The first one after a
+/// pause goes out at once, and so does anything else, such as a click.
 async fn send_all(conn: &Connection, rx: &mut UnboundedReceiver<ClientMsg>) -> Result<()> {
     let mut s = conn.open_uni().await?;
-    let mut next = None;
-    loop {
-        let Some(mut msg) = (match next.take() {
-            Some(m) => Some(m),
-            None => rx.recv().await,
-        }) else {
-            return Ok(());
+    let _fine = FineTimers::new();
+    let mut pace = Pace::new();
+    while let Some(msg) = pace.next(rx).await {
+        write_msg(&mut s, &msg).await?;
+    }
+    Ok(())
+}
+
+/// Decides when messages go out.
+struct Pace {
+    /// It came while mouse messages were collected, and is not one of them.
+    next: Option<ClientMsg>,
+    /// When the mouse last had a message sent.
+    moved: Option<Instant>,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self { next: None, moved: None }
+    }
+
+    async fn next(&mut self, rx: &mut UnboundedReceiver<ClientMsg>) -> Option<ClientMsg> {
+        let mut msg = match self.next.take() {
+            Some(m) => m,
+            None => rx.recv().await?,
         };
-        while matches!(msg, ClientMsg::MouseMove { .. } | ClientMsg::MouseMotion { .. }) {
-            let Ok(m) = rx.try_recv() else { break };
+        if !matches!(msg, ClientMsg::MouseMove { .. } | ClientMsg::MouseMotion { .. }) {
+            return Some(msg);
+        }
+        let due = self.moved.map(|t| t + MOUSE);
+        loop {
+            let m = match (rx.try_recv(), due) {
+                (Ok(m), _) => m,
+                (Err(_), None) => break,
+                // The end of the channel is noticed by the next call.
+                (Err(_), Some(due)) => match tokio::time::timeout_at(due.into(), rx.recv()).await {
+                    Ok(Some(m)) => m,
+                    _ => break,
+                },
+            };
             match joined(&msg, &m) {
                 Some(both) => msg = both,
                 None => {
-                    next = Some(m);
+                    self.next = Some(m);
                     break;
                 }
             }
         }
-        write_msg(&mut s, &msg).await?;
+        self.moved = Some(Instant::now());
+        Some(msg)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_fast_mouse_is_slowed_down_and_clicks_are_not() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let start = Instant::now();
+        let mouse = tokio::spawn(async move {
+            for _ in 0..200 {
+                let _ = tx.send(ClientMsg::MouseMotion { dx: 1, dy: 0 });
+                tokio::time::sleep(Duration::from_micros(100)).await;
+            }
+            // Moved, clicked, and moved again: in this order.
+            let _ = tx.send(ClientMsg::MouseMotion { dx: 1, dy: 0 });
+            let _ = tx.send(ClientMsg::MouseButton { button: slip_proto::MouseButton::Left, pressed: true });
+            let _ = tx.send(ClientMsg::MouseMotion { dx: 7, dy: 0 });
+        });
+        let (mut pace, mut all) = (Pace::new(), vec![]);
+        while let Some(m) = pace.next(&mut rx).await {
+            all.push(m);
+        }
+        let took = start.elapsed();
+        mouse.await.unwrap();
+        let sum: i32 = all.iter().map(|m| if let ClientMsg::MouseMotion { dx, .. } = m { *dx } else { 0 }).sum();
+        assert_eq!(sum, 208);
+        assert_eq!(all.last(), Some(&ClientMsg::MouseMotion { dx: 7, dy: 0 }));
+        assert!(matches!(all[all.len() - 2], ClientMsg::MouseButton { .. }));
+        assert!(all.len() as u128 <= took.as_millis() / MOUSE.as_millis() + 4, "{} in {took:?}", all.len());
+    }
 
     #[test]
     fn waiting_mouse_messages_become_one() {

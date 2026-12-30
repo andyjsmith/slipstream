@@ -749,11 +749,15 @@ impl Screen {
                 }
             });
             match self.usb.as_ref().filter(|_| can.usb) {
-                Some(Ok(all)) if all.is_empty() => drop(ui.label(small("None. Devices have to be shared with usbipd first"))),
+                Some(Ok(all)) if all.is_empty() => drop(ui.label(small(if cfg!(windows) { "None found" } else { "None. Devices have to be shared with usbipd first" }))),
                 Some(Ok(all)) => egui::ScrollArea::vertical().id_salt("usb").max_height(110.0).show(ui, |ui| {
                     for d in all {
                         let mut on = self.attached.contains(&d.bus);
-                        if ui.checkbox(&mut on, format!("{} ({})", d.name, d.bus)).changed() {
+                        let r = ui.checkbox(&mut on, format!("{} ({})", d.name, d.bus));
+                        if !d.shared {
+                            r.clone().on_hover_text("Windows asks for an administrator the first time");
+                        }
+                        if r.changed() {
                             self.attached.retain(|b| *b != d.bus);
                             if on {
                                 self.attached.push(d.bus.clone());

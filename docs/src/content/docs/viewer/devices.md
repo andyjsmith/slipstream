@@ -95,12 +95,7 @@ On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname 
 
 **On a Windows host**, select **USB and microphone** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
 
-**On a Windows computer with the viewer**, select **USB passthrough** in the viewer's installer. This installs the open source program [usbipd-win](https://github.com/dorssel/usbipd-win), which stays installed if you uninstall Slipstream. Then share each device once, in a terminal that you open as administrator:
-
-```powershell
-usbipd list
-usbipd bind --busid 1-4
-```
+**On a Windows computer with the viewer**, select **USB passthrough** in the viewer's installer. This installs the open source program [usbipd-win](https://github.com/dorssel/usbipd-win), which stays installed if you uninstall Slipstream. The first time you attach a device, Windows asks for an administrator, and usbipd-win then shares that device. The viewer itself runs without administrator rights.
 
 **On a Linux computer with the viewer**, install `usbip`, then start its server and share a device:
 

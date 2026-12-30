@@ -63,9 +63,17 @@ pub fn open(local: LocalMonitors, local_sound: bool) -> Result<Desktop> {
             fps.store(r.fps, Relaxed);
             let hz = r.fps.max(LEAST_HZ);
             lock(&monitors).leave()?;
+            // Windows starts its driver again if that failed, which takes a few seconds.
+            let start = Instant::now();
+            while ours && !virtual_display::installed() && start.elapsed() < Duration::from_secs(8) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             if virtual_display::installed() {
                 virtual_display::set(want, hz, &mut scales)?;
             } else if let [one] = want {
+                if ours {
+                    eprintln!("the virtual display is gone, so the computer's own monitor is shared");
+                }
                 closest_mode(*one, hz)?;
             }
             arranged.set(outputs()?.into_iter().take(want.len()).collect());
@@ -575,6 +583,13 @@ impl Monitors {
         ensure!(shared || lock_computer(), "Windows did not lock the computer");
         stop_capture();
         self.give_back();
+        if !shared && self.local != LocalMonitors::Off && user_locked() {
+            // The picture of the lock screen can stay without its text when the monitors change, and then takes no keys
+            // or clicks. This goes on to the login, which works.
+            if let Err(e) = crate::service::ask_for_attention() {
+                eprintln!("the login was not opened: {e}");
+            }
+        }
         stay_awake(false);
         Ok(())
     }
@@ -677,6 +692,16 @@ fn lock_computer() -> bool {
 }
 
 fn locked() -> Option<bool> {
+    session().map(|(user, locked)| !user || locked)
+}
+
+/// Somebody is logged in, and it is locked.
+fn user_locked() -> bool {
+    session() == Some((true, true))
+}
+
+/// Whether somebody is logged in here, and whether it is locked.
+fn session() -> Option<(bool, bool)> {
     let (mut p, mut n) = (PWSTR::null(), 0);
     // SAFETY: Windows returns this structure for this question, and it is freed after its last use.
     unsafe {
@@ -684,6 +709,6 @@ fn locked() -> Option<bool> {
         let i = *p.0.cast::<WTSINFOEXW>();
         WTSFreeMemory(p.0.cast());
         let i = (i.Level == 1).then_some(i.Data.WTSInfoExLevel1)?;
-        Some(i.UserName[0] == 0 || i.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK)
+        Some((i.UserName[0] != 0, i.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK))
     }
 }

@@ -49,7 +49,7 @@ You can also connect with a **pairing key**, which gives full access to the cons
 The virtual display driver adds up to four software screens of any size. It is much faster than the emulated graphics cards in VMs.
 
 :::note[Physical monitors]
-Physical monitors are off while a viewer is connected. When you close the viewer, the host locks Windows and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The next viewer sees the lock screen and has to sign in there.
+Physical monitors are off while a viewer is connected. When you close the viewer, the host locks Windows and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The host then opens the sign-in screen. The next viewer has to sign in there.
 
 The computer's speakers are muted while its monitors are off, and only the viewer plays the sound. To hear it at the computer too, use the service option [`--local-sound`](/slipstream/host/options/).
 

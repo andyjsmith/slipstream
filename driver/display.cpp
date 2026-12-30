@@ -161,6 +161,14 @@ private:
     std::thread thread_;
 };
 
+class Display;
+
+/// What Windows' objects for the device and the adapter lead to.
+struct Owner {
+    Display *display;
+};
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Owner, owner);
+
 class Display {
 public:
     explicit Display(WDFDEVICE device) : device_(device) {}
@@ -186,10 +194,15 @@ public:
         IDARG_IN_ADAPTER_INIT in = {};
         in.WdfDevice = device_;
         in.pCaps = &caps;
+        WDF_OBJECT_ATTRIBUTES attr;
+        WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, Owner);
+        in.ObjectAttributes = &attr;
         IDARG_OUT_ADAPTER_INIT out = {};
         NTSTATUS s = IddCxAdapterInitAsync(&in, &out);
-        if (NT_SUCCESS(s))
+        if (NT_SUCCESS(s)) {
+            owner(out.AdapterObject)->display = this;
             adapter_ = out.AdapterObject;
+        }
         return s;
     }
 
@@ -233,8 +246,6 @@ public:
         return screens_[index].mode;
     }
 
-    UINT index_of(IDDCX_MONITOR m);
-
     void assign(UINT index, IDDCX_SWAPCHAIN chain, LUID gpu, HANDLE available)
     {
         screens_[index].pump.reset();
@@ -258,10 +269,13 @@ private:
     Screen screens_[MAX_SCREENS];
 };
 
-/// The driver has a single device, so one instance serves all callbacks.
-static std::unique_ptr<Display> g_display;
+/// The newest device's, for the one callback that does not say which device it is for. After an update, Windows can start
+/// the new device in the same process before it has let go of the old one, so there may be two for a while.
+static std::mutex g_newest_lock;
+static Display *g_newest = nullptr;
 
 struct MonitorContext {
+    Display *display;
     UINT index;
 };
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MonitorContext, monitor_context);
@@ -287,7 +301,7 @@ NTSTATUS Display::arrive(UINT index)
     NTSTATUS s = IddCxMonitorCreate(adapter_, &in, &out);
     if (!NT_SUCCESS(s))
         return s;
-    monitor_context(out.MonitorObject)->index = index;
+    *monitor_context(out.MonitorObject) = {this, index};
     screens_[index].monitor = out.MonitorObject;
     IDARG_OUT_MONITORARRIVAL arrived = {};
     s = IddCxMonitorArrival(out.MonitorObject, &arrived);
@@ -298,10 +312,11 @@ NTSTATUS Display::arrive(UINT index)
     return s;
 }
 
-static NTSTATUS on_adapter(IDDCX_ADAPTER, const IDARG_IN_ADAPTER_INIT_FINISHED *in)
+static NTSTATUS on_adapter(IDDCX_ADAPTER adapter, const IDARG_IN_ADAPTER_INIT_FINISHED *in)
 {
-    if (NT_SUCCESS(in->AdapterInitStatus))
-        g_display->ready();
+    Display *d = owner(adapter)->display;
+    if (d && NT_SUCCESS(in->AdapterInitStatus))
+        d->ready();
     return STATUS_SUCCESS;
 }
 
@@ -314,7 +329,13 @@ static NTSTATUS on_parse(const IDARG_IN_PARSEMONITORDESCRIPTION *in, IDARG_OUT_P
     UINT index = static_cast<const BYTE *>(in->MonitorDescription.pData)[10];
     if (index >= MAX_SCREENS)
         return STATUS_INVALID_PARAMETER;
-    auto list = modes_for(g_display->mode(index));
+    Mode wanted{1920, 1080, 60};
+    {
+        std::lock_guard<std::mutex> g(g_newest_lock);
+        if (g_newest)
+            wanted = g_newest->mode(index);
+    }
+    auto list = modes_for(wanted);
     out->MonitorModeBufferOutputCount = UINT(list.size());
     if (in->MonitorModeBufferInputCount == 0)
         return STATUS_SUCCESS;
@@ -338,7 +359,8 @@ static NTSTATUS on_default_modes(IDDCX_MONITOR, const IDARG_IN_GETDEFAULTDESCRIP
 
 static NTSTATUS on_query_modes(IDDCX_MONITOR monitor, const IDARG_IN_QUERYTARGETMODES *in, IDARG_OUT_QUERYTARGETMODES *out)
 {
-    auto list = target_modes(g_display->mode(monitor_context(monitor)->index));
+    auto *c = monitor_context(monitor);
+    auto list = target_modes(c->display->mode(c->index));
     out->TargetModeBufferOutputCount = UINT(list.size());
     if (in->TargetModeBufferInputCount >= list.size())
         std::copy(list.begin(), list.end(), in->pTargetModes);
@@ -357,29 +379,47 @@ static NTSTATUS on_assign(IDDCX_MONITOR monitor, const IDARG_IN_SETSWAPCHAIN *in
     cursor.hNewCursorDataAvailable = changed;
     IddCxMonitorSetupHardwareCursor(monitor, &cursor);
     CloseHandle(changed);
-    g_display->assign(monitor_context(monitor)->index, in->hSwapChain, in->RenderAdapterLuid, in->hNextSurfaceAvailable);
+    auto *c = monitor_context(monitor);
+    c->display->assign(c->index, in->hSwapChain, in->RenderAdapterLuid, in->hNextSurfaceAvailable);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS on_unassign(IDDCX_MONITOR monitor)
 {
-    g_display->unassign(monitor_context(monitor)->index);
+    auto *c = monitor_context(monitor);
+    c->display->unassign(c->index);
     return STATUS_SUCCESS;
 }
 
-static VOID on_control(WDFDEVICE, WDFREQUEST request, size_t, size_t, ULONG code)
+static VOID on_control(WDFDEVICE device, WDFREQUEST request, size_t, size_t, ULONG code)
 {
     Request *r = nullptr;
     NTSTATUS s = STATUS_INVALID_DEVICE_REQUEST;
     if (code == IOCTL_SET_SCREEN) {
         s = WdfRequestRetrieveInputBuffer(request, sizeof(Request), reinterpret_cast<void **>(&r), nullptr);
         if (NT_SUCCESS(s))
-            s = g_display->set(*r);
+            s = owner(device)->display ? owner(device)->display->set(*r) : STATUS_DEVICE_NOT_READY;
     }
     WdfRequestComplete(request, s);
 }
 
-static NTSTATUS on_power_up(WDFDEVICE, WDF_POWER_DEVICE_STATE) { return g_display->start(); }
+static NTSTATUS on_power_up(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
+{
+    Display *d = owner(device)->display;
+    return d ? d->start() : STATUS_DEVICE_NOT_READY;
+}
+
+static VOID on_cleanup(WDFOBJECT device)
+{
+    Display *d = owner(device)->display;
+    owner(device)->display = nullptr;
+    {
+        std::lock_guard<std::mutex> g(g_newest_lock);
+        if (g_newest == d)
+            g_newest = nullptr;
+    }
+    delete d;
+}
 
 static NTSTATUS on_device(WDFDRIVER, PWDFDEVICE_INIT init)
 {
@@ -401,13 +441,17 @@ static NTSTATUS on_device(WDFDRIVER, PWDFDEVICE_INIT init)
     if (!NT_SUCCESS(s))
         return s;
     WDF_OBJECT_ATTRIBUTES attr;
-    WDF_OBJECT_ATTRIBUTES_INIT(&attr);
-    attr.EvtCleanupCallback = [](WDFOBJECT) { g_display.reset(); };
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, Owner);
+    attr.EvtCleanupCallback = on_cleanup;
     WDFDEVICE device = nullptr;
     s = WdfDeviceCreate(&init, &attr, &device);
     if (!NT_SUCCESS(s))
         return s;
-    g_display = std::make_unique<Display>(device);
+    Display *d = owner(device)->display = new Display(device);
+    {
+        std::lock_guard<std::mutex> g(g_newest_lock);
+        g_newest = d;
+    }
     s = WdfDeviceCreateDeviceInterface(device, &GUID_SLIPSTREAM_DISPLAY, nullptr);
     return NT_SUCCESS(s) ? IddCxDeviceInitialize(device) : s;
 }

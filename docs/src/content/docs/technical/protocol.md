@@ -85,7 +85,7 @@ The host sends no frames while the screen is unchanged.
 
 | Message | Description |
 | --- | --- |
-| `MouseMove` | Absolute position on a screen, from 0 to 65535 on each axis |
+| `MouseMove` | Absolute position on a screen, from 0 to 65535 on each axis. The viewer sends mouse movement at most 500 times per second |
 | `MouseMotion` | Relative movement, for applications that hide the pointer. |
 | `Wheel` | 120 units per notch. Positive values scroll down and right |
 | `Key` | [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h) for the physical key. The remote desktop applies its keyboard layout |

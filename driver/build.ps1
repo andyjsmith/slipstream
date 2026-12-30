@@ -40,7 +40,8 @@ New-Item -ItemType Directory $pkg | Out-Null
 Copy-Item "$Work\slipdisplay.dll", "$Work\slipdisplay.inf" $pkg
 # Windows only takes a changed driver if its version is higher.
 $d = (Get-Date).ToUniversalTime()
-$ver = "$($d.ToString('MM/dd/yyyy', [cultureinfo]::InvariantCulture)),1.$($d.Year).$($d.DayOfYear).$([int][math]::Floor($d.TimeOfDay.TotalMinutes))"
+# The date is the local one, because a date in the future is refused.
+$ver = "$((Get-Date).ToString('MM/dd/yyyy', [cultureinfo]::InvariantCulture)),1.$($d.Year).$($d.DayOfYear).$([int][math]::Floor($d.TimeOfDay.TotalMinutes))"
 (Get-Content "$pkg\slipdisplay.inf") -replace '^DriverVer.*', "DriverVer = $ver" | Set-Content "$pkg\slipdisplay.inf"
 # It starts early, because Windows refuses it on a computer whose clock is behind otherwise.
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Slipstream virtual display' -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date).AddDays(-30) -NotAfter (Get-Date).AddYears(20) -KeyExportPolicy NonExportable
