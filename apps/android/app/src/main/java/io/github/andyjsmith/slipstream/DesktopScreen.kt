@@ -154,6 +154,8 @@ private fun Controls(desktop: Desktop, open: Boolean, change: (Boolean) -> Unit,
     var at by remember { mutableStateOf(Offset.Zero) }
     val context = LocalContext.current
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { desktop.send(it) }
+    val storage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { desktop.maySave(it) }
+    LaunchedEffect(desktop.unsaved) { if (desktop.unsaved != null) storage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
     val record = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) desktop.useMicrophone(true) else desktop.notice = Notice("Slipstream may not record. The system's settings can change that.")
     }

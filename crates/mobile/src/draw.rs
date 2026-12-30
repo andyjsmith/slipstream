@@ -19,12 +19,14 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
     // Where the picture is drawn smaller than it is, four places in each pixel, or thin lines would come and go.
     let size = vec2f(textureDimensions(tex));
     let by = max(size / place.rect.zw - 1.0, vec2f(0)) * 0.25 / size;
-    return 0.25 * (textureSampleLevel(tex, linear_, v.uv - by, 0) + textureSampleLevel(tex, linear_, v.uv + by, 0)
+    let sum = (textureSampleLevel(tex, linear_, v.uv - by, 0) + textureSampleLevel(tex, linear_, v.uv + by, 0)
         + textureSampleLevel(tex, linear_, v.uv + vec2f(by.x, -by.y), 0) + textureSampleLevel(tex, linear_, v.uv + vec2f(-by.x, by.y), 0));
+    return 0.25 * sum.bgra;
 }
 ";
 
-const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+/// The pictures are BGRA, and the shader swaps that. OpenGL on phones has BGRA only as an extension, which does not work everywhere.
+const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// A picture and where it goes.
 struct Sheet {

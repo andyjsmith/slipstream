@@ -1,13 +1,18 @@
 package io.github.andyjsmith.slipstream
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -20,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -150,7 +156,7 @@ class Desktop(private val context: Context, private val store: Store, val comput
                 moving = null
                 if (detail.isNotEmpty()) notice = Notice("$text: $detail") else if (flag) notice = Notice("Sent: $text")
             }
-            Core.BUZZ -> context.getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() }?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+            Core.BUZZ -> context.getSystemService(Vibrator::class.java)?.takeIf { it.hasVibrator() }?.vibrate(if (Build.VERSION.SDK_INT >= 29) VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK) else VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
@@ -299,11 +305,31 @@ class Desktop(private val context: Context, private val store: Store, val comput
         }
     }
 
+    /** Files that wait for the permission to save them. Only Android 9 asks for one. */
+    var unsaved by mutableStateOf<List<File>?>(null)
+        private set
+
+    private fun save(files: List<File>) {
+        val may = Build.VERSION.SDK_INT >= 29 || ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (may) store(files) else unsaved = files
+    }
+
+    /** The answer to [unsaved]. */
+    fun maySave(yes: Boolean) {
+        val files = unsaved ?: return
+        unsaved = null
+        if (yes) store(files) else notice = Notice("Without the permission for storage, files cannot be saved.")
+    }
+
     /** Puts files into the device's downloads. */
-    private fun save(files: List<File>) = work.execute {
+    private fun store(files: List<File>) = work.execute {
         val all = files.flatMap { top -> top.walk().filter { it.isFile }.map { it to it.parentFile!!.relativeTo(top.parentFile!!).path } }
         val saved = all.count { (file, folder) ->
             runCatching {
+                if (Build.VERSION.SDK_INT < 29) {
+                    saveInFolder(file, folder)
+                    return@runCatching
+                }
                 val about = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
                     put(MediaStore.MediaColumns.MIME_TYPE, MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream")
@@ -314,5 +340,15 @@ class Desktop(private val context: Context, private val store: Store, val comput
             }.isSuccess
         }
         main.post { notice = Notice(if (saved == all.size) "Saved to the downloads" else "${all.size - saved} of ${all.size} files could not be saved.") }
+    }
+
+    /** For Android 9, where the downloads are a folder like any other. */
+    @Suppress("DEPRECATION")
+    private fun saveInFolder(file: File, folder: String) {
+        val to = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folder).apply { mkdirs() }
+        val free = generateSequence(0) { it + 1 }.map { n -> if (n == 0) file.name else "${file.nameWithoutExtension} ($n)" + if (file.extension.isEmpty()) "" else ".${file.extension}" }
+            .map { File(to, it) }.first { !it.exists() }
+        file.copyTo(free)
+        MediaScannerConnection.scanFile(context, arrayOf(free.path), null, null)
     }
 }

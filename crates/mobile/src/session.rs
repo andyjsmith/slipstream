@@ -4,6 +4,7 @@ use crate::{draw::{Gpu, Scene, Window}, keys, view::{Act, Phase, View}};
 use anyhow::Result;
 use slip_client::{canvas::Canvas, link::{self, Answer, Event, Link, Target}, screen, sound, transfers::Give};
 use slip_proto::{tiles::Tile, ClientMsg, CursorImage, MouseButton, ScreenMode, Settings};
+use wgpu::SurfaceTargetUnsafe;
 use std::{
     path::PathBuf,
     sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex, MutexGuard},
@@ -78,7 +79,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Job {
     Draw,
     /// A window to draw in, or none any longer. Says when it is done with the old one.
-    Window(Option<wgpu::SurfaceTargetUnsafe>, (u32, u32), mpsc::Sender<()>),
+    Window(Option<SurfaceTargetUnsafe>, (u32, u32), mpsc::Sender<()>),
     Resize((u32, u32)),
     Quit,
 }
@@ -217,7 +218,7 @@ impl Session {
     ///
     /// # Safety
     /// The window stays there until it is replaced or taken away here, or the session closes.
-    pub unsafe fn set_window(&self, window: Option<wgpu::SurfaceTargetUnsafe>, size: (u32, u32)) {
+    pub unsafe fn set_window(&self, window: Option<SurfaceTargetUnsafe>, size: (u32, u32)) {
         if window.is_none() {
             self.stage.set_open(false);
         }
@@ -388,9 +389,28 @@ impl Out {
     }
 }
 
+/// The ways to draw, best first. A window of Android takes only one at a time: with both in one [`wgpu::Instance`], Vulkan has the
+/// window already when OpenGL turns out to be the one that works.
+const WAYS: &[wgpu::Backends] = if cfg!(target_os = "android") { &[wgpu::Backends::VULKAN, wgpu::Backends::GL] } else { &[wgpu::Backends::all()] };
+
+/// The same window once more.
+fn same(target: &SurfaceTargetUnsafe) -> SurfaceTargetUnsafe {
+    match target {
+        SurfaceTargetUnsafe::RawHandle { raw_display_handle, raw_window_handle } => {
+            SurfaceTargetUnsafe::RawHandle { raw_display_handle: *raw_display_handle, raw_window_handle: *raw_window_handle }
+        }
+        #[cfg(target_vendor = "apple")]
+        SurfaceTargetUnsafe::CoreAnimationLayer(layer) => SurfaceTargetUnsafe::CoreAnimationLayer(*layer),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("the apps make no others"),
+    }
+}
+
 /// The drawing thread.
 fn draw(stage: &Stage, work: &mpsc::Receiver<Job>, out: &Out) {
-    let instance = wgpu::Instance::default();
+    let instance = |way: usize| wgpu::Instance::new(wgpu::InstanceDescriptor { backends: WAYS[way], ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    // The one in use, which is the first that worked.
+    let mut way = (0, instance(0));
     let mut window: Option<Window> = None;
     loop {
         let deadline = lock(&stage.view).deadline();
@@ -418,15 +438,24 @@ fn draw(stage: &Stage, work: &mpsc::Receiver<Job>, out: &Out) {
                 Job::Window(new, size, done) => {
                     window = None;
                     if let Some(target) = new {
-                        // SAFETY: whoever sent it keeps it until this thread says that it is done with it.
-                        let made = unsafe { instance.create_surface_unsafe(target) }.map_err(anyhow::Error::from).and_then(|s| {
-                            let mut gpu = lock(&stage.gpu);
-                            let old = gpu.take();
-                            let (w, mut g) = Window::new(&instance, s, size, old)?;
-                            g.set_cursor(lock(&stage.cursor).as_ref());
-                            *gpu = Some(g);
-                            Ok(w)
-                        });
+                        let made = loop {
+                            // SAFETY: whoever sent it keeps it until this thread says that it is done with it.
+                            let made = unsafe { way.1.create_surface_unsafe(same(&target)) }.map_err(anyhow::Error::from).and_then(|s| {
+                                let mut gpu = lock(&stage.gpu);
+                                let old = gpu.take();
+                                let (w, mut g) = Window::new(&way.1, s, size, old)?;
+                                g.set_cursor(lock(&stage.cursor).as_ref());
+                                *gpu = Some(g);
+                                Ok(w)
+                            });
+                            match made {
+                                Err(e) if way.0 + 1 < WAYS.len() => {
+                                    eprintln!("cannot draw with {:?}: {e:#}", WAYS[way.0]);
+                                    way = (way.0 + 1, instance(way.0 + 1));
+                                }
+                                made => break made,
+                            }
+                        };
                         match made {
                             Ok(w) => {
                                 window = Some(w);

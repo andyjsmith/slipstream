@@ -13,7 +13,7 @@ android {
     ndkVersion = System.getenv("NDK") ?: "28.2.13676358"
     defaultConfig {
         applicationId = "io.github.andyjsmith.slipstream"
-        minSdk = 29
+        minSdk = 28
         targetSdk = 36
         // The Rust part is built for these.
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }

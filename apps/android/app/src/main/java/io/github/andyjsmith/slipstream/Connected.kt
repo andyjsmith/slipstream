@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 
 /**
@@ -23,7 +24,9 @@ class Connected : Service() {
         val about = Notification.Builder(this, "connected").setSmallIcon(R.drawable.ic_connected).setOngoing(true).setContentIntent(open)
             .setContentTitle("Connected to ${intent?.getStringExtra("name") ?: "a desktop"}").build()
         // The system may refuse, which costs no more than what is said above.
-        runCatching { startForeground(1, about, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }.onFailure { stopSelf() }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(1, about, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(1, about)
+        }.onFailure { stopSelf() }
         return START_NOT_STICKY
     }
 

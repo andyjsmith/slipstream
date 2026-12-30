@@ -11,7 +11,7 @@ The apps are new. They have been tested in the emulators of Android and iOS, and
 
 ## Install on Android
 
-The app requires Android 10 or newer.
+The app requires Android 9 or newer.
 
 1. Download `slipstream-….apk` from the [releases](https://github.com/andyjsmith/slipstream/releases) on the device.
 2. Open the file, and allow the installation from this source.

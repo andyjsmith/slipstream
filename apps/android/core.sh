@@ -3,7 +3,7 @@
 # Runs in the image of docker/android.Dockerfile. scripts/android.sh does that.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-TOOLS=$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin; API=29
+TOOLS=$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin; API=28
 export SLIP_STATIC_FFMPEG=1 PKG_CONFIG_ALLOW_CROSS=1 CARGO_PROFILE_RELEASE_STRIP=true
 for abi in "${@:-arm64-v8a x86_64}"; do for abi in $abi; do
   case $abi in arm64-v8a) cpu=aarch64 ;; x86_64) cpu=x86_64 ;; *) echo "no such processor: $abi"; exit 1 ;; esac

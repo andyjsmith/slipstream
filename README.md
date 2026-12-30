@@ -25,7 +25,7 @@ Slipstream is made for virtual machines and servers. For game streaming,
 | Debian, Ubuntu (tested on 26.04) | `slip-host_….deb` | `slip-viewer_….deb` |
 | Fedora (tested on 44) | `slip-host-….rpm` | `slip-viewer-….rpm` |
 | Other Linux distributions | | `slip-viewer-….AppImage` |
-| Android 10 or newer | | `slipstream-….apk` |
+| Android 9 or newer | | `slipstream-….apk` |
 | iOS 17 or newer | | `slipstream-…-unsigned.ipa` ([sign it yourself](https://andyjsmith.github.io/slipstream/viewer/mobile/#install-on-iphone-and-ipad)) |
 | macOS | | `….dmg` (not signed: allow it under Privacy & Security) |
 | Proxmox VE | `slip-proxmox_….deb` ([setup](https://andyjsmith.github.io/slipstream/host/proxmox/)) | |
