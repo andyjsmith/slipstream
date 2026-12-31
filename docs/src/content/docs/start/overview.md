@@ -71,4 +71,4 @@ See the [roadmap](/slipstream/project/roadmap/) for the full list.
 
 ## Version compatibility
 
-The host and viewer do not need to be the same release. Releases after 0.8.0 work together, and a feature is available if both sides have it. If a later release cannot support older ones, the viewer shows both versions and tells you which side to update.
+The host and viewer do not need to be the same release. From 0.9.0 on, releases work together, and a feature is available if both sides have it. If a later release cannot support older ones, the viewer shows both versions and tells you which side to update.
