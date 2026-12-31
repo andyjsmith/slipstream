@@ -572,9 +572,10 @@ impl Monitors {
         if self.resting {
             (self.before, self.real) = (Some(Layout::current()?), virtual_display::real_monitors());
             self.resting = false;
-            if self.hidden() && !self.sound {
-                speakers::silence();
-            }
+        }
+        // They play again if the desktop could not be given back after the last viewer.
+        if self.hidden() && !self.sound {
+            speakers::silence();
         }
         stay_awake(true);
         Ok(())
@@ -588,7 +589,11 @@ impl Monitors {
         if self.resting || !shared && !self.hidden() {
             return Ok(());
         }
-        ensure!(shared || lock_computer(), "Windows did not lock the computer");
+        if !shared && !lock_computer() {
+            // The monitors have to wait, but not the sound.
+            speakers::restore();
+            anyhow::bail!("Windows did not lock the computer");
+        }
         stop_capture();
         self.give_back();
         if !shared && self.local != LocalMonitors::Off && user_locked() {

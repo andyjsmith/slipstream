@@ -551,6 +551,8 @@ pub fn set(want: &[ScreenMode], hz: u32, scales: &mut Scales) -> Result<()> {
                 bail!("the virtual display did not take the new size");
             }
             std::thread::sleep(Duration::from_millis(15));
+            // It can change meanwhile, such as from the lock screen to the login.
+            super::windows::follow_desktop();
         }
     }
     for p in &Layout::current()?.0 {

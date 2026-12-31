@@ -296,6 +296,8 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
     let (mode, mode_rx) = std::sync::mpsc::channel::<Wanted>();
     let (mut set_mode, mut own, first_size) = (desktop.set_mode, desktop.own, desktop.screens);
     std::thread::Builder::new().name("mode".into()).spawn(move || {
+        // What the desktop is for certain. A change that failed can be half done, so after that it is nothing: the next
+        // wish must be carried out even if it is the one from before, such as to undo what a viewer needed.
         let mut last = None;
         let mut next = mode_rx.recv().ok();
         let mut tries = 0;
@@ -308,14 +310,16 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
             }
             // From here on these are the real sizes, so that a viewer whose wishes change nothing changes nothing.
             m = Wanted { screens: fitting(&m.screens, m.fit, &own(), &size), fit: Fit::Viewer, ..m };
+            let mut failed = false;
             if last.as_ref() != Some(&m) {
+                last = None;
                 let sizes = || m.screens.iter().map(|s| format!("{}x{}", s.width, s.height)).collect::<Vec<_>>().join(" + ");
                 match set_mode(&m.screens, m.rate) {
                     Ok(()) => {
                         if !m.screens.is_empty() {
                             size.clone_from(&m.screens);
                         }
-                        last = Some(m);
+                        last = Some(m.clone());
                     }
                     // A desktop that was just opened may not be ready yet.
                     Err(e) if tries < 10 && !m.screens.is_empty() => {
@@ -327,9 +331,29 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
                         next = Some(m);
                         continue;
                     }
-                    Err(e) if m.screens.is_empty() => eprintln!("the computer's own monitors stay off: {e:#}"),
-                    Err(e) => eprintln!("could not change to {} at {} Hz: {e:#}", sizes(), m.rate.fps),
+                    Err(e) => {
+                        failed = true;
+                        // Only once, however often it is tried.
+                        match m.screens.is_empty() {
+                            _ if tries > 10 => {}
+                            true => eprintln!("the computer's own monitors stay off: {e:#}"),
+                            false => eprintln!("could not change to {} at {} Hz: {e:#}", sizes(), m.rate.fps),
+                        }
+                    }
                 }
+            }
+            // Windows can refuse for a while, such as when monitors are just waking up.
+            if cfg!(windows) && failed && (m.screens.is_empty() || tries < 30) {
+                tries = tries.max(10) + 1;
+                next = match mode_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(newer) => {
+                        tries = 0;
+                        Some(newer)
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(m),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+                };
+                continue;
             }
             tries = 0;
             next = if alone { wait_or_darken(&mode_rx, &last, &mut set_mode) } else { mode_rx.recv().ok() };
