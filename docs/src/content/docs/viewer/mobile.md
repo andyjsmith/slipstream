@@ -6,7 +6,7 @@ description: Install and use the viewer on Android, iPhone, and iPad.
 The apps are viewers only. A phone or tablet cannot be a host.
 
 :::note
-The apps are new. They have been tested in the emulators of Android and iOS, and not on real devices.
+The apps are new. The Android app has been tested on one phone and in the emulator, and the iOS app only in the simulator.
 :::
 
 ## Install on Android
