@@ -75,6 +75,12 @@ The viewer shows the last line of the session log. Common messages:
 - **The keyboard and mouse do not respond**: a viewer is connected. Press Ctrl+Alt+Del to take the session back.
 - **The monitor stays off on Windows after the viewer disconnects**: wait 20 seconds, then move the mouse. If it is still off, check `host.log` for `the computer's own monitors stay off`. `net stop Slipstream` turns the monitor back on.
 
+## Low frame rate on a Windows computer with an NVIDIA graphics card
+
+Some versions of NVIDIA's driver do not let the virtual display use the graphics card. Windows then draws the virtual screens on the processor. The desktop and videos still reach 60 FPS, but games and 3D programs can be slower. With `--stats`, the log of the host shows `opening the graphics card failed with 0x8007000e` shortly after the first viewer connects.
+
+Restart the computer, or install another version of NVIDIA's driver. The virtual display tries the graphics card again after each restart.
+
 ## The Windows virtual display is missing
 
 The installer shows a message if Windows rejects the driver, for example because of a company policy. The host works without it, but is slower in VMs. To retry, run this command as administrator:

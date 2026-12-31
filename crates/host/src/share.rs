@@ -575,6 +575,10 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                 }
                 let captured = host.screens.iter().map(|s| s.captured()).sum::<u64>();
                 let drawn = captured - std::mem::replace(&mut last_captured, captured);
+                #[cfg(windows)]
+                if alone == 0 {
+                    crate::desktop::virtual_display::watch(host.args.stats);
+                }
                 let mut s = std::mem::take(&mut *host.stats.lock().unwrap());
                 if host.args.stats && (s.frames > 0 || s.exact_bytes > 0) {
                     let p95 = |v: &mut Vec<f32>| {

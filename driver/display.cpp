@@ -31,6 +31,22 @@ struct Request {
     UINT32 index, width, height, hz;
 };
 
+constexpr ULONG IOCTL_STATE = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_WRITE_ACCESS);
+
+/// How a screen does, for the host's log. The numbers only grow.
+struct State {
+    /// Chains of pictures that Windows handed over. Many a second mean that something fails.
+    UINT32 chains;
+    UINT32 frames;
+    /// How often Windows refused the graphics device.
+    UINT32 refused;
+    /// What failed last: 1 opening the graphics card, 2 its interface, 3 connecting it, 4 taking a picture, 5 returning it.
+    UINT32 step;
+    HRESULT hr;
+    /// The graphics card that draws the desktop.
+    LUID gpu;
+};
+
 struct Mode {
     UINT width, height, hz;
 };
@@ -100,11 +116,50 @@ static void make_edid(BYTE (&e)[128], UINT index)
     e[127] = BYTE(0 - sum);
 }
 
+/// The graphics device that the pictures of a screen are taken with.
+struct Gpu {
+    LUID luid{};
+    UINT failed = 0;
+    ComPtr<IDXGIFactory5> factory;
+    ComPtr<ID3D11Device> device;
+
+    HRESULT open(LUID wanted)
+    {
+        const bool usable = device && factory->IsCurrent() && device->GetDeviceRemovedReason() == S_OK;
+        if (usable && luid.LowPart == wanted.LowPart && luid.HighPart == wanted.HighPart)
+            return S_OK;
+        device.Reset();
+        factory.Reset();
+        ComPtr<IDXGIAdapter1> adapter;
+        HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
+        if (SUCCEEDED(hr))
+            hr = factory->EnumAdapterByLuid(wanted, IID_PPV_ARGS(&adapter));
+        if (SUCCEEDED(hr))
+            hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                   D3D11_SDK_VERSION, &device, nullptr, nullptr);
+        luid = wanted;
+        return hr;
+    }
+};
+
+/// Has Windows draw the screens with its software renderer.
+static void draw_without_card(IDDCX_ADAPTER adapter)
+{
+    ComPtr<IDXGIFactory5> factory;
+    ComPtr<IDXGIAdapter1> soft;
+    DXGI_ADAPTER_DESC1 d;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&soft))) || FAILED(soft->GetDesc1(&d)))
+        return;
+    IDARG_IN_ADAPTERSETRENDERADAPTER in = {d.AdapterLuid};
+    if (IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter))
+        IddCxAdapterSetRenderAdapter(adapter, &in);
+}
+
 /// Takes the pictures Windows draws for one screen, which is what keeps it drawing.
 class Pump {
 public:
-    Pump(IDDCX_SWAPCHAIN chain, LUID gpu, HANDLE available)
-        : chain_(chain), gpu_(gpu), available_(available), stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)), thread_([this] { run(); }) {}
+    Pump(IDDCX_ADAPTER adapter, IDDCX_SWAPCHAIN chain, LUID luid, HANDLE available, Gpu &gpu, State &state)
+        : adapter_(adapter), chain_(chain), luid_(luid), gpu_(gpu), state_(state), available_(available), stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)), thread_([this] { run(); }) {}
     ~Pump()
     {
         SetEvent(stop_);
@@ -125,19 +180,33 @@ private:
 
     void accept()
     {
-        ComPtr<IDXGIFactory5> factory;
-        ComPtr<IDXGIAdapter1> adapter;
-        ComPtr<ID3D11Device> device;
-        ComPtr<ID3D11DeviceContext> context;
+        // A new device takes a tenth of a second on some graphics cards, so this keeps it for the next chain.
+        if (FAILED(state_.hr = gpu_.open(luid_))) {
+            state_.step = 1;
+            // Some versions of NVIDIA's driver answer that memory is short, only here, whatever the flags, and while other
+            // programs can open the card. Windows then starts over again and again, and shows about 20 pictures a second.
+            // Drawn by the processor, it is 60.
+            if (++gpu_.failed == 3)
+                draw_without_card(adapter_);
+            return;
+        }
+        gpu_.failed = 0;
         ComPtr<IDXGIDevice> dxgi;
-        if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(gpu_, IID_PPV_ARGS(&adapter))) ||
-            FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-                                     D3D11_SDK_VERSION, &device, nullptr, &context)) ||
-            FAILED(device.As(&dxgi)))
+        if (FAILED(state_.hr = gpu_.device.As(&dxgi))) {
+            state_.step = 2;
             return;
+        }
         IDARG_IN_SWAPCHAINSETDEVICE set = {dxgi.Get()};
-        if (FAILED(IddCxSwapChainSetDevice(chain_, &set)))
-            return;
+        for (int tries = 0; FAILED(state_.hr = IddCxSwapChainSetDevice(chain_, &set)); tries++) {
+            state_.step = 3;
+            state_.refused++;
+            // This can pass. Giving up at once makes Windows start all over, and the screen stands still for that long.
+            if (tries == 20 || WaitForSingleObject(stop_, 5) == WAIT_OBJECT_0) {
+                gpu_.device.Reset();
+                return;
+            }
+        }
+        state_.step = 0;
         HANDLE waits[] = {stop_, available_};
         while (WaitForSingleObject(stop_, 0) != WAIT_OBJECT_0) {
             IDARG_OUT_RELEASEANDACQUIREBUFFER out = {};
@@ -146,17 +215,27 @@ private:
                 WaitForMultipleObjects(2, waits, FALSE, 100);
                 continue;
             }
-            if (FAILED(hr))
+            if (FAILED(hr)) {
+                state_.step = 4;
+                state_.hr = hr;
                 return;
+            }
             if (out.MetaData.pSurface)
                 out.MetaData.pSurface->Release();
-            if (FAILED(IddCxSwapChainFinishedProcessingFrame(chain_)))
+            state_.frames++;
+            if (FAILED(hr = IddCxSwapChainFinishedProcessingFrame(chain_))) {
+                state_.step = 5;
+                state_.hr = hr;
                 return;
+            }
         }
     }
 
+    IDDCX_ADAPTER adapter_;
     IDDCX_SWAPCHAIN chain_;
-    LUID gpu_;
+    LUID luid_;
+    Gpu &gpu_;
+    State &state_;
     HANDLE available_, stop_;
     std::thread thread_;
 };
@@ -249,7 +328,17 @@ public:
     void assign(UINT index, IDDCX_SWAPCHAIN chain, LUID gpu, HANDLE available)
     {
         screens_[index].pump.reset();
-        screens_[index].pump = std::make_unique<Pump>(chain, gpu, available);
+        auto &s = screens_[index];
+        s.state.chains++;
+        s.state.gpu = gpu;
+        s.pump = std::make_unique<Pump>(adapter_, chain, gpu, available, s.gpu, s.state);
+    }
+
+    /// Read while it changes, which does not matter for a log.
+    void states(State *all) const
+    {
+        for (UINT i = 0; i < MAX_SCREENS; i++)
+            all[i] = screens_[i].state;
     }
 
     void unassign(UINT index) { screens_[index].pump.reset(); }
@@ -260,6 +349,9 @@ private:
     struct Screen {
         Mode mode{1920, 1080, 60};
         IDDCX_MONITOR monitor = nullptr;
+        // Used by the pump, so they have to outlive it.
+        Gpu gpu;
+        State state{};
         std::unique_ptr<Pump> pump;
     };
     WDFDEVICE device_;
@@ -399,6 +491,16 @@ static VOID on_control(WDFDEVICE device, WDFREQUEST request, size_t, size_t, ULO
         s = WdfRequestRetrieveInputBuffer(request, sizeof(Request), reinterpret_cast<void **>(&r), nullptr);
         if (NT_SUCCESS(s))
             s = owner(device)->display ? owner(device)->display->set(*r) : STATUS_DEVICE_NOT_READY;
+    } else if (code == IOCTL_STATE) {
+        State *all = nullptr;
+        s = WdfRequestRetrieveOutputBuffer(request, sizeof(State) * MAX_SCREENS, reinterpret_cast<void **>(&all), nullptr);
+        if (NT_SUCCESS(s) && owner(device)->display) {
+            owner(device)->display->states(all);
+            WdfRequestCompleteWithInformation(request, s, sizeof(State) * MAX_SCREENS);
+            return;
+        }
+        if (NT_SUCCESS(s))
+            s = STATUS_DEVICE_NOT_READY;
     }
     WdfRequestComplete(request, s);
 }

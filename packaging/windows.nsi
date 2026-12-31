@@ -77,6 +77,22 @@ Section "Slipstream ${PART}"
   ${If} ${FileExists} "$INSTDIR\slip-host.exe"
     nsExec::Exec '"$INSTDIR\slip-host.exe" --remove-service'
     Pop $0
+    ; Its processes take a moment to end. Until then the file is locked, and a silent installation would keep the old one.
+    StrCpy $0 0
+    ${Do}
+      ClearErrors
+      Delete "$INSTDIR\slip-host.exe"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      Sleep 250
+      IntOp $0 $0 + 1
+    ${LoopUntil} $0 > 40
+    ${If} ${FileExists} "$INSTDIR\slip-host.exe"
+      Delete "$INSTDIR\slip-host.old"
+      Rename "$INSTDIR\slip-host.exe" "$INSTDIR\slip-host.old"
+      Delete /REBOOTOK "$INSTDIR\slip-host.old"
+    ${EndIf}
   ${EndIf}
 !endif
   File "${FROM}/slip-${PART}.exe"

@@ -20,10 +20,59 @@ use windows::{
 };
 
 const HARDWARE_ID: &str = "Root\\SlipDisplay";
-/// These three must match the driver.
+/// These, and [`State`], must match the driver.
 const INTERFACE: GUID = GUID::from_u128(0x8e1c5b7c_0c1b_4b36_9c55_7f0d5b1e8a41);
 const IOCTL_SET_SCREEN: u32 = 0x22 << 16 | 2 << 14 | 0x800 << 2;
+const IOCTL_STATE: u32 = 0x22 << 16 | 2 << 14 | 0x801 << 2;
 pub const MAX_SCREENS: usize = 4;
+
+/// How the driver gets along with the pictures of a screen.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct State {
+    chains: u32,
+    frames: u32,
+    refused: u32,
+    step: u32,
+    error: u32,
+    gpu: [u32; 2],
+}
+
+impl State {
+    /// What happened since `old`, for the log. A few new chains come with every change of the size; many, once a second,
+    /// mean that Windows and the driver keep starting over, and the screen gets few pictures.
+    fn news(&self, old: &State, all: bool) -> Option<String> {
+        let [chains, frames, refused] = [(self.chains, old.chains), (self.frames, old.frames), (self.refused, old.refused)].map(|(new, old)| new.wrapping_sub(old));
+        // Windows often refuses once or twice after a change of the size, and then agrees.
+        let trouble = chains > 4 || refused > 10;
+        if !trouble && !(all && frames + chains > 0) {
+            return None;
+        }
+        let doing = ["", "opening the graphics card", "asking for its interface", "connecting it", "taking a picture", "returning a picture"];
+        let why = match doing.get(self.step as usize) {
+            Some(&"") => String::new(),
+            what => format!(", {} failed with {:#010x}", what.unwrap_or(&"something"), self.error),
+        };
+        Some(format!("{frames} pictures taken, started over {chains} times, refused {refused} times{why}, graphics card {:x}:{:x}", self.gpu[1], self.gpu[0]))
+    }
+}
+
+/// Writes to the log how the screens do, to be called once a second: always, or only when something is wrong.
+pub fn watch(all: bool) {
+    static LAST: std::sync::Mutex<([State; MAX_SCREENS], u32)> = std::sync::Mutex::new(([State { chains: 0, frames: 0, refused: 0, step: 0, error: 0, gpu: [0; 2] }; MAX_SCREENS], 0));
+    // Without the driver, or with one of before, there is nothing to say.
+    let Ok(now) = Driver::open().and_then(|d| d.states()) else { return };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, (new, old)) in now.iter().zip(last.0).enumerate() {
+        let Some(news) = new.news(&old, all) else { continue };
+        // Enough to find the cause, without filling the disk.
+        if all || last.1 < 50 {
+            last.1 += 1;
+            eprintln!("virtual screen {i}: {news}");
+        }
+    }
+    last.0 = now;
+}
 
 pub fn text(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
@@ -67,6 +116,15 @@ impl Driver {
             )
         };
         Ok(Self(h.context("cannot control the virtual display: administrator rights are needed")?))
+    }
+
+    fn states(&self) -> Result<[State; MAX_SCREENS]> {
+        let (mut all, mut n) = ([State::default(); MAX_SCREENS], 0);
+        let size = size_of_val(&all) as u32;
+        // SAFETY: the buffer is as long as stated, and any bytes are valid numbers.
+        unsafe { DeviceIoControl(self.0, IOCTL_STATE, None, 0, Some(all.as_mut_ptr().cast()), size, Some(&mut n), None) }?;
+        ensure!(n == size, "the virtual display is of another version");
+        Ok(all)
     }
 
     /// Adds or changes a screen, or takes it away if there is no size.
@@ -509,4 +567,20 @@ pub fn set(want: &[ScreenMode], hz: u32, scales: &mut Scales) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_trouble_is_news() {
+        let old = State { chains: 7, frames: 100, ..Default::default() };
+        let good = State { chains: 8, frames: 160, ..old };
+        assert_eq!(good.news(&old, false), None);
+        assert!(good.news(&old, true).unwrap().starts_with("60 pictures taken, started over 1 times"));
+        assert_eq!(old.news(&old, true), None);
+        let bad = State { chains: 17, refused: 1, step: 3, error: 0x887a0026, ..old };
+        assert!(bad.news(&old, false).unwrap().contains("connecting it failed with 0x887a0026"));
+    }
 }

@@ -25,9 +25,9 @@ $env:INCLUDE = "$vc\include;" + (('ucrt', 'shared', 'um', 'winrt' | ForEach-Obje
 $env:LIB = "$vc\lib\x64;$sdk\Lib\$v\ucrt\x64;$sdk\Lib\$v\um\x64"
 $cl = '/nologo', '/std:c++17', '/EHsc', '/O2', '/MT', '/W3', '/LD', '/DUNICODE', '/D_UNICODE', '/D_WIN32_WINNT=0x0A00',
     '/DUMDF_VERSION_MAJOR=2', '/DUMDF_VERSION_MINOR=25', '/DUMDF_USING_NTSTATUS', '/DWIN32_NO_STATUS_',
-    '/DIDDCX_VERSION_MAJOR=1', '/DIDDCX_VERSION_MINOR=2', '/DIDDCX_MINIMUM_VERSION_REQUIRED=2',
-    "/I$inc\wdf\umdf\2.25", "/I$inc\10.0.26100.0\um\iddcx\1.2", "/I$inc\10.0.26100.0\um", "/I$inc\10.0.26100.0\shared", "/I$inc\10.0.26100.0\km"
-$link = '/link', '/OUT:slipdisplay.dll', "$lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib", "$lib\10.0.26100.0\um\x64\iddcx\1.2\iddcxstub.lib",
+    '/DIDDCX_VERSION_MAJOR=1', '/DIDDCX_VERSION_MINOR=4', '/DIDDCX_MINIMUM_VERSION_REQUIRED=3',
+    "/I$inc\wdf\umdf\2.25", "/I$inc\10.0.26100.0\um\iddcx\1.4", "/I$inc\10.0.26100.0\um", "/I$inc\10.0.26100.0\shared", "/I$inc\10.0.26100.0\km"
+$link = '/link', '/OUT:slipdisplay.dll', "$lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib", "$lib\10.0.26100.0\um\x64\iddcx\1.4\iddcxstub.lib",
     'ntdll.lib', 'avrt.lib', 'd3d11.lib', 'dxgi.lib', 'dxguid.lib', 'OneCoreUAP.lib'
 Copy-Item $PSScriptRoot\display.cpp, $PSScriptRoot\slipdisplay.inf $Work
 Push-Location $Work
