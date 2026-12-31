@@ -1,7 +1,7 @@
 //! The Windows desktop as it is on the main screen: Desktop Duplication for the picture, SendInput for input.
 
 use super::{
-    touch_windows,
+    inject_windows, touch_windows,
     cursor_shape::{to_bgra, Kind}, one_screen, virtual_display::{self, Layout, Scales}, Arrangement, Desktop, ScreenMode,
 };
 use crate::{
@@ -398,14 +398,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
     fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
         INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, ..Default::default() } } }
     }
-    fn send(i: INPUT) {
-        // SAFETY: one valid event of the stated size.
-        let go = || unsafe { SendInput(&[i], size_of::<INPUT>() as i32) };
-        if go() == 0 {
-            follow_desktop();
-            go();
-        }
-    }
+    let send = |i| inject_windows::send(i, false);
     // SAFETY: no preconditions.
     let metric = |i| unsafe { GetSystemMetrics(i) };
     let mut held = BTreeSet::new();
@@ -423,7 +416,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
             // Windows expects a key that is held to repeat, a button not.
             let new = if down { held.insert(h) } else { held.remove(&h) };
             if new || (down && matches!(h, Held::Key(_))) {
-                event(h, down).into_iter().for_each(send);
+                event(h, down).into_iter().for_each(|i| inject_windows::send(i, !down));
             }
         };
         match msg {
@@ -464,7 +457,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
             ClientMsg::ReleaseAll => {
                 touch.iter().for_each(|t| drop(t.send(touch_windows::Event::Release)));
                 for h in std::mem::take(&mut held) {
-                    event(h, false).into_iter().for_each(send);
+                    event(h, false).into_iter().for_each(|i| inject_windows::send(i, true));
                 }
             }
             _ => {}
@@ -672,8 +665,7 @@ fn stay_awake(screens: bool) {
         // Screens that sleep already need somebody to move the mouse.
         follow_desktop();
         let mi = MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() };
-        // SAFETY: one valid event of the stated size.
-        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], size_of::<INPUT>() as i32) };
+        inject_windows::send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }, false);
     }
 }
 

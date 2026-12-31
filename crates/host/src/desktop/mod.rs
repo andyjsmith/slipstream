@@ -21,6 +21,8 @@ pub mod qemu;
 #[cfg(any(target_os = "linux", test))]
 mod touch;
 #[cfg(windows)]
+mod inject_windows;
+#[cfg(windows)]
 mod touch_windows;
 #[cfg(windows)]
 pub mod virtual_display;

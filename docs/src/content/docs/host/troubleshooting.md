@@ -81,6 +81,10 @@ Some versions of NVIDIA's driver do not let the virtual display use the graphics
 
 Restart the computer, or install another version of NVIDIA's driver. The virtual display tries the graphics card again after each restart.
 
+## The mouse and keyboard do nothing on a Windows computer
+
+If `C:\ProgramData\Slipstream\host.log` contains `Windows does not take keys and mouse events from programs anymore`, Windows itself has stopped accepting input from every program, not only from Slipstream. The mouse and keyboard at the computer still work. Restart the computer.
+
 ## The Windows virtual display is missing
 
 The installer shows a message if Windows rejects the driver, for example because of a company policy. The host works without it, but is slower in VMs. To retry, run this command as administrator:
