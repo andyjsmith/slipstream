@@ -22,11 +22,13 @@ pub struct Prefs {
     pub microphone: bool,
     /// What happens to documents printed there.
     pub printing: To,
+    /// Decode on the GPU if it can.
+    pub hardware: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, printing: To::Nowhere }
+        Self { settings: Settings::default(), clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, printing: To::Nowhere, hardware: true }
     }
 }
 
@@ -65,6 +67,7 @@ impl Prefs {
                 "clipboard" => set(&mut p.clipboard, value),
                 "microphone" => set(&mut p.microphone, value),
                 "printing" => set(&mut p.printing, value),
+                "hardware_decoding" => set(&mut p.hardware, value),
                 _ => {}
             }
         }
@@ -74,9 +77,9 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nsize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\n",
+            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nsize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\nhardware_decoding = {}\n",
             s.mode.name(), s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, s.fit.name(), self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
-            self.microphone, self.printing.name()
+            self.microphone, self.printing.name(), self.hardware
         )
     }
 
@@ -97,7 +100,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { clipboard: false, games: false, microphone: true, printing: To::Printer, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
+        let mut p = Prefs { clipboard: false, games: false, microphone: true, printing: To::Printer, hardware: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio, p.settings.fit) = (144, 90, false, Fit::Viewer);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolor = red"), Prefs::default());

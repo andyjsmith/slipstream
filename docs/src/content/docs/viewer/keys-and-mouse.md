@@ -31,6 +31,6 @@ Most applications use absolute mouse positions. Many games hide the pointer and 
 1. When an application on the host hides the pointer, click in the viewer. The viewer locks the mouse and sends relative movement.
 2. When the application shows the pointer again, the viewer releases the mouse.
 
-Press **Ctrl+Alt+G** to lock or release the mouse manually. To turn off automatic locking, turn off **Lock the mouse in games** in the settings.
+Press **Ctrl+Alt+G** to lock or release the mouse manually. To turn off automatic locking, turn off **Lock mouse in games** in the settings.
 
 This feature was tested with test programs. It has had little testing with real games.

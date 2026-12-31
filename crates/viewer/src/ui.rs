@@ -47,6 +47,13 @@ pub enum Act {
     StopTransfer(u64),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Display,
+    Devices,
+    Usb,
+}
+
 pub enum Page {
     Connect,
     Busy(String),
@@ -87,8 +94,12 @@ pub struct Screen {
     pub error: Option<String>,
     pub info: Option<StreamInfo>,
     pub speed: String,
-    pub how: String,
+    /// Whether this computer's GPU can decode. None if nobody knows yet.
+    pub hardware: Option<bool>,
     pub settings: bool,
+    /// The part of the settings to show, and whether with the rarely needed ones.
+    tab: Tab,
+    advanced: bool,
     /// Devices that the host can use.
     pub accepts: Accepts,
     /// What the host says makes the desktop slow or awkward, and whether the person is reading that.
@@ -223,7 +234,59 @@ const STORE: &str = if cfg!(windows) {
 } else {
     "In your keyring or wallet, once the login has worked"
 };
-const FILE: &str = "The address, user name and settings, without the password";
+const FILE: &str = "Save the address, user name, and settings to a file that connects when you open it. The password is not in it";
+
+/// A line of the settings: what it is on the left, and the control on the right.
+fn line<R>(ui: &mut Ui, what: &str, about: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+        let r = add(ui);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let l = ui.add(egui::Label::new(what).truncate());
+            if !about.is_empty() {
+                l.on_hover_text(about);
+            }
+        });
+        r
+    });
+    r.inner
+}
+
+fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
+    let (at, mut r) = ui.allocate_exact_size(vec2(34.0, 18.0), egui::Sense::click());
+    if r.clicked() {
+        *on ^= true;
+        r.mark_changed();
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, name));
+    let way = ui.ctx().animate_bool_with_time(r.id, *on, 0.1);
+    let fill = match (*on, r.hovered()) {
+        (true, false) => ACCENT,
+        (true, true) => Color32::from_rgb(84, 152, 255),
+        (false, false) => Color32::from_rgb(74, 80, 100),
+        (false, true) => Color32::from_rgb(92, 99, 122),
+    };
+    ui.painter().rect_filled(at, 9.0, fill);
+    if r.has_focus() {
+        ui.painter().rect_stroke(at.expand(2.0), 11.0, Stroke::new(1.0, TEXT), egui::StrokeKind::Outside);
+    }
+    let x = egui::lerp(at.left() + 9.0..=at.right() - 9.0, way);
+    ui.painter().circle_filled(egui::pos2(x, at.center().y), 7.0, TEXT);
+    r
+}
+
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, what: &str, about: &str, now: &mut T, all: impl IntoIterator<Item = T>, name: impl Fn(T) -> String) {
+    line(ui, what, about, |ui| {
+        ComboBox::from_id_salt(what).width(160.0).selected_text(name(*now)).show_ui(ui, |ui| {
+            all.into_iter().for_each(|t| drop(ui.selectable_value(now, t, name(t))));
+        });
+    });
+}
+
+fn sorted(mut all: Vec<u32>) -> Vec<u32> {
+    all.sort_unstable();
+    all.dedup();
+    all
+}
 
 /// Buttons at the right end of a card. The first one is the one Enter means.
 fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -239,8 +302,8 @@ impl Screen {
             page: Page::Connect, prefs,
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
-            hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), how: String::new(),
-            settings: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, transfers: vec![], dragging: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+            hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), hardware: None,
+            settings: false, tab: Tab::Display, advanced: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, transfers: vec![], dragging: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
         };
         s.save = s.is_saved();
         s
@@ -437,10 +500,10 @@ impl Screen {
             ui.add_space(4.0);
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Open file...").on_hover_text("Fill this in from a connection file").clicked() {
+                if ui.button("Open connection...").on_hover_text("Fill this in from a connection file").clicked() {
                     acts.push(Act::Open);
                 }
-                if ui.add_enabled(!self.address.trim().is_empty(), egui::Button::new("Save as file...")).on_hover_text(FILE).clicked() {
+                if ui.add_enabled(!self.address.trim().is_empty(), egui::Button::new("Save connection...")).on_hover_text(FILE).clicked() {
                     acts.push(Act::SaveAs);
                 }
             });
@@ -506,7 +569,7 @@ impl Screen {
                 .show(&ctx, |ui| {
                     Frame::new().fill(CARD).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
                         if self.settings {
-                            ui.set_width(300.0);
+                            ui.set_width(310.0);
                             self.settings_page(ui, view, acts);
                         } else {
                             ui.set_width(380.0);
@@ -601,81 +664,72 @@ impl Screen {
 
     fn settings_page(&mut self, ui: &mut Ui, view: &View, acts: &mut Vec<Act>) {
         let before = self.prefs.clone();
+        let usb = match self.attached.len() {
+            0 => "USB".into(),
+            n => format!("USB ({n})"),
+        };
+        ui.columns(3, |ui| {
+            for (ui, (tab, name)) in ui.iter_mut().zip([(Tab::Display, "Display"), (Tab::Devices, "Devices"), (Tab::Usb, &usb)]) {
+                let on = self.tab == tab;
+                let text = RichText::new(name).color(if on { TEXT } else { DIM });
+                let r = ui.add_sized(vec2(ui.available_width(), 26.0), egui::Button::new(if on { text.strong() } else { text }).frame_when_inactive(false));
+                if on {
+                    let b = r.rect;
+                    ui.painter().rect_filled(Rect::from_min_max(egui::pos2(b.left(), b.bottom() + 2.0), egui::pos2(b.right(), b.bottom() + 4.0)), 1.0, ACCENT);
+                }
+                if r.clicked() {
+                    self.tab = tab;
+                }
+            }
+        });
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 6.0;
+        match self.tab {
+            Tab::Display => self.display(ui, view),
+            Tab::Devices => self.devices(ui, acts),
+            Tab::Usb => self.usb_devices(ui, acts),
+        }
+        if let (Some(name), Some((_, kept))) = (self.file_name(), &self.file) {
+            ui.separator();
+            let changed = *kept != self.prefs;
+            line(ui, &format!("Settings of {name}"), "", |ui| {
+                if ui.add_enabled(changed, egui::Button::new("Save changes")).on_hover_text("Save these settings to the connection file").clicked() {
+                    acts.push(Act::Save);
+                }
+            });
+        }
+        if self.prefs != before {
+            acts.push(Act::Changed);
+        }
+    }
+
+    fn display(&mut self, ui: &mut Ui, view: &View) {
         let max = self.info.as_ref().map_or(0, |i| i.max_fps);
         let s = &mut self.prefs.settings;
-        egui::Grid::new("settings").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
-            let rate = |r: u32| match r {
-                0 => "As fast as possible".to_string(),
-                r if r == view.display_hz => format!("{r} FPS (this display)"),
-                r => format!("{r} FPS"),
-            };
-            let mode = |m: Mode| match m {
-                Mode::Speed => "Highest frame rate",
-                Mode::LowCpu => "Low CPU use",
-                Mode::LowBandwidth => "Low bandwidth",
-            };
-            ui.label("Optimize for");
-            ComboBox::from_id_salt("mode").width(170.0).selected_text(mode(s.mode)).show_ui(ui, |ui| {
-                Mode::ALL.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.mode, m, mode(m))));
-            });
-            ui.end_row();
-            let fit = |f: Fit| match f {
-                Fit::Auto => "Automatic",
-                Fit::Viewer => "Always resize",
-                Fit::Host => "Never resize",
-            };
-            ui.label("Desktop size").on_hover_text("Automatic keeps the resolution of computers with real monitors, and fits others to this window");
-            ComboBox::from_id_salt("fit").width(170.0).selected_text(fit(s.fit)).show_ui(ui, |ui| {
-                Fit::ALL.into_iter().for_each(|f| drop(ui.selectable_value(&mut s.fit, f, fit(f))));
-            });
-            ui.end_row();
-            ui.label("Frame rate");
-            ComboBox::from_id_salt("fps").width(170.0).selected_text(rate(s.fps)).show_ui(ui, |ui| {
-                let mut rates = vec![0, 30, 60, 90, 120, 144, 165, 240, view.display_hz, s.fps];
-                rates.retain(|r| *r != 1 && (max == 0 || *r <= max || *r == s.fps));
-                rates.sort_unstable();
-                rates.dedup();
-                rates.into_iter().for_each(|r| drop(ui.selectable_value(&mut s.fps, r, rate(r))));
-            });
-            ui.end_row();
-            ui.label("Quality");
-            ui.spacing_mut().slider_width = 125.0;
-            ui.add(egui::Slider::new(&mut s.quality, 1..=100));
-            ui.end_row();
-            let limit = |m: u32| match m {
-                0 => "Automatic".into(),
-                NO_LIMIT => "No limit".into(),
-                m => format!("{m} Mbps"),
-            };
-            ui.label("Bandwidth");
-            ComboBox::from_id_salt("limit").width(170.0).selected_text(limit(s.bitrate_mbps)).show_ui(ui, |ui| {
-                let mut limits = vec![0, 5, 10, 25, 50, 100, 200, 500, NO_LIMIT, s.bitrate_mbps];
-                limits.sort_unstable();
-                limits.dedup();
-                limits.into_iter().for_each(|m| drop(ui.selectable_value(&mut s.bitrate_mbps, m, limit(m))));
-            });
-            ui.end_row();
-            let scale = |p: u32| match p {
-                0 => "Like this display".into(),
-                1 => "Set on the desktop".into(),
-                p => format!("{p}%"),
-            };
-            let now = &mut self.prefs.scale;
-            ui.label("Text size");
-            ComboBox::from_id_salt("scale").width(170.0).selected_text(scale(*now)).show_ui(ui, |ui| {
-                let mut all = vec![0, 1, 100, 125, 150, 175, 200, 250, 300, *now];
-                all.sort_unstable();
-                all.dedup();
-                all.into_iter().for_each(|p| drop(ui.selectable_value(now, p, scale(p))));
-            });
-            ui.end_row();
+        choice(ui, "Optimize for", "", &mut s.mode, Mode::ALL, |m| match m {
+            Mode::Speed => "Highest frame rate",
+            Mode::LowCpu => "Low CPU use",
+            Mode::LowBandwidth => "Low bandwidth",
+        }.into());
+        let about = "Automatic keeps the resolution of computers with real monitors, and fits others to this window";
+        choice(ui, "Desktop size", about, &mut s.fit, Fit::ALL, |f| match f {
+            Fit::Auto => "Automatic",
+            Fit::Viewer => "Always resize",
+            Fit::Host => "Never resize",
+        }.into());
+        let mut rates = vec![0, 30, 60, 90, 120, 144, 165, 240, view.display_hz, s.fps];
+        rates.retain(|r| *r != 1 && (max == 0 || *r <= max || *r == s.fps));
+        choice(ui, "Frame rate", "", &mut s.fps, sorted(rates), |r| match r {
+            0 => "As fast as possible".into(),
+            r if r == view.display_hz => format!("{r} FPS (this display)"),
+            r => format!("{r} FPS"),
         });
-        ui.add_space(4.0);
-        ui.checkbox(&mut self.prefs.settings.exact, "Sharpen still areas to exact pixels");
-        ui.checkbox(&mut self.prefs.settings.audio, "Play sound");
-        ui.checkbox(&mut self.prefs.clipboard, "Share the clipboard").on_hover_text("Text, images, and files of up to 512 MB together. They are sent as soon as they are copied");
-        ui.checkbox(&mut self.prefs.games, "Lock the mouse in games")
-            .on_hover_text("When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time");
+        let now = self.prefs.scale;
+        choice(ui, "Text size", "", &mut self.prefs.scale, sorted(vec![0, 1, 100, 125, 150, 175, 200, 250, 300, now]), |p| match p {
+            0 => "Like this display".into(),
+            1 => "Set on the desktop".into(),
+            p => format!("{p}%"),
+        });
         let why_not = if self.info.as_ref().is_some_and(|i| i.max_screens < 2) {
             Some("This desktop can only have one screen")
         } else if view.displays.len() < 2 {
@@ -683,101 +737,128 @@ impl Screen {
         } else {
             None
         };
-        ui.add_enabled(why_not.is_none(), egui::Checkbox::new(&mut self.prefs.all_displays, "Use several displays in full screen"));
-        if let Some(why) = why_not {
-            ui.label(RichText::new(why).size(12.0).color(DIM));
-        } else if self.prefs.all_displays {
+        ui.add_enabled_ui(why_not.is_none(), |ui| {
+            line(ui, "Use all displays", "In full screen. A map shows which ones, and you can leave some out", |ui| {
+                switch(ui, &mut self.prefs.all_displays, "Use all displays").on_disabled_hover_text(why_not.unwrap_or_default());
+            });
+        });
+        if why_not.is_none() && self.prefs.all_displays {
             let most = self.info.as_ref().map_or(slip_proto::MAX_SCREENS, |i| i.max_screens as usize).min(slip_proto::MAX_SCREENS);
             display_map(ui, view, most, &mut self.prefs.skip_displays);
         }
-        self.devices(ui, acts);
-        ui.separator();
-        if let Some(name) = self.file_name() {
-            ui.add(egui::Label::new(RichText::new(format!("Settings of {name}")).size(12.0).color(DIM)).truncate());
-        }
-        ui.horizontal(|ui| {
-            if let Some((_, kept)) = &self.file {
-                if ui.add_enabled(*kept != self.prefs, egui::Button::new("Save")).on_hover_text("Save these settings to the file").clicked() {
-                    acts.push(Act::Save);
+        let can = self.hardware != Some(false);
+        ui.add_enabled_ui(can, |ui| {
+            line(ui, "Hardware decoding", "The graphics card decodes the video, which is faster and takes less CPU time", |ui| {
+                // What was chosen stays, in case that another computer opens the same connection file.
+                let mut on = can && self.prefs.hardware;
+                if switch(ui, &mut on, "Hardware decoding").on_disabled_hover_text("This computer's graphics card or its driver cannot decode the video").changed() {
+                    self.prefs.hardware = on;
                 }
-            }
-            if ui.button("Save as file...").on_hover_text(FILE).clicked() {
-                acts.push(Act::SaveAs);
-            }
+            });
         });
         ui.separator();
-        let i = self.info.as_ref();
-        ui.label(RichText::new(format!("{}, decoded on the {}", i.map_or("", |i| &i.desktop), self.how)).size(12.0).color(DIM));
-        if self.prefs != before {
-            acts.push(Act::Changed);
+        let arrow = if self.advanced { "⏷" } else { "⏵" };
+        if ui.add(egui::Button::new(format!("{arrow}  Advanced")).frame(false)).clicked() {
+            self.advanced ^= true;
         }
+        if !self.advanced {
+            return;
+        }
+        let s = &mut self.prefs.settings;
+        line(ui, "Quality", "", |ui| {
+            ui.spacing_mut().slider_width = 115.0;
+            ui.add(egui::Slider::new(&mut s.quality, 1..=100));
+        });
+        let now = s.bitrate_mbps;
+        choice(ui, "Bandwidth", "", &mut s.bitrate_mbps, sorted(vec![0, 5, 10, 25, 50, 100, 200, 500, NO_LIMIT, now]), |m| match m {
+            0 => "Automatic".into(),
+            NO_LIMIT => "No limit".into(),
+            m => format!("{m} Mbps"),
+        });
+        line(ui, "Sharpen still areas", "Areas that do not change get exact pixels", |ui| switch(ui, &mut s.exact, "Sharpen still areas"));
     }
 }
 
 impl Screen {
-    /// The part of the settings about this computer's devices.
+    /// The part of the settings about sound, input, and this computer's devices.
     fn devices(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let can = self.accepts;
-        let small = |t: &str| RichText::new(t).size(12.0).color(DIM);
-        ui.separator();
-        ui.add_enabled(can.microphone, egui::Checkbox::new(&mut self.prefs.microphone, "Share the microphone"))
-            .on_hover_text("Programs on the remote desktop can record from it. A red microphone in the bar shows when one does");
-        ui.add_enabled_ui(can.drops, |ui| {
-            if ui.button("Send files...").on_hover_text("They go to the Downloads folder there. You can also drop files on the desktop").clicked() {
-                acts.push(Act::SendFiles);
-            }
+        const NO: &str = "This host does not support it";
+        line(ui, "Sound", "", |ui| switch(ui, &mut self.prefs.settings.audio, "Sound"));
+        ui.add_enabled_ui(can.microphone, |ui| {
+            line(ui, "Microphone", "Programs on the remote desktop can record from it. A red microphone in the bar shows when one does", |ui| {
+                switch(ui, &mut self.prefs.microphone, "Microphone").on_disabled_hover_text(NO)
+            });
         });
+        let about = "Text, images, and files of up to 512 MB together. They are sent as soon as they are copied";
+        line(ui, "Clipboard", about, |ui| switch(ui, &mut self.prefs.clipboard, "Clipboard"));
+        let about = "When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time";
+        line(ui, "Lock mouse in games", about, |ui| switch(ui, &mut self.prefs.games, "Lock mouse in games"));
         ui.add_enabled_ui(can.printer, |ui| {
-            let name = |t: To| match t {
+            let about = if can.printer { "For documents that programs there print on the printer \"Slipstream\"" } else { NO };
+            choice(ui, "Print here", about, &mut self.prefs.printing, To::ALL, |t| match t {
                 To::Nowhere => "Off",
                 To::Printer => "On the default printer",
                 To::Viewer => "Open as PDF",
-            };
-            ui.horizontal(|ui| {
-                ui.label("Print here");
-                ComboBox::from_id_salt("printing").width(170.0).selected_text(name(self.prefs.printing)).show_ui(ui, |ui| {
-                    To::ALL.into_iter().for_each(|t| drop(ui.selectable_value(&mut self.prefs.printing, t, name(t))));
-                });
-            }).response.on_hover_text("For documents that programs there print on the printer \"Slipstream\"");
+            }.into());
         });
-        ui.add_enabled_ui(can.usb, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("USB devices");
-                if ui.button("Refresh").clicked() || (can.usb && self.usb.is_none()) {
-                    acts.push(Act::ListUsb);
-                    self.usb.get_or_insert(Ok(vec![]));
+        ui.add_enabled_ui(can.drops, |ui| {
+            line(ui, "Files", "They go to the Downloads folder there. You can also drop files on the desktop", |ui| {
+                if ui.button("Send files...").on_disabled_hover_text(NO).clicked() {
+                    acts.push(Act::SendFiles);
                 }
             });
-            match self.usb.as_ref().filter(|_| can.usb) {
-                Some(Ok(all)) if all.is_empty() => drop(ui.label(small(if cfg!(windows) { "None found" } else { "None. Devices have to be shared with usbipd first" }))),
-                Some(Ok(all)) => egui::ScrollArea::vertical().id_salt("usb").max_height(110.0).show(ui, |ui| {
-                    for d in all {
-                        let mut on = self.attached.contains(&d.bus);
-                        let r = ui.checkbox(&mut on, format!("{} ({})", d.name, d.bus));
-                        if !d.shared {
-                            r.clone().on_hover_text("Windows asks for an administrator the first time");
+        });
+    }
+
+    fn usb_devices(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let small = |t: &str| RichText::new(t).size(12.0).color(DIM);
+        if !self.accepts.usb {
+            ui.label(small("This host does not support USB devices"));
+            return;
+        }
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Refresh").clicked() || self.usb.is_none() {
+                acts.push(Act::ListUsb);
+                self.usb.get_or_insert(Ok(vec![]));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(small("Attach to the remote computer")));
+        });
+        let all = match &self.usb {
+            Some(Ok(all)) if all.is_empty() => {
+                ui.label(small(if cfg!(windows) { "None found" } else { "None. Devices have to be shared with usbipd first" }));
+                return;
+            }
+            Some(Err(why)) => {
+                ui.label(small(why));
+                return;
+            }
+            Some(Ok(all)) => all,
+            None => return,
+        };
+        egui::ScrollArea::vertical().id_salt("usb").max_height(260.0).show(ui, |ui| {
+            for d in all {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), Layout::right_to_left(Align::Center), |ui| {
+                    // The scroll bar floats over the edge.
+                    ui.add_space(8.0);
+                    let mut on = self.attached.contains(&d.bus);
+                    let r = switch(ui, &mut on, &d.name);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(egui::Label::new(&d.name).truncate());
+                        let more = if d.shared { "" } else { ", asks for an administrator once" };
+                        ui.add(egui::Label::new(small(&format!("Port {}{more}", d.bus))).truncate());
+                    });
+                    if r.changed() {
+                        self.attached.retain(|b| *b != d.bus);
+                        if on {
+                            self.attached.push(d.bus.clone());
                         }
-                        if r.changed() {
-                            self.attached.retain(|b| *b != d.bus);
-                            if on {
-                                self.attached.push(d.bus.clone());
-                            }
-                            acts.push(Act::Usb);
-                        }
+                        acts.push(Act::Usb);
                     }
-                }).inner,
-                Some(Err(why)) => drop(ui.label(small(why))),
-                None => {}
+                });
             }
         });
-        let missing: Vec<_> = [(can.microphone, "microphones"), (can.printer, "printing"), (can.usb, "USB devices"), (can.drops, "files")].iter().filter(|(can, _)| !can).map(|(_, what)| *what).collect();
-        let missing = match &missing[..] {
-            [] => return,
-            [one] => one.to_string(),
-            [one, two] => format!("{one} or {two}"),
-            all => format!("{}, or {}", all[..all.len() - 1].join(", "), all[all.len() - 1]),
-        };
-        ui.label(small(&format!("This host does not support {missing}")));
     }
 
     /// News about devices, at the bottom for a few seconds.

@@ -15,14 +15,14 @@ Copy on one side and paste on the other, in both directions. This works for text
 
 Copied files are sent right away, not when you paste them, so a large copy needs a moment before you can paste it. The limit is 512 MB, and 64 MB for an image. For more, [send the files](#send-files).
 
-To turn this off, clear **Share the clipboard** in the viewer's settings.
+To turn this off, turn off **Clipboard** in the viewer's settings.
 
 - **Copied files** from the other side are kept in a temporary folder, on Linux in `~/.cache/slipstream/copied`, on macOS in `~/Library/Caches/slipstream/copied`, and on Windows in `%LOCALAPPDATA%\Slipstream\copied`. Only the last two copies are kept. After a day, they are deleted at the next copy.
 - **GNOME hosts**: images from X11 programs are not shared, because of a bug in GNOME. Images from Wayland programs are.
 
 ## Send files
 
-Drop files or folders on the viewer's window, or select **Send files...** in the toolbar's settings. They arrive in the `Downloads` folder of the remote user. There is no size limit.
+Drop files or folders on the viewer's window, or select **Send files...** in the settings under **Devices**. They arrive in the `Downloads` folder of the remote user. There is no size limit.
 
 The viewer shows the progress and can cancel. Incomplete files are deleted. Video and input have priority, so the desktop stays usable during a transfer.
 
@@ -32,7 +32,7 @@ In a [Proxmox VM console](/slipstream/host/proxmox/#recommended-vm-settings), th
 
 ## Devices
 
-All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are below the monitor options, and are grayed out if the host does not support them:
+All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are under **Devices** and **USB**, and are grayed out if the host does not support them:
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ Printers need a driver that Slipstream does not have.
 
 ## Microphone
 
-1. Turn on **Share the microphone** in the viewer.
+1. Turn on **Microphone** in the viewer.
 2. In the remote program, select the microphone **Slipstream microphone**. It is usually selected automatically.
 
 In a [Proxmox VM console](/slipstream/host/proxmox/), the microphone is the input of the sound card that `slip-proxmox on` adds. Nothing needs to be installed in the VM. Windows calls it **Line In (High Definition Audio Device)**.
@@ -111,10 +111,10 @@ usbip list -l
 sudo usbip bind -b 1-4
 ```
 
-Then connect with the viewer, open the settings and select the device under **USB devices**. The local computer cannot use the device while it is attached. Clear the checkbox to get it back. `--usb 1-4` attaches a device when the viewer starts.
+Then connect with the viewer, open the settings and turn on the device under **USB**. The local computer cannot use the device while it is attached. Turn it off to get it back. `--usb 1-4` attaches a device when the viewer starts.
 
 - Serial adapters, security keys, and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
-- Eject a disk on the remote desktop before you clear the checkbox or disconnect, then wait a few seconds. USB/IP resets the device when it is released, and some USB drives lose the last second of writes when that happens.
+- Eject a disk on the remote desktop before you turn it off or disconnect, then wait a few seconds. USB/IP resets the device when it is released, and some USB drives lose the last second of writes when that happens.
 - Devices that need constant timing, such as webcams and sound cards, may not work well over slow networks.
 - The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
 

@@ -107,7 +107,7 @@ impl Pane {
         let (id, proxy) = (window.id(), app.proxy.clone());
         let report = move |r| drop(proxy.send_event(AppEvent::Screen(id, r)));
         let size = window.inner_size();
-        let (jobs, done) = screen::start(surface, (size.width, size.height), i as u8, app.shared.clone(), app.options.clone(), report)?;
+        let (jobs, done) = screen::start(surface, (size.width, size.height), i as u8, app.shared.clone(), Options { hardware: app.ui.prefs.hardware, ..app.options.clone() }, report)?;
         let to = jobs.clone();
         app.shared.show_on(i, Some(Box::new(move |u| to.send(Job::Picture(u)).is_ok())));
         Ok(Self { window, jobs, done, picture: None, place: None })
@@ -247,7 +247,7 @@ pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -
         ui.user.clone_from(u);
     }
     let mut app = App {
-        options: Options { no_gpu: args.no_gpu, stats: args.stats, snapshot: args.snapshot.clone() },
+        options: Options { no_gpu: args.no_gpu, hardware: true, stats: args.stats, snapshot: args.snapshot.clone() },
         args, proxy, shared, sound: Arc::new(sound::start()), ctx, egui: None, ui, panes: vec![], link: None,
         link_number: 0, target, to_save: None, store_asked: false, choosing: false, asked: vec![], full: false, focused: true, modifiers: ModifiersState::empty(), held: BTreeSet::new(),
         buttons: 0, on_controls: true, pointer: (0, PhysicalPosition::new(0.0, 0.0)), remote_cursor: None, hidden_there: false, lock: Lock::Free, rest: (0.0, 0.0), kept: None,
@@ -522,8 +522,9 @@ impl App {
         self.repaint_at = Some(Instant::now());
     }
 
-    /// What the host may use of this computer.
+    /// What the host may use of this computer, and how to decode.
     fn offer(&self) {
+        self.panes.iter().for_each(|p| drop(p.jobs.send(Job::Hardware(self.ui.prefs.hardware))));
         self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
         self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing, self.ui.prefs.clipboard);
     }
@@ -1343,7 +1344,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Screen(id, r) => {
                 let Some(i) = self.panes.iter().position(|p| p.window.id() == id) else { return };
                 match r {
-                    Report::How(h) => self.ui.how = h,
+                    Report::Hardware(can) => self.ui.hardware = can,
                     Report::Size(s) => {
                         self.panes[i].picture = Some(s);
                         self.show_cursor();

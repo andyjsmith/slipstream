@@ -50,11 +50,11 @@ To delete a saved password, clear **Save password** and connect. Passwords from 
 
 A connection file contains an address, a user name, and [settings](/slipstream/viewer/settings/), such as quality and monitors. It never contains a password.
 
-- **Save**: select **Save as file...** on the connect page, or in the settings while connected.
+- **Save**: select **Save connection...** on the connect page. This saves the address, the user name, and your current settings.
 - **Connect**: double-click the file, or pass it on the [command line](/slipstream/viewer/command-line/). If the password is saved on this computer, the viewer connects without asking.
-- **Edit**: select **Open file...** on the connect page, or open the file in a text editor.
+- **Edit**: select **Open connection...** on the connect page, or open the file in a text editor.
 
-While you use a connection file, changes to settings do not affect your general settings. They are lost when you close the viewer, unless you select **Save** in the settings.
+While you use a connection file, changes to settings do not affect your general settings. They are lost when you close the viewer, unless you select **Save changes** in the settings.
 
 Connection files are text files with the extension `.slipstream`. Only `address` is required. Your general settings apply to everything that is not in the file:
 

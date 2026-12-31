@@ -14,6 +14,8 @@ pub enum Job {
     Picture(Update),
     Resize((u32, u32)),
     Overlay(Overlay),
+    /// Whether to decode on the GPU if possible.
+    Hardware(bool),
     /// Everyone who needs the picture is gone.
     Quit,
 }
@@ -55,8 +57,8 @@ impl Overlay {
 
 #[derive(Debug)]
 pub enum Report {
-    /// How pictures are decoded.
-    How(String),
+    /// Whether the GPU can decode. None if nobody knows yet.
+    Hardware(Option<bool>),
     Size((u32, u32)),
     Speed { fps: f32, mbps: f32, network_ms: f32, show_ms: f32 },
     Failed(String),
@@ -65,6 +67,8 @@ pub enum Report {
 #[derive(Clone, Default)]
 pub struct Options {
     pub no_gpu: bool,
+    /// Decode on the GPU if possible.
+    pub hardware: bool,
     pub stats: bool,
     pub snapshot: Option<PathBuf>,
 }
@@ -97,7 +101,8 @@ fn show(
     let mut failures = 0;
     let mut first_frame = None::<Instant>;
     let mut snapshot = options.snapshot.clone();
-    let mut how = String::new();
+    let (mut how, mut can, mut hardware) = (String::new(), None, options.hardware);
+    video.use_hardware(hardware);
     shared.feedback(ClientMsg::RequestKeyframe { screen });
     loop {
         let first = match jobs.recv_timeout(Duration::from_millis(500)) {
@@ -116,6 +121,14 @@ fn show(
                 }
                 Job::Overlay(o) => {
                     paint |= video.overlay(o)?;
+                }
+                Job::Hardware(on) => {
+                    if on != hardware {
+                        hardware = on;
+                        video.use_hardware(on);
+                        waiting_for_key = true;
+                        shared.feedback(ClientMsg::RequestKeyframe { screen });
+                    }
                 }
                 Job::Picture(Update::Restart) => {
                     video.reset();
@@ -175,7 +188,10 @@ fn show(
                         if now != how {
                             println!("screen {screen}: decoding on the {now}");
                             how = now;
-                            report(Report::How(how.clone()));
+                        }
+                        if video.hardware() != can {
+                            can = video.hardware();
+                            report(Report::Hardware(can));
                         }
                     }
                     if !image.is_empty() && !waiting_for_key {

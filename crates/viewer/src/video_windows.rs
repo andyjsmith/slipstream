@@ -98,6 +98,8 @@ pub struct Video {
     ui: Ui,
     /// Absent without a GPU decoder; Windows then decodes on the CPU.
     manager: Option<IMFDXGIDeviceManager>,
+    /// Whether to use it.
+    wanted: bool,
     decoder: Option<IMFTransform>,
     planes: Option<Planes>,
     canvas: Option<Canvas>,
@@ -181,14 +183,25 @@ impl Video {
             let manager = manager.filter(|m| new_decoder(Some(m), (1280, 720)).is_ok());
             Ok(Self {
                 video_shader: video_shader.context("no shader")?, copy_shader: copy_shader.context("no shader")?, vs: vs.context("no shader")?, ui,
-                device, ctx, swap, window, manager, decoder: None, planes: None, canvas: None, lifted: None, pending: vec![], time: 0,
+                device, ctx, swap, window, manager, wanted: true, decoder: None, planes: None, canvas: None, lifted: None, pending: vec![], time: 0,
             })
         }
     }
 
     /// How pictures are decoded, for people wondering why it is slow.
     pub fn describe(&self) -> String {
-        if self.manager.is_some() { "GPU" } else { "CPU" }.into()
+        if self.wanted && self.manager.is_some() { "GPU" } else { "CPU" }.into()
+    }
+
+    /// Whether the GPU can decode. Always known here.
+    pub fn hardware(&self) -> Option<bool> {
+        Some(self.manager.is_some())
+    }
+
+    /// Whether to decode on the GPU if possible. The next frame must be a keyframe.
+    pub fn use_hardware(&mut self, on: bool) {
+        self.wanted = on;
+        self.reset();
     }
 
     /// Starts over with a fresh decoder. The next frame must be a keyframe.
@@ -260,7 +273,7 @@ impl Video {
         let size = self.size().context("no picture size yet")?;
         self.pending.extend(changed);
         if self.decoder.is_none() {
-            let gpu = self.manager.as_ref().map(|m| new_decoder(Some(m), size));
+            let gpu = self.manager.as_ref().filter(|_| self.wanted).map(|m| new_decoder(Some(m), size));
             self.decoder = Some(match gpu {
                 Some(Ok(d)) => d,
                 other => {

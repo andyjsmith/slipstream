@@ -7,22 +7,23 @@ description: Viewer settings, bandwidth options, and multi-monitor use.
 
 The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen, and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
 
-Changes apply immediately. Settings are saved and used for all hosts. To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
+The settings have three tabs: **Display**, **Devices**, and **USB**. Changes apply immediately. Settings are saved and used for all hosts. To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
 
 | Setting | Description | Default |
 | --- | --- | --- |
 | **Optimize for** | See [Performance modes](#performance-modes) | Highest frame rate |
 | **Desktop size** | See [Desktop size](#desktop-size) | Automatic |
 | **Frame rate** | Maximum frame rate. "As fast as possible" uses the host's limit, which is 240 by default | 60 |
-| **Quality** | Video quality from 1 to 100. Applies to moving content | 75 |
-| **Bandwidth** | See [Bandwidth](#bandwidth) | Automatic |
 | **Text size** | Display scale of the remote desktop. "Like this display" matches your local display. "Set on the desktop" keeps the remote setting. See the [supported desktops](/slipstream/host/linux-desktops/#comparison) | Like this display |
-| **Sharpen still areas to exact pixels** | Sends lossless pixels for areas that stopped changing | On |
-| **Play sound** | Plays audio from the host | On |
-| **Share the clipboard** | Shares copied text, images, and files in both directions. See [Copy and paste](/slipstream/viewer/devices/#copy-and-paste) | On |
-| **Lock the mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
-| **Use several displays in full screen** | See [Multiple monitors](#multiple-monitors) | Off |
-| **Share the microphone**, **Print here**, **USB devices** | See [Devices](/slipstream/viewer/devices/#devices). Shown if the host supports them | Off |
+| **Use all displays** | See [Multiple monitors](#multiple-monitors) | Off |
+| **Hardware decoding** | Decodes the video on the graphics card, which is faster and uses less CPU time. Grayed out if the card or its driver cannot do it. Turn it off if the picture has errors | On |
+| **Quality**, under **Advanced** | Video quality from 1 to 100. Applies to moving content | 75 |
+| **Bandwidth**, under **Advanced** | See [Bandwidth](#bandwidth) | Automatic |
+| **Sharpen still areas**, under **Advanced** | Sends lossless pixels for areas that stopped changing | On |
+| **Sound** | Plays audio from the host | On |
+| **Clipboard** | Shares copied text, images, and files in both directions. See [Copy and paste](/slipstream/viewer/devices/#copy-and-paste) | On |
+| **Lock mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
+| **Microphone**, **Print here**, **USB** | See [Devices](/slipstream/viewer/devices/#devices). Grayed out if the host does not support them | Off |
 
 :::note
 The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.
@@ -56,7 +57,7 @@ Lossless pixels cause short bandwidth peaks when a large area stops changing. Tu
 
 You can use up to four monitors.
 
-1. Turn on **Use several displays in full screen**. The settings show a map of your monitors.
+1. Turn on **Use all displays**. The settings show a map of your monitors.
 2. Select a monitor on the map to include or exclude it.
 3. Press **Ctrl+Alt+Enter** to enter full screen.
 

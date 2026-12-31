@@ -210,6 +210,16 @@ impl Video {
         self.decoder.describe()
     }
 
+    /// Whether the GPU can decode. None if nobody knows yet.
+    pub fn hardware(&self) -> Option<bool> {
+        self.decoder.hardware()
+    }
+
+    /// Whether to decode on the GPU if possible. The next frame must be a keyframe.
+    pub fn use_hardware(&mut self, on: bool) {
+        self.decoder.use_hardware(on);
+    }
+
     /// Starts over with a fresh decoder. The next frame must be a keyframe.
     pub fn reset(&mut self) {
         self.decoder.reset();

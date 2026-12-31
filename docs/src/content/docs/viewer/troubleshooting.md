@@ -34,7 +34,7 @@ Start the viewer with `--stats`, or check the statistics on the toolbar while so
 | Everything is slow | Check CPU usage on the host. A virtual machine needs about four CPUs for 60 FPS at 1080p |
 | Limited to 60 FPS | 60 is the default. Change **Frame rate** in the settings |
 | Slow or blurry over VPN or Wi-Fi | Set **Bandwidth** to **Automatic** |
-| Settings show "decoded on the CPU" | The viewer found no hardware video decoder. Update your graphics driver |
+| **Hardware decoding** is grayed out in the settings | The viewer found no hardware video decoder. Update your graphics driver |
 
 ## Image quality
 
@@ -44,7 +44,7 @@ Start the viewer with `--stats`, or check the statistics on the toolbar while so
 
 ## Audio, clipboard, and keyboard
 
-- **No sound**: check that **Play sound** is on. On a Linux host, select the output device *Slipstream*. On a Windows VM, check that the VM has a sound device.
+- **No sound**: check that **Sound** is on. On a Linux host, select the output device *Slipstream*. On a Windows VM, check that the VM has a sound device.
 - **Clipboard does not work**: copied files are limited to 512 MB, and images to 64 MB. On Proxmox, the VM needs a [guest agent](/slipstream/host/proxmox/#recommended-vm-settings).
 - **Wrong characters**: see [Keyboard layouts](/slipstream/viewer/keys-and-mouse/#keyboard-layouts).
 

@@ -44,14 +44,17 @@ impl Drop for Running {
 }
 
 pub struct Decoder {
-    gpu: bool,
+    /// Decode on the GPU if there is a way.
+    wanted: bool,
+    /// Whether there is one. None until it was tried.
+    found: Option<bool>,
     running: Option<Running>,
     packet: Vec<u8>,
 }
 
 impl Decoder {
     pub fn new(gpu: bool) -> Self {
-        Self { gpu, running: None, packet: vec![] }
+        Self { wanted: gpu, found: None, running: None, packet: vec![] }
     }
 
     /// How pictures are decoded, for people wondering why it is slow.
@@ -60,6 +63,17 @@ impl Decoder {
             Some(Running(_, Some(how))) => format!("GPU ({how})"),
             _ => "CPU".into(),
         }
+    }
+
+    /// Whether the GPU can decode. None if nobody knows yet.
+    pub fn hardware(&self) -> Option<bool> {
+        self.found
+    }
+
+    /// Whether to decode on the GPU if possible. The next frame must be a keyframe.
+    pub fn use_hardware(&mut self, on: bool) {
+        self.wanted = on;
+        self.reset();
     }
 
     /// Starts over. The next frame must be a keyframe. Needed whenever the size changes.
@@ -76,13 +90,20 @@ impl Decoder {
         let r = loop {
             let d = match &self.running {
                 Some(d) => d,
-                None => self.running.insert(Running::new(self.gpu)?),
+                None => {
+                    let gpu = self.wanted && self.found != Some(false);
+                    let new = Running::new(gpu)?;
+                    if gpu {
+                        self.found = Some(new.1.is_some());
+                    }
+                    self.running.insert(new)
+                }
             };
             // SAFETY: the data is padded as FFmpeg wants it.
             let r = unsafe { slip_decode(d.0, self.packet.as_ptr(), data.len() as c_int, &mut p) };
             if r < 0 && d.1.is_some() {
                 eprintln!("decoding on the CPU, because the GPU decoder failed (code {r})");
-                (self.gpu, self.running) = (false, None);
+                (self.found, self.running) = (Some(false), None);
                 continue;
             }
             break r;
