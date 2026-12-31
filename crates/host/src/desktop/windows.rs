@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     codec::{CaptureSink, Captured, Rect},
-    native::{counter_us, monotonic_us, mute},
+    native::{counter_us, monotonic_us, speakers},
     LocalMonitors, Sink, Sinks,
 };
 use anyhow::{ensure, Context, Result};
@@ -527,8 +527,6 @@ struct Monitors {
     before: Option<Layout>,
     /// The speakers may play on while the monitors are off.
     sound: bool,
-    /// We silenced them.
-    muted: bool,
 }
 
 impl Monitors {
@@ -540,9 +538,13 @@ impl Monitors {
         // Until the first viewer comes, a virtual machine's console keeps the desktop too: somebody may be installing us there.
         let resting = !left_over && local != LocalMonitors::Off && !now.is_empty();
         stay_awake(!resting);
-        // A host that crashed left the speakers silent too.
-        let mut m = Self { local, resting, real, before: (!left_over).then_some(now), sound, muted: false };
-        m.muted = left_over && m.hidden() && !sound;
+        let m = Self { local, resting, real, before: (!left_over).then_some(now), sound };
+        // A host that crashed, or was replaced by an update, left the speakers silent.
+        if resting || !m.hidden() || sound {
+            speakers::restore();
+        } else {
+            speakers::silence();
+        }
         Ok(m)
     }
 
@@ -564,8 +566,7 @@ impl Monitors {
             (self.before, self.real) = (Some(Layout::current()?), virtual_display::real_monitors());
             self.resting = false;
             if self.hidden() && !self.sound {
-                // Without speakers there is nothing to do.
-                self.muted = mute(true).unwrap_or(false);
+                speakers::silence();
             }
         }
         stay_awake(true);
@@ -595,6 +596,8 @@ impl Monitors {
     }
 
     fn give_back(&mut self) {
+        // First, because the service waits only a few seconds for a host that it stops.
+        speakers::restore();
         follow_desktop();
         let before = self.before.take();
         if !before.as_ref().is_some_and(Layout::is_shown) {
@@ -607,9 +610,6 @@ impl Monitors {
         virtual_display::off();
         if let Some(l) = before {
             bring_back(&l);
-        }
-        if std::mem::take(&mut self.muted) {
-            let _ = mute(false);
         }
         self.resting = true;
     }

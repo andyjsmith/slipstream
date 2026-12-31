@@ -51,7 +51,7 @@ The virtual display driver adds up to four software screens of any size. It is m
 :::note[Physical monitors]
 Physical monitors are off while a viewer is connected. When you close the viewer, the host locks Windows and turns the monitors back on within a few seconds. If the connection breaks, it waits 15 seconds first, in case you reconnect. The host then opens the sign-in screen. The next viewer has to sign in there.
 
-The computer's speakers are muted while its monitors are off, and only the viewer plays the sound. To hear it at the computer too, use the service option [`--local-sound`](/slipstream/host/options/).
+The computer's speakers are muted while its monitors are off, and only the viewer plays the sound. When the viewer disconnects, the volume goes back to what it was. To hear the sound at the computer too, use the service option [`--local-sound`](/slipstream/host/options/).
 
 VMs have no physical monitors. The VM's console, such as the one in Proxmox, shows the desktop until the first viewer connects. After that it stays dark, and the session stays unlocked for the next viewer. To change either behavior, use the service option [`--local-monitors`](/slipstream/host/options/).
 :::

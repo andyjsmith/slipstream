@@ -52,20 +52,139 @@ pub fn monotonic_us() -> u64 {
     counter_us(t)
 }
 
-/// Silences the computer's own speakers, or lets them play again. What is played can still be recorded.
-/// False if they were like that already.
-pub fn mute(on: bool) -> Result<bool> {
-    // SAFETY: COM calls with valid arguments. Initializing twice does no harm.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let volume: IAudioEndpointVolume = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
-        if volume.GetMute()?.as_bool() == on {
-            return Ok(false);
-        }
-        volume.SetMute(on, std::ptr::null())?;
+/// The computer's own speakers, which are silent while a viewer has the sound.
+pub mod speakers {
+    use super::*;
+    use anyhow::Context;
+    use std::{path::PathBuf, sync::{Mutex, MutexGuard}};
+    use windows::core::HSTRING;
+
+    /// An output as it was before. The level is kept too: it can change with the viewer's volume keys, and some speakers
+    /// lose it when they are silenced.
+    #[derive(Debug, Clone, PartialEq)]
+    pub(super) struct Output {
+        pub id: String,
+        pub level: f32,
+        pub muted: bool,
     }
-    Ok(true)
+
+    /// Those that we silenced. The one in use can be another one afterward, such as when those of monitors go away with
+    /// them. None while they may play.
+    static SILENCED: Mutex<Option<Vec<Output>>> = Mutex::new(None);
+
+    fn silenced() -> MutexGuard<'static, Option<Vec<Output>>> {
+        SILENCED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The same list for the next host, in case this one is stopped before it can put them back.
+    fn note() -> PathBuf {
+        crate::service::data_dir().join("speakers")
+    }
+
+    pub(super) fn to_text(all: &[Output]) -> String {
+        all.iter().map(|o| format!("{} {} {}\n", o.level, o.muted, o.id)).collect()
+    }
+
+    pub(super) fn from_text(text: &str) -> Vec<Output> {
+        let one = |l: &str| {
+            let mut p = l.splitn(3, ' ');
+            let level = p.next()?.parse().ok().filter(|l| (0.0..=1.0).contains(l))?;
+            Some(Output { level, muted: p.next()?.parse().ok()?, id: p.next()?.into() })
+        };
+        text.lines().filter_map(one).collect()
+    }
+
+    fn write(all: &[Output]) {
+        let r = if all.is_empty() { std::fs::remove_file(note()) } else { std::fs::write(note(), to_text(all)) };
+        if let Err(e) = r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            eprintln!("cannot note which speakers are silent: {e}");
+        }
+    }
+
+    fn left_silent() -> Vec<Output> {
+        std::fs::read_to_string(note()).map(|t| from_text(&t)).unwrap_or_default()
+    }
+
+    fn outputs() -> Result<IMMDeviceEnumerator> {
+        // SAFETY: plain COM calls. Initializing twice does no harm.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            Ok(CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?)
+        }
+    }
+
+    /// Silences the output in use. What is played can still be recorded.
+    pub fn silence() {
+        silenced().get_or_insert_with(left_silent);
+        follow();
+    }
+
+    /// Silences the output that is in use now, if the one before is silent.
+    pub fn follow() {
+        let mut all = silenced();
+        let Some(all) = all.as_mut() else { return };
+        // Without speakers there is nothing to do.
+        let _ = (|| -> Result<()> {
+            // SAFETY: COM calls with valid arguments; the ID is freed once.
+            unsafe {
+                let device = outputs()?.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                let id = device.GetId()?;
+                let text = id.to_string();
+                CoTaskMemFree(Some(id.0.cast()));
+                let id = text?;
+                let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+                if !all.iter().any(|o| o.id == id) {
+                    all.push(Output { id, level: volume.GetMasterVolumeLevelScalar()?, muted: volume.GetMute()?.as_bool() });
+                    write(all);
+                }
+                volume.SetMute(true, std::ptr::null())?;
+            }
+            Ok(())
+        })();
+    }
+
+    /// Puts the outputs back as they were. Those of monitors take a moment to return.
+    pub fn restore() {
+        let Some(all) = silenced().take().or_else(|| Some(left_silent())).filter(|all| !all.is_empty()) else { return };
+        let left = put_back(all.clone());
+        write(&left);
+        std::thread::spawn(move || {
+            // Once more for all, in case that something else changes them while the monitors come back.
+            let (start, mut left, mut again) = (Instant::now(), left, true);
+            while again || !left.is_empty() && start.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(1500));
+                let mut now = silenced();
+                // A viewer that came back has the rest, too.
+                if let Some(now) = now.as_mut() {
+                    left.retain(|o| !now.iter().any(|n| n.id == o.id));
+                    now.append(&mut left);
+                    write(now);
+                    return;
+                }
+                left = put_back(if std::mem::take(&mut again) { all.clone() } else { left });
+                write(&left);
+            }
+        });
+    }
+
+    /// Returns those that are not there.
+    fn put_back(mut all: Vec<Output>) -> Vec<Output> {
+        all.retain(|o| {
+            let r = (|| -> Result<()> {
+                // SAFETY: COM calls with valid arguments; the string outlives the call.
+                unsafe {
+                    let device = outputs()?.GetDevice(&HSTRING::from(o.id.as_str())).context("it is gone")?;
+                    let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+                    volume.SetMute(o.muted, std::ptr::null())?;
+                    // After that, because some speakers start over from nothing.
+                    volume.SetMasterVolumeLevelScalar(o.level, std::ptr::null())?;
+                }
+                Ok(())
+            })();
+            r.is_err()
+        });
+        all
+    }
 }
 
 /// Passes on whatever the default sound output plays, as interleaved 48 kHz stereo. Never returns.
@@ -100,6 +219,7 @@ fn record(on_samples: &mut impl FnMut(&[i16])) -> Result<()> {
             Ok((d, name?))
         };
         let (device, name) = default()?;
+        speakers::follow();
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let frame = CHANNELS as u16 * 2;
         let format = WAVEFORMATEX {
@@ -145,5 +265,17 @@ fn record(on_samples: &mut impl FnMut(&[i16])) -> Result<()> {
         drop(client);
         let _ = CloseHandle(ready);
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::speakers::*;
+
+    #[test]
+    fn speakers_are_noted_and_read_back() {
+        let all = vec![Output { id: "{0.0.0.00000000}.{a b}".into(), level: 0.37, muted: false }, Output { id: "x".into(), level: 1.0, muted: true }];
+        assert_eq!(from_text(&to_text(&all)), all);
+        assert_eq!(from_text("7 false loud\nbroken\n0.5 maybe x\n"), vec![]);
     }
 }
