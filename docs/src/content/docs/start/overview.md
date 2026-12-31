@@ -59,7 +59,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 
 ## Limitations
 
-- Applications cannot receive touch and pen input. On [phones and tablets](/slipstream/viewer/mobile/), touch controls the mouse.
+- Applications cannot receive pen pressure. [Touchscreens](/slipstream/viewer/keys-and-mouse/#touchscreens) work on Windows, KDE, and GNOME hosts. On [phones and tablets](/slipstream/viewer/mobile/), touch controls the mouse.
 - Printers do not work with Windows hosts or in Proxmox VM consoles.
 - In the [browser client](/slipstream/technical/web/), files copied on the remote desktop are downloaded with a click, not pasted.
 - Each desktop accepts one viewer at a time. A new viewer replaces the current one.

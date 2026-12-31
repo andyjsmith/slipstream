@@ -62,6 +62,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ("mouseMove", client(ClientMsg::MouseMove { screen: 0, x: 65535, y: 300 })),
         ("mouseButton", client(ClientMsg::MouseButton { button: MouseButton::Forward, pressed: true })),
         ("wheel", client(ClientMsg::Wheel { dx: -120, dy: 240 })),
+        ("touch", client(ClientMsg::Touch { screen: 0, finger: 1, phase: TouchPhase::Up, x: 300, y: 65535 })),
         ("key", client(ClientMsg::Key { code: 125, pressed: true })),
         ("key2", client(ClientMsg::Key { code: 194, pressed: false })),
         ("releaseAll", client(ClientMsg::ReleaseAll)),

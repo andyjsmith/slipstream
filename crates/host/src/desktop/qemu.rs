@@ -982,8 +982,10 @@ fn key_number(code: u16) -> Option<u32> {
 }
 
 async fn input(
-    mut rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, helper: Option<Helper>,
+    rx: UnboundedReceiver<ClientMsg>, keyboard: &Proxy<'static>, mouse: &Proxy<'static>, canvas: &Canvas, helper: Option<Helper>,
 ) -> Result<()> {
+    // Few machines have a touchscreen.
+    let mut rx = super::touch::AsMouse::new(rx);
     let (mut keys, mut buttons) = (BTreeSet::new(), BTreeSet::new());
     let mut wheel = (0, 0);
     let mut last: Option<(i32, i32)> = None;

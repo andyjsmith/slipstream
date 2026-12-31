@@ -3,7 +3,7 @@
 use crate::{hosts::{self, Hosts}, microphone, print, sound, transfers::{self, Give}, usb};
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::{Frame, quinn::{Connection, ConnectionError, RecvStream, SendStream}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
-use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, Opening, PrintJob, ServerMsg, Settings, StreamInfo, Warning, MAX_DOCUMENT, MAX_SCREENS};
+use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, Opening, PrintJob, ServerMsg, Settings, StreamInfo, TouchPhase, Warning, MAX_DOCUMENT, MAX_SCREENS};
 use std::{
     net::SocketAddr,
     path::PathBuf,
@@ -580,6 +580,8 @@ fn joined(a: &ClientMsg, b: &ClientMsg) -> Option<ClientMsg> {
         (ClientMsg::MouseMotion { dx, dy }, ClientMsg::MouseMotion { dx: x, dy: y }) => {
             Some(ClientMsg::MouseMotion { dx: dx.saturating_add(*x), dy: dy.saturating_add(*y) })
         }
+        (ClientMsg::Touch { screen, finger, phase: TouchPhase::Move, .. }, ClientMsg::Touch { screen: s, finger: f, phase: TouchPhase::Move, .. })
+            if (screen, finger) == (s, f) => Some(b.clone()),
         _ => None,
     }
 }

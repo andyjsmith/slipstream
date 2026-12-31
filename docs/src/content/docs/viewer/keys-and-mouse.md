@@ -1,6 +1,6 @@
 ---
-title: Keyboard and mouse
-description: Keyboard shortcuts, reserved keys, keyboard layouts, and mouse locking for games.
+title: Keyboard, mouse, and touch
+description: Keyboard shortcuts, reserved keys, keyboard layouts, mouse locking for games, and touchscreens.
 ---
 
 ## Shortcuts
@@ -23,6 +23,21 @@ The viewer sends all other keys to the remote desktop, except those your operati
 ## Keyboard layouts
 
 The viewer sends key positions, not characters. Set the remote desktop to the same layout as your local keyboard. Using different layouts has had little testing.
+
+## Touchscreens
+
+If your computer has a touchscreen, touch the remote desktop as if it were in front of you. Applications there receive up to ten fingers, so gestures such as pinching to zoom work where the application supports them. In full screen, tap the top edge to show the toolbar.
+
+This works on Windows, KDE, and GNOME hosts. X11 desktops, such as XFCE, and Proxmox VM consoles cannot receive touch. There, touch controls the mouse:
+
+| Touch | Mouse |
+| --- | --- |
+| Tap | Click |
+| Touch and hold, then lift | Right-click |
+| Drag with one finger | Drag |
+| Drag with two fingers | Scroll |
+
+A pen works like a finger, without pressure. For phones and tablets, see [Phones and tablets](/slipstream/viewer/mobile/#touch).
 
 ## Games
 

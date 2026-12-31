@@ -1,7 +1,7 @@
 //! Sends the viewer's mouse and keyboard to GNOME before version 45, which has no libei, through its remote control session.
 
 use anyhow::Result;
-use slip_proto::{ClientMsg, MouseButton};
+use slip_proto::{ClientMsg, MouseButton, TouchPhase};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -26,13 +26,14 @@ pub struct Input {
     places: Places,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<i32>,
+    touching: BTreeSet<u8>,
     /// What is left of the wheel after whole notches.
     wheel: [i32; 2],
 }
 
 impl Input {
     pub fn new(session: Proxy<'static>, stream: String, places: Places) -> Self {
-        Self { session, stream, places, keys: BTreeSet::new(), buttons: BTreeSet::new(), wheel: [0; 2] }
+        Self { session, stream, places, keys: BTreeSet::new(), buttons: BTreeSet::new(), touching: BTreeSet::new(), wheel: [0; 2] }
     }
 
     /// Runs until every sender is gone or the message bus is.
@@ -56,14 +57,29 @@ impl Input {
         Ok(self.session.call_noreply(method, body).await?)
     }
 
+    /// A place on a screen, from the corner of the first one.
+    fn place(&self, screen: u8, x: u16, y: u16) -> Option<(f64, f64)> {
+        let places = self.places.lock().unwrap_or_else(|e| e.into_inner());
+        let p = places.get(usize::from(screen)).or(places.first())?;
+        let at = |v: u16, len: f64| (f64::from(v) / 65535.0 * len).min(len - 0.01);
+        Some((p.x + at(x, p.width), p.y + at(y, p.height)))
+    }
+
     async fn send(&mut self, msg: ClientMsg) -> Result<()> {
         match msg {
             ClientMsg::MouseMove { screen, x, y } => {
-                let places = self.places.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(p) = places.get(usize::from(screen)).or(places.first()).copied() else { return Ok(()) };
-                drop(places);
-                let at = |v: u16, len: f64| (f64::from(v) / 65535.0 * len).min(len - 0.01);
-                self.tell("NotifyPointerMotionAbsolute", &(self.stream.as_str(), p.x + at(x, p.width), p.y + at(y, p.height))).await
+                let Some((x, y)) = self.place(screen, x, y) else { return Ok(()) };
+                self.tell("NotifyPointerMotionAbsolute", &(self.stream.as_str(), x, y)).await
+            }
+            ClientMsg::Touch { screen, finger, phase, x, y } => {
+                let Some((x, y)) = self.place(screen, x, y) else { return Ok(()) };
+                let slot = u32::from(finger);
+                match phase {
+                    TouchPhase::Down if self.touching.insert(finger) => self.tell("NotifyTouchDown", &(self.stream.as_str(), slot, x, y)).await,
+                    TouchPhase::Move if self.touching.contains(&finger) => self.tell("NotifyTouchMotion", &(self.stream.as_str(), slot, x, y)).await,
+                    TouchPhase::Up | TouchPhase::Cancel if self.touching.remove(&finger) => self.tell("NotifyTouchUp", &(slot,)).await,
+                    _ => Ok(()),
+                }
             }
             ClientMsg::MouseMotion { dx, dy } => self.tell("NotifyPointerMotionRelative", &(f64::from(dx), f64::from(dy))).await,
             ClientMsg::MouseButton { button, pressed } => {
@@ -92,6 +108,9 @@ impl Input {
                 }
                 for b in self.buttons.clone() {
                     self.button(b, false).await?;
+                }
+                for f in std::mem::take(&mut self.touching) {
+                    self.tell("NotifyTouchUp", &(u32::from(f),)).await?;
                 }
                 Ok(())
             }

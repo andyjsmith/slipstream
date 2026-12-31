@@ -1,6 +1,7 @@
 //! The Windows desktop as it is on the main screen: Desktop Duplication for the picture, SendInput for input.
 
 use super::{
+    touch_windows,
     cursor_shape::{to_bgra, Kind}, one_screen, virtual_display::{self, Layout, Scales}, Arrangement, Desktop, ScreenMode,
 };
 use crate::{
@@ -408,6 +409,7 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
     // SAFETY: no preconditions.
     let metric = |i| unsafe { GetSystemMetrics(i) };
     let mut held = BTreeSet::new();
+    let mut touch = None;
     while let Some(msg) = rx.blocking_recv() {
         let holds = |keys: [u16; 2]| keys.iter().any(|c| held.contains(&Held::Key(*c)));
         if matches!(msg, ClientMsg::Key { code: 111, pressed: true }) && holds([29, 97]) && holds([56, 100]) {
@@ -455,7 +457,12 @@ fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result
                 }
             }
             ClientMsg::Key { code, pressed } => set(Held::Key(code), pressed),
+            ClientMsg::Touch { screen, finger, phase, x, y } => {
+                let Some(at) = arranged.pixel(screen, x, y) else { continue };
+                let _ = touch.get_or_insert_with(touch_windows::start).send(touch_windows::Event::Finger(finger, phase, at));
+            }
             ClientMsg::ReleaseAll => {
+                touch.iter().for_each(|t| drop(t.send(touch_windows::Event::Release)));
                 for h in std::mem::take(&mut held) {
                     event(h, false).into_iter().for_each(send);
                 }

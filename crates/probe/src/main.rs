@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use slip_net::{write_msg, Client, PairingKey};
-use slip_proto::{ClientHello, audio, tiles, Auth, ClientMsg, MouseButton, ScreenMode, ServerMsg, Settings, MAX_SCREENS};
+use slip_proto::{ClientHello, audio, tiles, Auth, ClientMsg, MouseButton, ScreenMode, ServerMsg, Settings, TouchPhase, MAX_SCREENS};
 use std::{io::Write, net::SocketAddr, path::PathBuf, time::{Duration, Instant}};
 
 #[derive(Parser)]
@@ -87,6 +87,15 @@ struct Args {
     /// The size of the desktop: auto, viewer, or host
     #[arg(long, default_value = "auto")]
     fit: slip_proto::Fit,
+    /// Touch these places, each x,y from 0 to 1: with one finger, or with two if there are two places
+    #[arg(long, value_parser = point, num_args = 1..=2)]
+    touch: Vec<(f32, f32)>,
+    /// Move the fingers by this much, x,y from 0 to 1
+    #[arg(long, value_parser = point, allow_hyphen_values = true)]
+    swipe: Option<(f32, f32)>,
+    /// Hold the fingers for this long before they are lifted
+    #[arg(long, default_value_t = 80)]
+    hold_ms: u64,
     /// Share a microphone that hears a tone of 440 Hz
     #[arg(long)]
     tone: bool,
@@ -184,6 +193,7 @@ async fn main() -> Result<()> {
     let (drag_seconds, drag_to) = (a.drag_seconds, a.drag_to);
     let (drag, clicks, chord) = (a.drag, a.click.clone(), a.chord.clone());
     let (push, pushes) = (a.push, a.pushes);
+    let (touch, swipe, hold) = (a.touch.clone(), a.swipe, a.hold_ms);
     let (middle, wheel) = (a.type_file.is_some(), a.wheel);
     let text = a.type_file.as_ref().map(|f| format!("echo ok > {f}\n")).or(a.typed.as_ref().map(|t| t.replace("\\n", "\n")));
     tokio::spawn(async move {
@@ -195,6 +205,25 @@ async fn main() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let mut put = async |phase, by: f32| {
+            let swipe = swipe.unwrap_or_default();
+            for (finger, (x, y)) in touch.iter().enumerate() {
+                let ClientMsg::MouseMove { screen, x, y } = at(x + swipe.0 * by, y + swipe.1 * by) else { continue };
+                write_msg(&mut input, &ClientMsg::Touch { screen, finger: finger as u8, phase, x, y }).await?;
+            }
+            anyhow::Ok(())
+        };
+        if !touch.is_empty() {
+            put(TouchPhase::Down, 0.0).await?;
+            for i in 1..=30 {
+                if swipe.is_some() {
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                    put(TouchPhase::Move, i as f32 / 30.0).await?;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            put(TouchPhase::Up, 1.0).await?;
         }
         for (code, pressed) in chord.iter().map(|c| (*c, true)).chain(chord.iter().rev().map(|c| (*c, false))) {
             write_msg(&mut input, &ClientMsg::Key { code, pressed }).await?;

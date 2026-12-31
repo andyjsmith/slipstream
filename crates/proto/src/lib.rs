@@ -18,9 +18,9 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/10";
+pub const ALPN: &[u8] = b"slip/11";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -354,6 +354,21 @@ pub enum ClientMsg {
     MouseMotion { dx: i32, dy: i32 },
     /// Which of its devices the viewer shares. Nothing until this comes.
     Offer(Offer),
+    /// A finger on the viewer's touchscreen. Its number is below [`MAX_FINGERS`], and free again once it is lifted. The
+    /// position is as for [`ClientMsg::MouseMove`]. Desktops without touch make a mouse of it.
+    Touch { screen: u8, finger: u8, phase: TouchPhase, x: u16, y: u16 },
+}
+
+/// Most fingers at once.
+pub const MAX_FINGERS: u8 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    /// It was no touch after all, such as a palm.
+    Cancel,
 }
 
 /// Devices of the viewer's computer that the desktop may use.

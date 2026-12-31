@@ -63,7 +63,7 @@ pub async fn open(fps: u32) -> Result<Desktop> {
     let cast = Screencast::new().await.context("no screen cast portal")?;
     let session = remote.create_session(Default::default()).await?;
     remote
-        .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER))
+        .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER | DeviceType::TOUCHSCREEN))
         .await?
         .response()?;
     cast.select_sources(
@@ -131,7 +131,7 @@ pub async fn borrow(fps: u32, unlock: impl std::future::Future<Output = ()>) -> 
     ensure!(remote.version() >= 2, NO_INPUT);
     let session = remote.create_session(Default::default()).await?;
     remote
-        .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER))
+        .select_devices(&session, SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER | DeviceType::TOUCHSCREEN))
         .await?
         .response()?;
     remote.start(&session, None, StartOptions::default()).await?.response().context("access was not granted")?;

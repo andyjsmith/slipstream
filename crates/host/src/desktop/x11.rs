@@ -523,7 +523,9 @@ fn cursor(conn: &RustConnection, sink: &mut Sink) -> Result<()> {
     Ok(())
 }
 
-fn input(mut rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result<()> {
+fn input(rx: UnboundedReceiver<ClientMsg>, arranged: &Arrangement) -> Result<()> {
+    // Programs cannot put fingers on an X server.
+    let mut rx = super::touch::AsMouse::new(rx);
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let mut held = BTreeSet::<(u8, u8)>::new();

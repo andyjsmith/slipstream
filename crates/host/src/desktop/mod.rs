@@ -18,6 +18,10 @@ mod kde;
 mod kde_cast;
 #[cfg(target_os = "linux")]
 pub mod qemu;
+#[cfg(any(target_os = "linux", test))]
+mod touch;
+#[cfg(windows)]
+mod touch_windows;
 #[cfg(windows)]
 pub mod virtual_display;
 #[cfg(windows)]

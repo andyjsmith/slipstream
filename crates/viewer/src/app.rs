@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result};
 use slip_client::{hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, transfers::Give, usb};
 use slip_clipboard::{Copied, Look};
-use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, MAX_SCREENS};
+use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, TouchPhase, MAX_FINGERS, MAX_SCREENS};
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -24,7 +24,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    event::{ElementState, MouseScrollDelta, StartCause, WindowEvent},
+    event::{ElementState, MouseScrollDelta, StartCause, Touch, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     monitor::MonitorHandle,
@@ -200,6 +200,8 @@ struct App {
     repaint_at: Option<Instant>,
     resize_at: Option<Instant>,
     hide_bar_at: Option<Instant>,
+    /// Fingers on a touchscreen: their number here, and for the host unless they are on the controls.
+    touches: Vec<(u64, Option<u8>)>,
     failed: Option<anyhow::Error>,
 }
 
@@ -254,7 +256,7 @@ pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -
         controls_cursor: egui::CursorIcon::Default, clipboard: None, look: Look { now: Default::default(), old: true }, copied: None, ready: false, behind: true, dropping: vec![],
         #[cfg(target_os = "linux")]
         drops: None,
-        repaint_at: None, resize_at: None, hide_bar_at: None, failed: None,
+        repaint_at: None, resize_at: None, hide_bar_at: None, touches: vec![], failed: None,
     };
     match opened {
         Some(Ok((path, c))) => app.use_file(path, &c),
@@ -391,6 +393,7 @@ impl App {
 
     fn release_all(&mut self) {
         self.held.clear();
+        self.touches.retain(|(_, there)| there.is_none());
         self.buttons = 0;
         self.send(ClientMsg::ReleaseAll);
     }
@@ -1036,12 +1039,67 @@ impl App {
             let k = step(&self.panes[to]);
             (pane, at) = (to, PhysicalPosition::new(x * k, y * k));
         }
+        if let Some((x, y)) = self.there(pane, at) {
+            self.send(ClientMsg::MouseMove { screen: pane as u8, x, y });
+        }
+    }
+
+    /// Where on the remote screen this is.
+    fn there(&self, pane: usize, at: PhysicalPosition<f64>) -> Option<(u16, u16)> {
         let p = &self.panes[pane];
         let size = p.window.inner_size();
-        if let Some((w, h)) = p.picture {
-            let area = fit_below(self.top(pane) as i32, (size.width as i32, size.height as i32), (w as i32, h as i32));
-            let (x, y) = to_remote(area, at.x.floor() as i32, at.y.floor() as i32);
-            self.send(ClientMsg::MouseMove { screen: pane as u8, x, y });
+        let (w, h) = p.picture?;
+        let area = fit_below(self.top(pane) as i32, (size.width as i32, size.height as i32), (w as i32, h as i32));
+        Some(to_remote(area, at.x.floor() as i32, at.y.floor() as i32))
+    }
+
+    /// A finger belongs to the controls or to the desktop, wherever it came down.
+    fn touch(&mut self, pane: usize, t: Touch) {
+        const STAYS: Duration = Duration::from_secs(4);
+        if t.phase == winit::event::TouchPhase::Started {
+            let mut there = None;
+            let edge = 14.0 * self.main().scale_factor();
+            if self.full && pane == 0 && self.ui.desktop() && !self.ui.bar && !self.ui.pinned && t.location.y < edge {
+                // As the mouse does there.
+                (self.ui.bar, self.hide_bar_at) = (true, Some(Instant::now() + STAYS));
+                self.repaint_at = Some(Instant::now());
+                return;
+            }
+            if !self.is_control(pane, t.location) {
+                if std::mem::take(&mut self.ui.settings) | std::mem::take(&mut self.ui.reading) {
+                    self.repaint_at = Some(Instant::now());
+                }
+                there = (0..MAX_FINGERS).find(|n| self.touches.iter().all(|(_, f)| *f != Some(*n)));
+                if there.is_none() {
+                    return;
+                }
+            }
+            self.touches.retain(|(id, _)| *id != t.id);
+            self.touches.push((t.id, there));
+        }
+        let Some((_, there)) = self.touches.iter().copied().find(|(id, _)| *id == t.id) else { return };
+        let phase = match t.phase {
+            winit::event::TouchPhase::Started => TouchPhase::Down,
+            winit::event::TouchPhase::Moved => TouchPhase::Move,
+            winit::event::TouchPhase::Ended => TouchPhase::Up,
+            winit::event::TouchPhase::Cancelled => TouchPhase::Cancel,
+        };
+        if matches!(phase, TouchPhase::Up | TouchPhase::Cancel) {
+            self.touches.retain(|(id, _)| *id != t.id);
+        }
+        if let Some(finger) = there {
+            if let Some((x, y)) = self.there(pane, t.location) {
+                self.send(ClientMsg::Touch { screen: pane as u8, finger, phase, x, y });
+            }
+        } else {
+            if self.full && self.ui.bar {
+                self.hide_bar_at = Some(Instant::now() + STAYS);
+            }
+            let w = self.main().clone();
+            if let Some(s) = self.egui.as_mut() {
+                let _ = s.on_window_event(&w, &WindowEvent::Touch(t));
+                self.repaint_at = Some(Instant::now());
+            }
         }
     }
 
@@ -1069,11 +1127,14 @@ impl App {
         // The controls need to know all about their window, but of the mouse and keys only what is theirs.
         let theirs = match &e {
             WindowEvent::CursorMoved { .. } => pane == 0,
-            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) => self.on_controls,
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => self.on_controls,
             WindowEvent::KeyboardInput { event, .. } => self.typing_here() || (self.ui.settings && event.physical_key == PhysicalKey::Code(KeyCode::Escape)),
             WindowEvent::Ime(_) => self.typing_here(),
             _ => pane == 0,
         };
+        if let WindowEvent::Touch(t) = e {
+            return self.touch(pane, t);
+        }
         if let WindowEvent::CursorMoved { position, .. } = e {
             if self.lock != Lock::Free {
                 return self.keep(pane, position);

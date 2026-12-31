@@ -20,7 +20,7 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/10` | Protocol version 10 |
+| `slip/11` | Protocol version 11 |
 | `slip-version` | Fallback if there is no common version |
 
 If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `9 0.6.0`. This mechanism stays the same in all protocol versions.
@@ -89,7 +89,8 @@ The host sends no frames while the screen is unchanged.
 | `MouseMotion` | Relative movement, for applications that hide the pointer. |
 | `Wheel` | 120 units per notch. Positive values scroll down and right |
 | `Key` | [Linux key code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h) for the physical key. The remote desktop applies its keyboard layout |
-| `ReleaseAll` | Releases all keys and buttons. Send it when the window loses focus |
+| `Touch` | A finger on a touchscreen, numbered from 0 to 9. Positions are as in `MouseMove`. Desktops without touch support turn it into mouse clicks, dragging, and scrolling |
+| `ReleaseAll` | Releases all keys, buttons, and fingers. Send it when the window loses focus |
 
 ## Settings and screens
 
@@ -194,7 +195,8 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 8 | `Screens` | [`ScreenMode`] |
 | 9 | `Clipboard` | text |
 | 10 | `MouseMotion` | `dx` i32, `dy` i32. |
-| 11 | `Offer` | `microphone` bool, `printer` bool. |
+| 11 | `Offer` | `microphone` bool, `printer` bool, `images` bool, `files` bool |
+| 12 | `Touch` | `screen` u8, `finger` u8, `phase` (0 down, 1 move, 2 up, 3 cancel), `x` u16, `y` u16 |
 
 ### PrintJob and UsbDevice (first message on their streams)
 
