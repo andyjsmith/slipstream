@@ -99,9 +99,36 @@ struct Args {
     /// Share a microphone that hears a tone of 440 Hz
     #[arg(long)]
     tone: bool,
+    /// Share a camera that sees a white bar on blue, which moves to the right
+    #[arg(long)]
+    camera: bool,
     /// Pretend to be a slow viewer: wait this long before confirming each frame
     #[arg(long, default_value_t = 0)]
     ack_delay_ms: u64,
+}
+
+/// Sends moving pictures until the host wants no more.
+async fn film(conn: slip_net::quinn::Connection, m: slip_proto::CameraMode) {
+    let send = async {
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        write_msg(&mut tx, &slip_proto::Opening::Camera(m)).await?;
+        let (w, h) = (m.width as usize, m.height as usize);
+        let mut tick = tokio::time::interval(Duration::from_secs(1) / m.fps);
+        for i in 0usize.. {
+            tick.tick().await;
+            let bar = i * 8 % w;
+            let row: Vec<u8> = (0..w).flat_map(|x| if (bar..bar + 64).contains(&x) { [255; 3] } else { [0, 0, 255] }).collect();
+            let mut file = vec![];
+            jpeg_encoder::Encoder::new(&mut file, 80).encode(&row.repeat(h), w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
+            tx.write_all(&(file.len() as u32).to_le_bytes()).await?;
+            tx.write_all(&file).await?;
+            rx.read_exact(&mut [0]).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = send.await {
+        println!("the camera stopped: {e}");
+    }
 }
 
 fn fingerprint(s: &str) -> Result<[u8; 32], String> {
@@ -170,6 +197,11 @@ async fn main() -> Result<()> {
     let mut acks = client.conn.open_uni().await?;
     let mut input = client.conn.open_uni().await?;
     let recorded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if a.camera {
+        let size = |width, height| slip_proto::CameraMode { width, height, fps: 30 };
+        write_msg(&mut acks, &ClientMsg::Offer(slip_proto::Offer { camera: vec![size(1280, 720), size(1920, 1080), size(640, 480)], ..Default::default() })).await?;
+    }
+    let mut filming: Option<tokio::task::JoinHandle<()>> = None;
     if a.tone {
         write_msg(&mut acks, &ClientMsg::Offer(slip_proto::Offer { microphone: true, ..Default::default() })).await?;
         let (conn, on) = (client.conn.clone(), recorded.clone());
@@ -310,7 +342,7 @@ async fn main() -> Result<()> {
                     sound = (sound.0 + 1, s.iter().fold(sound.1, |m, s| m.max(s.saturating_abs())));
                 }
             }
-            msg = slip_net::read_msg::<ServerMsg>(&mut client.control) => {
+            msg = slip_net::read_known::<ServerMsg>(&mut client.control) => {
                 let msg = msg?.with_context(|| format!("host ended the session: {:?}", client.conn.close_reason()))?;
                 match msg {
                     ServerMsg::Microphone(on) => {
@@ -318,6 +350,11 @@ async fn main() -> Result<()> {
                         recorded.store(on, std::sync::atomic::Ordering::Relaxed);
                     }
                     ServerMsg::Accepts(a) => println!("{a:?}"),
+                    ServerMsg::Camera(mode) => {
+                        println!("the desktop films: {mode:?}");
+                        filming.take().into_iter().for_each(|t| t.abort());
+                        filming = mode.map(|m| tokio::spawn(film(client.conn.clone(), m)));
+                    }
                     ServerMsg::Cursor(Some(_)) => cursors += 1,
                     ServerMsg::Cursor(None) => hidden += 1,
                     ServerMsg::Clipboard(t) => println!("copied on the desktop: {} bytes, {:?}", t.len(), t.chars().take(60).collect::<String>()),

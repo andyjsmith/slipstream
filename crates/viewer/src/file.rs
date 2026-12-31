@@ -50,6 +50,7 @@ impl Connection {
         let printing = |p: &Prefs| p.printing != slip_client::print::To::Nowhere;
         [
             (p.microphone && !own.microphone, "the microphone"),
+            (!p.camera.is_empty() && own.camera.is_empty(), "the camera"),
             (p.clipboard && !own.clipboard, "the clipboard"),
             (printing(&p) && !printing(own), "printing"),
         ].into_iter().filter_map(|(new, what)| new.then_some(what)).collect()

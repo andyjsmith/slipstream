@@ -11,7 +11,7 @@ use crate::{
     Args, Opened,
 };
 use anyhow::{Context, Result};
-use slip_client::{hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, transfers::Give, usb};
+use slip_client::{camera, hosts::{host_of, Hosts}, link::{self, Answer, Link, Shared, Target}, sound, transfers::Give, usb};
 use slip_clipboard::{Copied, Look};
 use slip_proto::{ClientMsg, CursorImage, MouseButton, ScreenMode, TouchPhase, MAX_FINGERS, MAX_SCREENS};
 use std::{
@@ -41,6 +41,8 @@ pub enum AppEvent {
     Motion(i32, i32),
     /// The USB devices here, or why there are none.
     Usb(Result<Vec<usb::Local>, String>),
+    /// The cameras here.
+    Cameras(Vec<String>),
     /// Something was copied here.
     Copied(Copied),
     /// This system only shares text, and only with egui.
@@ -48,7 +50,7 @@ pub enum AppEvent {
     /// Files were chosen or dropped to send them.
     Send(Vec<PathBuf>),
     /// Files are held over a window, or no longer.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Over(bool),
     /// The password the system keeps for the connection with this number.
     Stored(u64, Result<Option<String>, String>),
@@ -104,6 +106,8 @@ impl Pane {
         let surface = Surface::new(&window)?;
         #[cfg(not(windows))]
         let surface = Surface::new(&window, Box::new(el.owned_display_handle()))?;
+        #[cfg(windows)]
+        system::keep_size(&window);
         let (id, proxy) = (window.id(), app.proxy.clone());
         let report = move |r| drop(proxy.send_event(AppEvent::Screen(id, r)));
         let size = window.inner_size();
@@ -218,6 +222,9 @@ fn from_command_line(args: &Args, prefs: &mut Prefs) {
     prefs.all_displays |= args.all_displays;
     prefs.full_screen |= args.fullscreen;
     prefs.microphone = args.microphone.unwrap_or(prefs.microphone);
+    if let Some(name) = &args.camera {
+        prefs.camera = if name == "off" { String::new() } else { name.clone() };
+    }
     prefs.printing = args.printing.unwrap_or(prefs.printing);
 }
 
@@ -488,6 +495,10 @@ impl App {
                     let _ = proxy.send_event(AppEvent::Usb(usb::list().await.map_err(|e| format!("{e:#}"))));
                 });
             }
+            Act::ListCameras => {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || proxy.send_event(AppEvent::Cameras(camera::list())));
+            }
             Act::SendFiles => {
                 self.release_all();
                 let (proxy, answer) = (self.proxy.clone(), rfd::AsyncFileDialog::new().set_parent(self.main().as_ref()).pick_files());
@@ -510,14 +521,15 @@ impl App {
             Act::Open => self.choose(false),
             Act::SaveAs => self.choose(true),
             Act::Save => {
-                if let Some((path, _)) = &self.ui.file {
-                    self.write_file(path.clone());
+                match &self.ui.file {
+                    Some((path, _)) => self.write_file(path.clone()),
+                    None => self.keep_prefs(),
                 }
             }
             Act::CloseFile => {
                 if self.ui.file.take().is_some() {
                     self.ui.file_shares.clear();
-                    self.ui.prefs = Prefs::load();
+                    self.ui.prefs = self.ui.own.clone();
                     self.offer();
                 }
             }
@@ -530,13 +542,21 @@ impl App {
         self.panes.iter().for_each(|p| drop(p.jobs.send(Job::Hardware(self.ui.prefs.hardware))));
         self.shared.clipboard.store(self.ui.prefs.clipboard, Relaxed);
         self.shared.offers.set(self.ui.prefs.microphone, self.ui.prefs.printing, self.ui.prefs.clipboard);
+        self.shared.offers.set_camera(&self.ui.prefs.camera);
     }
 
-    /// Settings that came from a file only go back there, and only when somebody asks for it.
-    fn save_prefs(&self) {
-        if self.ui.file.is_none() {
-            self.ui.prefs.save();
+    /// Settings that came from a file only go back there, and only when somebody asks for it. Those that change while
+    /// connected are for this connection, also until somebody asks.
+    fn save_prefs(&mut self) {
+        if self.ui.file.is_none() && self.ui.info.is_none() {
+            self.keep_prefs();
         }
+    }
+
+    /// The next connections start with the settings as they are now.
+    fn keep_prefs(&mut self) {
+        self.ui.prefs.save();
+        self.ui.own = self.ui.prefs.clone();
     }
 
     /// Takes the account and settings of a connection file.
@@ -696,13 +716,17 @@ impl App {
         (self.link, self.to_save) = (None, None);
         (self.ui.info, self.ui.error, self.ui.hosts) = (None, error, Hosts::load());
         self.ui.speed.clear();
+        if self.ui.file.is_none() {
+            self.ui.prefs = self.ui.own.clone();
+            self.offer();
+        }
         self.ui.go(Page::Connect);
         self.panes.iter_mut().for_each(|p| p.picture = None);
         self.remote_cursor = None;
         // The next host is another matter. The microphone and printer are settings, a device is not.
         self.ui.attached.clear();
         self.shared.offers.set_usb(vec![]);
-        (self.ui.usb, self.ui.recording) = (None, false);
+        (self.ui.usb, self.ui.recording, self.ui.filming) = (None, false, false);
         (self.ready, self.behind) = (false, true);
         self.ui.transfers.clear();
         self.set_full(false);
@@ -842,7 +866,7 @@ impl App {
             link::Event::Ask(what, _) => self.ui.go(Page::Ask(what)),
             link::Event::Lost => {
                 self.ready = false;
-                self.ui.recording = false;
+                (self.ui.recording, self.ui.filming) = (false, false);
                 self.ui.go(Page::Lost);
             }
             link::Event::Accepts(a) => {
@@ -858,6 +882,7 @@ impl App {
                 self.ui.warnings = w;
             }
             link::Event::Recording(on) => self.ui.recording = on,
+            link::Event::Filming(on) => self.ui.filming = on,
             link::Event::Notice(text) => {
                 eprintln!("{text}");
                 self.ui.notice = Some((text, Instant::now()));
@@ -896,7 +921,7 @@ impl App {
             }
             link::Event::Connected(info) => {
                 println!("connected to {} ({}), up to {} FPS and {} screens", info.host, info.desktop, info.max_fps, info.max_screens);
-                (self.ui.accepts, self.ui.recording) = Default::default();
+                (self.ui.accepts, self.ui.recording, self.ui.filming) = Default::default();
                 self.ui.warnings.clear();
                 let first = self.ui.info.replace(info).is_none();
                 self.name_window();
@@ -1104,6 +1129,10 @@ impl App {
     }
 
     fn key(&mut self, code: u16, pressed: bool) {
+        // The volume keys always work here too. What is heard comes from here, so once is enough.
+        if matches!(code, 113..=115) && self.ui.prefs.settings.audio {
+            return;
+        }
         if pressed {
             self.held.insert(code);
         } else if !self.held.remove(&code) {
@@ -1352,6 +1381,10 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Motion(x, y) => self.motion(x.into(), y.into()),
             AppEvent::Usb(found) => {
                 self.ui.usb = Some(found);
+                self.repaint_at = Some(Instant::now());
+            }
+            AppEvent::Cameras(found) => {
+                self.ui.cameras = Some(found);
                 self.repaint_at = Some(Instant::now());
             }
             // Whoever switched it off meanwhile does not want it shared.

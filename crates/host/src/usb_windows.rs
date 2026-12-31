@@ -1,12 +1,14 @@
 //! USB devices on Windows, by way of usbip-win2, whose driver plugs in what a USB/IP server offers. This is such a server,
-//! for one device at a time and only for this computer. Behind it is the viewer's device, or our own microphone.
+//! for one device at a time and only for this computer. Behind it is the viewer's device, or our own microphone
+//! or camera.
 
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::quinn::{RecvStream, SendStream};
-use slip_proto::UsbDevice;
+use crate::usb_camera::{self, Camera};
+use slip_proto::{CameraMode, UsbDevice};
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
@@ -24,6 +26,15 @@ fn tool() -> Option<PathBuf> {
 /// Whether the driver is installed.
 pub fn possible() -> bool {
     tool().is_some()
+}
+
+/// Plays the viewer's camera until it is no longer shared.
+pub fn camera(c: &Camera, modes: &[CameraMode]) -> Result<()> {
+    let driver = attach(&usb_camera::DEVICE)?;
+    let done = driver.try_clone().map_err(anyhow::Error::from).and_then(|from| usb_camera::run(from, &driver, c, modes));
+    // The driver then removes the device.
+    let _ = driver.shutdown(Shutdown::Both);
+    done
 }
 
 /// Attaches a viewer's device and carries its traffic until one side ends it.

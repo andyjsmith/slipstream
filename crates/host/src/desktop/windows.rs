@@ -261,6 +261,8 @@ fn capture(mut sink: Sink, fps: &AtomicU32, arranged: &Arrangement, index: usize
     loop {
         // Mode changes, the lock screen and admin prompts all end a duplication. It can start again once they are over.
         let Some(screen) = arranged.get(index) else {
+            // The next viewer would see it first, and it is usually the lock screen.
+            sink.forget();
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };

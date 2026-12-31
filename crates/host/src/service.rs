@@ -150,6 +150,12 @@ pub fn peer(s: &UnixStream) -> Option<u32> {
     (r == 0).then_some(c.uid)
 }
 
+/// Whether the system service is at the other end. In sandboxes with their own users, which some desktops need, root has the
+/// number of those from outside. The folder of the sockets belongs to root, so nobody else can put one there.
+pub fn is_service(s: &UnixStream) -> bool {
+    matches!(peer(s), Some(0 | 65534))
+}
+
 /// The side of the user's host: takes the sockets that the service passes on.
 pub fn inner(listener: UnixListener, host: Arc<Host>, viewers: mpsc::Sender<Accepted>) -> Result<()> {
     let rt = tokio::runtime::Handle::current();
@@ -158,7 +164,7 @@ pub fn inner(listener: UnixListener, host: Arc<Host>, viewers: mpsc::Sender<Acce
             let (host, viewers, _rt) = (host.clone(), viewers.clone(), rt.enter());
             let take = || -> Result<()> {
                 // In a sandbox root has no number and shows up as nobody. Only root and this user can enter the folder.
-                ensure!(matches!(peer(&s), Some(0 | 65534)), "only the system service may ask");
+                ensure!(is_service(&s), "only the system service may ask");
                 s.set_read_timeout(Some(Duration::from_secs(10)))?;
                 // A key for this one connection.
                 let id = Identity::generate()?;
@@ -224,13 +230,19 @@ pub async fn run(args: Args, id: Identity) -> Result<()> {
     show_certificate(&endpoint, &id, &mut shown);
     eprintln!("slip-host service on {addr}: waiting for logins to {}", host_name());
     let sessions = Sessions::default();
+    let all = sessions.clone();
+    let may = move |uid| {
+        let slot = all.lock().unwrap_or_else(|e| e.into_inner()).get(&Place::Desktop(uid)).cloned();
+        // One that is just being started has no viewer yet.
+        slot.is_some_and(|s| s.try_lock().is_ok_and(|mut c| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))))
+    };
+    // Virtual machines get theirs from QEMU, and Proxmox nodes seldom have a desktop of their own.
+    if !args.no_camera && !std::path::Path::new("/etc/pve").exists() {
+        if let Err(e) = crate::usb::listen_for_cameras(may.clone()) {
+            eprintln!("no cameras: {e:#}");
+        }
+    }
     if args.usb {
-        let all = sessions.clone();
-        let may = move |uid| {
-            let slot = all.lock().unwrap_or_else(|e| e.into_inner()).get(&Place::Desktop(uid)).cloned();
-            // One that is just being started has no viewer yet.
-            slot.is_some_and(|s| s.try_lock().is_ok_and(|mut c| c.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))))
-        };
         if let Err(e) = crate::usb::listen(may) {
             eprintln!("no USB devices: {e:#}");
         }

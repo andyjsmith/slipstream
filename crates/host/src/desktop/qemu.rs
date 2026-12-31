@@ -589,6 +589,24 @@ pub async fn usb(d: slip_proto::UsbDevice, mut tx: SendStream, rx: RecvStream) -
     crate::usbredir::serve(d.speed, d.id, tokio::net::UnixStream::from_std(machine)?, rx, tx).await
 }
 
+/// Plugs the viewer's camera into the machine until it is no longer shared.
+pub async fn camera(c: &crate::usb_camera::Camera, modes: &[slip_proto::CameraMode]) -> Result<()> {
+    let d = crate::usb_camera::DEVICE;
+    let (_plugged, machine) = USB.get().context("this virtual machine takes no USB devices")?.plug(d.speed)?;
+    machine.set_nonblocking(true)?;
+    let (ours, wire) = UnixStream::pair()?;
+    wire.set_nonblocking(true)?;
+    let (from, to) = tokio::net::UnixStream::from_std(wire)?.into_split();
+    let traffic = tokio::spawn(crate::usbredir::serve(d.speed, d.id, tokio::net::UnixStream::from_std(machine)?, from, to));
+    let done = tokio::task::block_in_place(|| crate::usb_camera::run(ours.try_clone()?, &ours, c, modes));
+    let _ = ours.shutdown(std::net::Shutdown::Both);
+    // Its own reason is the better one.
+    match (done, traffic.await) {
+        (Err(_), Ok(Err(e))) => Err(e),
+        (done, _) => done,
+    }
+}
+
 /// The process above, seen from the other side.
 struct Helper {
     process: Child,

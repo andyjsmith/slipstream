@@ -8,7 +8,7 @@ mod speed;
 pub mod transfer;
 
 pub use client::{Client, Dialed, FrameReceiver, OtherVersion, Refused, WrongHost};
-pub use framing::{read_msg, write_msg};
+pub use framing::{read_known, read_msg, write_msg};
 pub use identity::{unhex, Identity, PairingKey};
 pub use quinn;
 pub use speed::{link, Link};

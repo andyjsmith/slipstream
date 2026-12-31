@@ -144,7 +144,7 @@ SectionEnd
 
 ; The drivers of usbip-win2, by its own installer, which stays in charge of updating and removing them. Without a check mark at
 ; first, because it restarts USB 3 hubs. /USB asks for it in silent installations.
-Section /o "USB and microphone" USB
+Section /o "USB, microphone, and camera" USB
   IfFileExists "$PROGRAMFILES64\USBip\usbip.exe" there
   SetOutPath "$PLUGINSDIR"
   File "${ROOT}/dist/usbip/usbip-setup.exe"
@@ -152,7 +152,7 @@ Section /o "USB and microphone" USB
   ExecWait '"$PLUGINSDIR\usbip-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /COMPONENTS=main,client' $0
   SetOutPath "$INSTDIR"
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "usbip-win2 was not installed (code $0). The host works without it, but has no USB and microphone passthrough." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION "usbip-win2 was not installed (code $0). The host works without it, but has no USB, microphone, and camera passthrough." /SD IDOK
     Goto done
   ${EndIf}
 there:
@@ -202,7 +202,7 @@ SectionEnd
 !else
   !insertmacro MUI_DESCRIPTION_TEXT ${PUBLIC} "Windows treats new networks as public, including those of VMs. Clear this if the computer uses real public networks."
   !insertmacro MUI_DESCRIPTION_TEXT ${DISPLAY} "A display driver for any resolution and up to four screens. Much faster in VMs."
-  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Lets this computer use the USB devices and the microphone of the viewer. Installs the open source driver usbip-win2. USB devices here may stop for a few seconds meanwhile."
+  !insertmacro MUI_DESCRIPTION_TEXT ${USB} "Lets this computer use the USB devices, the microphone, and the camera of the viewer. Installs the open source driver usbip-win2. USB devices here may stop for a few seconds meanwhile."
   !insertmacro MUI_DESCRIPTION_TEXT ${SERVICE} "Installs a service that shares the login screen and the desktop of whoever is logged in. Without it, the host runs only when you start it."
 !endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

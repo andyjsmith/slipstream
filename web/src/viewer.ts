@@ -449,6 +449,8 @@ export class Viewer {
 
     on('keydown', (e) => {
       if (linuxKey(e.code) === undefined) return
+      // The volume keys always work here too. What is heard comes from here, so once is enough.
+      if (e.code.startsWith('AudioVolume') && !this.audio.muted) return
       // The browser only hands over the clipboard if it gets this key.
       if (this.paste && e.code === 'KeyV' && e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) this.holdForPaste()
       else e.preventDefault()

@@ -172,7 +172,7 @@ impl Program {
     }
     fn tell(&self, e: Event) {
         // Programs with this library share no devices but the microphone, and are not told of warnings.
-        if matches!(e, Event::Warnings(_) | Event::Usb(..)) {
+        if matches!(e, Event::Warnings(_) | Event::Usb(..) | Event::Filming(_)) {
             return;
         }
         let mut out = SlipEvent { kind: Kind::Status, flag: false, number: 0, text: null(), detail: null(), cursor: null(), data: null(), size: 0, files: null(), file_count: 0, transfer: null() };
@@ -244,7 +244,7 @@ impl Program {
                 (moving, text) = (Some(transfer), error.as_deref().map(c_text));
                 Kind::TransferEnded
             }
-            Event::Warnings(_) | Event::Usb(..) => unreachable!("left out above"),
+            Event::Warnings(_) | Event::Usb(..) | Event::Filming(_) => unreachable!("left out above"),
         };
         out.text = text.as_ref().map_or(null(), |t| t.as_ptr());
         out.detail = detail.as_ref().map_or(null(), |t| t.as_ptr());

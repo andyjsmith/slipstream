@@ -12,3 +12,4 @@ slip-client.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 clap.workspace = true
+jpeg-encoder = "0.7"

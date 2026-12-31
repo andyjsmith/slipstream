@@ -18,9 +18,16 @@ pub mod tiles;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 11;
+/// Goes up only when older programs could not work with newer ones. What is just new keeps the number, by these rules:
+/// - New messages are new variants at the end of [`ServerMsg`], [`ClientMsg`], or [`Opening`]. Whoever does not know one
+///   skips it, see [`decode`]
+/// - New fields go to the end of a whole message, where older programs do not read them. For newer programs they are
+///   zero if they are missing: false, nothing, or empty. That must mean what older programs do
+/// - Everything inside of messages stays as it is: structures in lists or in the middle, and all other enums
+/// - Whoever must know whether the other side can do something asks for a field in [`Accepts`] or [`Offer`]
+pub const PROTOCOL_VERSION: u32 = 12;
 /// Changes with the version, so that the two sides never misread each other.
-pub const ALPN: &[u8] = b"slip/11";
+pub const ALPN: &[u8] = b"slip/12";
 /// Both sides offer this too. They settle on it if they have no version in common, and then the host only says which
 /// one it has: it closes the connection with [`about`] as the reason. None of this may ever change.
 pub const ALPN_VERSION: &[u8] = b"slip-version";
@@ -299,6 +306,8 @@ pub enum ServerMsg {
     Warnings(Vec<Warning>),
     /// Something for the person at the viewer to read once.
     Notice(String),
+    /// A program on the desktop films with the viewer's camera, in this size. The client sends pictures only meanwhile.
+    Camera(Option<CameraMode>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +329,27 @@ pub struct Accepts {
     pub files: bool,
     /// Files that are dropped on the viewer.
     pub drops: bool,
+    pub camera: bool,
+}
+
+/// A size in which a camera films.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraMode {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// Most sizes that a viewer offers for its camera.
+pub const MAX_CAMERA_MODES: usize = 8;
+/// Largest picture of a camera, as a JPEG file.
+pub const MAX_CAMERA_PICTURE: usize = 4 << 20;
+
+impl CameraMode {
+    /// Whether a camera can be like this. Also keeps a JPEG file of this size below [`MAX_CAMERA_PICTURE`].
+    pub fn is_sane(&self) -> bool {
+        (16..=1920).contains(&self.width) && (16..=1080).contains(&self.height) && (1..=60).contains(&self.fps)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +402,7 @@ pub enum TouchPhase {
 }
 
 /// Devices of the viewer's computer that the desktop may use.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub microphone: bool,
     /// Takes [`PrintJob`]s.
@@ -381,6 +411,8 @@ pub struct Offer {
     pub images: bool,
     /// Takes files from the desktop's clipboard.
     pub files: bool,
+    /// What its camera can do, the usual size first. Empty if it shares none.
+    pub camera: Vec<CameraMode>,
 }
 
 /// The first message on every stream in both directions that either side opens after the login. The other side answers
@@ -395,6 +427,9 @@ pub enum Opening {
     Image,
     /// Files were copied, or dropped on the viewer. Their contents follow in the order of the list, without gaps.
     Files(Files),
+    /// From the client, after [`ServerMsg::Camera`]. Pictures in this size follow, each a JPEG file behind its length as
+    /// four bytes, the lowest first. The server answers every picture with one byte once it has it.
+    Camera(CameraMode),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,8 +533,16 @@ pub fn split_machine(address: &str) -> (&str, &str) {
     strip_scheme(address).split_once('/').unwrap_or((strip_scheme(address), ""))
 }
 
+/// More zeros than all fields that are ever added to one message.
+const MISSING: usize = 64;
+
+/// Reads a message without its length. Fields that only the sender knows are ignored, and those that it does not know are
+/// zero. Fails for messages that are new altogether.
 pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
-    postcard::from_bytes(body).context("malformed message")
+    postcard::from_bytes(body).or_else(|e| {
+        ensure!(!body.is_empty(), e);
+        postcard::from_bytes(&[body, &[0; MISSING]].concat()).context("malformed message")
+    })
 }
 
 #[cfg(test)]
@@ -550,6 +593,17 @@ mod tests {
         for junk in ["", "5", "x 1.0", "5 <b>"] {
             assert_eq!(read_about(junk), None);
         }
+    }
+
+    #[test]
+    fn older_and_newer_messages_are_read() {
+        let new = encode(&ServerMsg::Accepts(Accepts { microphone: true, images: true, camera: true, ..Default::default() })).unwrap();
+        // From a host that knew no cameras, and from one that knows more than we do.
+        let old = decode::<ServerMsg>(&new[4..new.len() - 1]).unwrap();
+        assert_eq!(old, ServerMsg::Accepts(Accepts { microphone: true, images: true, ..Default::default() }));
+        assert_eq!(encode(&decode::<ServerMsg>(&[&new[4..], &[1, 2, 3]].concat()).unwrap()).unwrap(), new);
+        assert_eq!(decode::<ClientMsg>(&[11, 1, 0, 0, 0]).unwrap(), ClientMsg::Offer(Offer { microphone: true, ..Default::default() }));
+        assert!(decode::<ServerMsg>(&[99, 1]).is_err());
     }
 
     #[test]

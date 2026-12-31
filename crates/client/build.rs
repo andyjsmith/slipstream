@@ -5,6 +5,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         return;
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        cc::Build::new().file("csrc/camera.c").compile("slipcamera");
+    }
     // Set for releases, whose FFmpeg is small, static and has only this one decoder.
     println!("cargo:rerun-if-env-changed=SLIP_STATIC_FFMPEG");
     let fixed = std::env::var_os("SLIP_STATIC_FFMPEG").is_some();

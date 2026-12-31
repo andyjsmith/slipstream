@@ -3,7 +3,7 @@ title: Protocol
 description: Wire format reference for implementing a compatible client or host.
 ---
 
-This page describes protocol version 10. The protocol is not stable yet. Host and client must use the same protocol version, which increases with each incompatible change. If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
+This page describes protocol version 12. Host and client must use the same protocol version. It increases only with incompatible changes, see [Compatibility](#compatibility). If this page and the code in [slip-proto](https://github.com/andyjsmith/slipstream/blob/main/crates/proto/src/lib.rs) differ, the code is authoritative.
 
 To embed a remote desktop in an application, use [libslipstream](/slipstream/technical/library/) or the [browser client](/slipstream/technical/web/), which implement the protocol.
 
@@ -20,10 +20,22 @@ Both sides offer these ALPN names, in this order:
 
 | ALPN name | Meaning |
 | --- | --- |
-| `slip/11` | Protocol version 11 |
+| `slip/12` | Protocol version 12 |
 | `slip-version` | Fallback if there is no common version |
 
 If `slip-version` is selected, the host closes the connection with code 6. The reason contains its protocol version and release, such as `9 0.6.0`. This mechanism stays the same in all protocol versions.
+
+### Compatibility
+
+New releases can add to the protocol without a new version. Clients and hosts must therefore follow these rules:
+
+- **Unknown messages**: skip a `ServerMsg` or `ClientMsg` with an unknown number. Close a stream whose `Opening` is unknown.
+- **Extra bytes**: ignore bytes at the end of a message, after the last field you know. They are fields from a newer release.
+- **Missing fields**: if a message ends early, the missing fields are zero: false, no value, or an empty list.
+
+New fields are only added at the end of messages, never inside structures that are part of a message or a list. The numbers of existing messages do not change. `Accepts` and `Offer` tell whether the other side supports a feature.
+
+The version increases if older programs could not work with newer ones. This may still happen before version 1.0.
 
 ## Message encoding
 
@@ -44,6 +56,7 @@ Each message starts with its length as a 32-bit little-endian integer, at most 4
 | One unidirectional stream per frame | Host | `FrameHeader` with moved areas, video data, lossless pixels |
 | One bidirectional stream per document, copied image, or group of files | Both | `Opening`, contents. See [Images and files](#images-and-files) and [Devices](#devices) |
 | One bidirectional stream per USB device | Client | `Opening`, USB/IP traffic. See [Devices](#devices) |
+| One bidirectional stream while a program films | Client | `Opening`, pictures. See [Devices](#devices) |
 | Datagrams | Both | Audio, and the microphone from the client |
 
 Each frame uses its own stream, so a lost packet does not delay other frames. Frames can arrive out of order. The client must order them by `seq` for each screen.
@@ -134,6 +147,7 @@ The host can send `Warnings` about settings that make the desktop slow or limit 
 The host sends `Accepts` after `Welcome`. The client sends `Offer` after that and after each change.
 
 - **Microphone**: the host sends `Microphone` when a program starts or stops recording. The client sends audio datagrams in the same format as the host, only while recording.
+- **Camera**: `camera` in `Offer` lists the sizes of the client's camera, at most 8, with the preferred one first. The host sends `Camera` with one of them when a program starts to film, and without a value when it stops. The client then opens a bidirectional stream and sends `Opening` with `Camera` and this size. Pictures follow, each as a JPEG file of up to 4 MiB, with its length in front as a 32-bit little-endian integer. The host answers each picture with one byte. The client keeps at most 4 pictures without an answer, and leaves out pictures when the network is slower.
 - **Printing**: for each document, the host opens a bidirectional stream and sends `Opening` with `Print`, followed by a PDF file of up to 512 MiB until the end of the stream. The client answers with a result, as for [files](#images-and-files).
 - **USB**: for each device, the client opens a bidirectional stream and sends `Opening` with `Usb`. The host answers with a result as above. After success, both directions carry the [USB/IP](https://docs.kernel.org/usb/usbip_protocol.html) messages that follow `OP_REP_IMPORT`. Closing the stream removes the device. For a VM, the host translates them to the usbredir protocol, which QEMU speaks.
 
@@ -159,7 +173,7 @@ Fields are listed in the order they are sent. `[…]` is a list.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | u32 | 8 |
+| `version` | u32 | 12 |
 | `machine` | text | VM name or number, or empty |
 | `auth` | 0 `Token`: 32 bytes. 1 `Password`: `user` text, `password` text | |
 | `codecs` | [`Codec`] | 0 is H.264 |
@@ -177,8 +191,10 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 4 | `Cursor` | Optional: `width` u32, `height` u32, `hot_x` u32, `hot_y` u32, `bgra` bytes |
 | 5 | `Clipboard` | text |
 | 6 | `Microphone` | bool, whether a program records. |
-| 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool. |
+| 7 | `Accepts` | `microphone` bool, `printer` bool, `usb` bool, `images` bool, `files` bool, `drops` bool, `camera` bool |
 | 8 | `Warnings` | [`Warning`]: `text` text, `fix` text |
+| 9 | `Notice` | text |
+| 10 | `Camera` | Optional `CameraMode`: `width` u32, `height` u32, `fps` u32 |
 
 ### ClientMsg (client)
 
@@ -195,15 +211,18 @@ Fields are listed in the order they are sent. `[…]` is a list.
 | 8 | `Screens` | [`ScreenMode`] |
 | 9 | `Clipboard` | text |
 | 10 | `MouseMotion` | `dx` i32, `dy` i32. |
-| 11 | `Offer` | `microphone` bool, `printer` bool, `images` bool, `files` bool |
+| 11 | `Offer` | `microphone` bool, `printer` bool, `images` bool, `files` bool, `camera` [`CameraMode`] |
 | 12 | `Touch` | `screen` u8, `finger` u8, `phase` (0 down, 1 move, 2 up, 3 cancel), `x` u16, `y` u16 |
 
-### PrintJob and UsbDevice (first message on their streams)
+### Opening (first message on a stream for devices or files)
 
-| Message | Fields |
-| --- | --- |
-| `PrintJob` (host) | `title` text |
-| `UsbDevice` (client) | `speed` u32, `id` u32, both as in USB/IP: `id` is the bus number shifted left by 16 bits, plus the device number |
+| No. | Message | Fields |
+| --- | --- | --- |
+| 0 | `Print` (host) | `title` text |
+| 1 | `Usb` (client) | `speed` u32, `id` u32, both as in USB/IP: `id` is the bus number shifted left by 16 bits, plus the device number |
+| 2 | `Image` | |
+| 3 | `Files` | `dropped` bool, `list` [`File`]: `path` [text], `size` optional u64 |
+| 4 | `Camera` (client) | `width` u32, `height` u32, `fps` u32 |
 
 ### FrameHeader (host, before each frame)
 

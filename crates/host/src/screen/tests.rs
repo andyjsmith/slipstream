@@ -477,3 +477,22 @@ fn speed_of_a_dragged_window() {
     let n = (frames - 6) as f32;
     println!("update {:.2} prepare {:.2} encode {:.2} ms | {:.1} kB, {:.0} blocks a frame, {moved} moved, {images} images", t[0] / n, t[1] / n, t[2] / n, bytes as f32 / n / 1e3, coded as f32 / n);
 }
+
+#[test]
+fn an_old_picture_does_not_greet_the_next_viewer() {
+    let s = Screen::new(8, 60);
+    s.update(&shot(&vec![9; W * H * 4], W, H, &[]));
+    s.forget();
+    s.attach(1, settings(0, false));
+    std::thread::scope(|scope| {
+        let next = scope.spawn(|| {
+            let mut e = Encoding::new();
+            let w = s.next(&mut e);
+            (seq_of(&w), e.bgra()[0])
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!next.is_finished());
+        s.update(&shot(&vec![5; W * H * 4], W, H, &[]));
+        assert_eq!(next.join().unwrap(), (0, 5));
+    });
+}

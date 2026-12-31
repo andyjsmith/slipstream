@@ -1,7 +1,7 @@
 //! The messages that the tests in `bridge` and `web` compare theirs with, for those speak the protocol on their own.
 //! After a change to the protocol, `UPDATE=1 cargo test -p slip-proto --test vectors` writes them anew.
 
-use slip_proto::{tiles::{self, Move, Tile}, *};
+use slip_proto::{CameraMode, tiles::{self, Move, Tile}, *};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/testdata/vectors.json");
 
@@ -50,8 +50,9 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ("cursorNone", server(ServerMsg::Cursor(None))),
         ("clipboard", server(ServerMsg::Clipboard("héllo".into()))),
         ("warnings", server(ServerMsg::Warnings(vec![Warning { text: "The display is slow.".into(), fix: "qm set 231 --vga virtio".into() }]))),
-        ("accepts", server(ServerMsg::Accepts(Accepts { microphone: true, printer: false, usb: true, images: true, files: false, drops: true }))),
-        ("offer", client(ClientMsg::Offer(Offer { microphone: false, printer: false, images: true, files: false }))),
+        ("accepts", server(ServerMsg::Accepts(Accepts { microphone: true, printer: false, usb: true, images: true, files: false, drops: true, camera: true }))),
+        ("offer", client(ClientMsg::Offer(Offer { microphone: false, printer: false, images: true, files: false, camera: vec![] }))),
+        ("camera", server(ServerMsg::Camera(Some(CameraMode { width: 1280, height: 720, fps: 30 })))),
         ("openImage", encode(&Opening::Image).unwrap()),
         ("openFiles", encode(&Opening::Files(Files { dropped: true, list: vec![
             File { path: vec!["Fotos é".into()], size: None },
@@ -94,5 +95,34 @@ fn the_shared_messages_are_up_to_date() {
         } else {
             assert_eq!(have, hex(&want), "{name}: run this with UPDATE=1, and adapt bridge and web");
         }
+    }
+}
+
+/// Programs that already speak this version keep working with this one. The list is what the first of them sent. Never
+/// change it: a message that does not fit anymore needs another protocol version, and only then a new list.
+#[test]
+fn the_first_messages_of_this_version_are_still_read() {
+    let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/first.json")).unwrap();
+    let first = |name: &str| {
+        let line = file.lines().find(|l| l.trim_start().starts_with(&format!("\"{name}\":"))).unwrap();
+        unhex(line.split('"').nth(3).unwrap())
+    };
+    let version = first("hello")[4];
+    assert_eq!(u32::from(version), PROTOCOL_VERSION, "the version is new: replace tests/first.json with bridge/testdata/vectors.json");
+    fn same<T: serde::Serialize + serde::de::DeserializeOwned>(name: &str, old: &[u8]) {
+        let now = encode(&decode::<T>(&old[4..]).unwrap_or_else(|e| panic!("{name}: {e:#}"))).unwrap();
+        let (kept, added) = now[4..].split_at(old.len() - 4);
+        assert!(kept == &old[4..] && added.iter().all(|b| *b == 0), "{name} is read differently");
+    }
+    same::<ClientHello>("hello", &first("hello"));
+    same::<FrameHeader>("pictureHeader", &first("pictureHeader"));
+    for name in ["welcome", "rejected", "wait", "cursor", "cursorNone", "clipboard", "warnings", "accepts", "camera"] {
+        same::<ServerMsg>(name, &first(name));
+    }
+    for name in ["openImage", "openFiles"] {
+        same::<Opening>(name, &first(name));
+    }
+    for name in ["offer", "mouseMove", "mouseButton", "wheel", "touch", "key", "releaseAll", "ack", "requestKeyframe", "settings", "clientClipboard", "screens"] {
+        same::<ClientMsg>(name, &first(name));
     }
 }

@@ -47,6 +47,7 @@ Avoid `--password` in scripts, because other programs on the computer can read c
 | `--bitrate-mbps N` | Maximum bandwidth. 0 is automatic, 4294967295 is no limit |
 | `--sound true\|false` | Play audio from the host |
 | `--microphone true\|false` | Share the [microphone](/slipstream/viewer/devices/#microphone) |
+| `--camera NAME\|any\|off` | Share the [camera](/slipstream/viewer/devices/#camera) with this name, or the first one with `any` |
 | `--printing off\|printer\|open` | Print documents from the host on the default printer, or open them as PDF. See [Printers](/slipstream/viewer/devices/#printers) |
 | `--usb BUSID` | Attach a [USB device](/slipstream/viewer/devices/#usb-devices), such as `1-4`. Can be repeated |
 | `--size auto\|viewer\|host` | [Desktop size](/slipstream/viewer/settings/#desktop-size): match the window (`viewer`), or keep the desktop's own (`host`) |

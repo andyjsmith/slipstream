@@ -65,6 +65,9 @@ pub trait CaptureSink {
     fn cursor(&mut self, cursor: Option<slip_proto::CursorImage>);
     /// Waits for a moment if the last picture is still waiting for the encoder. Fetching another would be work for nothing.
     fn until_taken(&mut self) {}
+    /// The desktop is no longer shown. The next viewer must not see its last picture.
+    #[cfg(windows)]
+    fn forget(&mut self);
 }
 
 /// An NV12 picture, padded to whole 16x16 macroblocks.

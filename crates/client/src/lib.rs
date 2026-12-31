@@ -1,6 +1,7 @@
 //! Everything a program needs to show a Slipstream desktop, apart from the window itself: connecting and
 //! logging in ([`link`]), decoding ([`decoder`], or [`screen`] for ready pictures) and sound ([`sound`]).
 
+pub mod camera;
 pub mod canvas;
 #[cfg_attr(windows, path = "decoder_windows.rs")]
 pub mod decoder;

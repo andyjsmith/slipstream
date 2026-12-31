@@ -67,8 +67,8 @@ fn news(e: Event) -> Option<News> {
         Event::Accepts(a) => News { flag: a.microphone, number: i64::from(a.images) | i64::from(a.files) << 1 | i64::from(a.drops) << 2, ..new(kind::ACCEPTS) },
         Event::Recording(on) => News { flag: on, ..new(kind::RECORDING) },
         Event::Notice(s) => text(kind::NOTICE, s),
-        // Drawn here; and phones share no USB devices.
-        Event::Cursor(_) | Event::Usb(..) | Event::Warnings(_) => return None,
+        // Drawn here; and phones share no USB devices and no cameras.
+        Event::Cursor(_) | Event::Filming(_) | Event::Usb(..) | Event::Warnings(_) => return None,
     })
 }
 

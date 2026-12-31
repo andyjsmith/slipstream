@@ -1,6 +1,6 @@
 ---
 title: Clipboard, files, and devices
-description: Copy and send files, and use the local microphone, printer, and USB devices on the remote desktop.
+description: Copy and send files, and use the local microphone, camera, printer, and USB devices on the remote desktop.
 ---
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
@@ -32,17 +32,18 @@ In a [Proxmox VM console](/slipstream/host/proxmox/#recommended-vm-settings), th
 
 ## Devices
 
-All of these are off by default. To turn them on, connect to a host and open the settings in the toolbar (**Ctrl+Alt+M**). The options are under **Devices** and **USB**, and are grayed out if the host does not support them:
+All of these are off by default. To turn them on for one connection, open the settings in the toolbar (**Ctrl+Alt+M**). To turn them on for every connection, use the [settings on the connect page](/slipstream/viewer/settings/#your-defaults). The options are under **Devices** and **USB**, and are grayed out if the host does not support them:
 
 | | Linux hosts | Windows hosts | Proxmox VM consoles |
 | --- | --- | --- | --- |
 | Microphone | Yes | Yes, with the driver usbip-win2 | Yes |
+| Camera | Yes, with the kernel module `vhci-hcd` | Yes, with the driver usbip-win2 | Yes |
 | Printers | Yes, with CUPS | No | No |
 | USB devices | Yes, if the administrator allows it | Yes, with the driver usbip-win2 and if the administrator allows it | Yes |
 
 ### Driver for Windows hosts
 
-Windows only accepts new devices from signed drivers. For the microphone and USB devices, Slipstream uses the open source driver [usbip-win2](https://github.com/vadimgrn/usbip-win2), which is signed. To install it, run the host's installer and select **USB and microphone**. This also allows USB devices with the option `--usb`.
+Windows only accepts new devices from signed drivers. For the microphone, camera, and USB devices, Slipstream uses the open source driver [usbip-win2](https://github.com/vadimgrn/usbip-win2), which is signed. To install it, run the host's installer and select **USB, microphone, and camera**. This also allows USB devices with the option `--usb`.
 
 - The computer's own USB devices, such as the mouse and keyboard, may stop for a few seconds during the installation.
 - The driver stays installed if you uninstall Slipstream. Remove **USBip** in the Windows settings.
@@ -63,6 +64,24 @@ The viewer records only while a program on the remote desktop is recording. A re
 
 - **Windows**: allow desktop apps to use the microphone under **Settings → Privacy → Microphone**.
 - **macOS**: the system asks for permission the first time.
+
+## Camera
+
+1. Select your camera under **Camera** in the viewer.
+2. In the remote program, select the camera **Slipstream camera**.
+
+The viewer films only while a program on the remote desktop uses the camera. A red camera in the toolbar shows when it does.
+
+The remote desktop gets a pretend USB camera that shows the picture of yours. This works better over a network than attaching the camera under **USB**, and the camera is only in use while a program films.
+
+- **Picture**: up to 1920×1080 at 30 FPS, depending on your camera. The remote program chooses the size.
+- **Bandwidth**: the pictures are JPEG files, as most cameras make them. 720p usually needs 20 to 60 Mbps. If the network is slower, the camera shows fewer frames.
+- **Viewers**: this works in the viewers for Windows and Linux, but not on macOS, phones, or in the browser.
+- **Windows viewer**: allow desktop apps to use the camera under **Settings → Privacy → Camera**.
+- **Linux host**: the kernel module `vhci-hcd` is included in most distributions. On Ubuntu, it may be in the package `linux-modules-extra-$(uname -r)`, and on Fedora in `kernel-modules-extra`. Restart the service after you install it. To turn cameras off, use `--no-camera`.
+- **Proxmox VM console**: the camera is plugged into the VM as a USB device. Nothing needs to be installed.
+
+If the selected camera is not connected, the viewer shows a message and does not use another one.
 
 ## Printers
 
@@ -93,7 +112,7 @@ sudo systemctl restart slip-host
 
 On Ubuntu, the kernel module may be in the package `linux-modules-extra-$(uname -r)`. Fedora includes it in `kernel-modules-extra`.
 
-**On a Windows host**, select **USB and microphone** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
+**On a Windows host**, select **USB, microphone, and camera** in the installer. If you installed usbip-win2 yourself, add `--usb` to the [service options](/slipstream/host/windows/#change-options).
 
 **On a Windows computer with the viewer**, select **USB passthrough** in the viewer's installer. This installs the open source program [usbipd-win](https://github.com/dorssel/usbipd-win), which stays installed if you uninstall Slipstream. The first time you attach a device, Windows asks for an administrator, and usbipd-win then shares that device. The viewer itself runs without administrator rights.
 
@@ -115,7 +134,7 @@ Then connect with the viewer, open the settings and turn on the device under **U
 
 - Serial adapters, security keys, and similar devices belong to the user who attached them. Disks are handled by the desktop, which may ask for an administrator's password to mount them.
 - Eject a disk on the remote desktop before you turn it off or disconnect, then wait a few seconds. USB/IP resets the device when it is released, and some USB drives lose the last second of writes when that happens.
-- Devices that need constant timing, such as webcams and sound cards, may not work well over slow networks.
+- Devices that need constant timing, such as sound cards, may not work well over slow networks. For webcams, use [Camera](#camera) instead.
 - The macOS viewer does not support USB devices, because there is no USB/IP server for macOS.
 
 :::caution

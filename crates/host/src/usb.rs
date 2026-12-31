@@ -1,21 +1,25 @@
 //! USB devices of the viewer's computer, by way of the Linux kernel's own USB/IP driver. The kernel talks to a socket
 //! that it gets from the system service, as that takes root's rights. The user's host connects its other end to the viewer.
 
-use crate::service::{peer, receive_with_fd, send_with_fd};
+use crate::{service::{is_service, peer, receive_with_fd, send_with_fd}, usb_camera::{self, Camera, Event}};
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::quinn::{RecvStream, SendStream};
-use slip_proto::UsbDevice;
+use slip_proto::{CameraMode, UsbDevice, MAX_CAMERA_MODES, MAX_CAMERA_PICTURE};
 use std::{
     fs,
     io::{Read, Write},
+    net::Shutdown,
     os::{fd::AsRawFd, unix::{fs::{MetadataExt, PermissionsExt}, net::{UnixListener, UnixStream}}},
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 /// Everyone may knock here. The service checks who it is.
 const DOOR: &str = "/run/slipstream/usb";
+const CAMERA_DOOR: &str = "/run/slipstream/camera";
+const STRANGER: &str = "only a user with a Slipstream session may use this";
 const DRIVER: &str = "/sys/devices/platform/vhci_hcd.0";
 
 /// Whether the service takes devices.
@@ -40,7 +44,7 @@ pub async fn serve(device: UsbDevice, mut tx: SendStream, mut rx: RecvStream) ->
 
 fn attach(d: &UsbDevice) -> Result<UnixStream> {
     let mut s = UnixStream::connect(DOOR).context("this host does not take USB devices; the option --usb of its service allows them")?;
-    ensure!(peer(&s) == Some(0), "the system service does not answer");
+    ensure!(is_service(&s), "the system service does not answer");
     let (ours, kernels) = UnixStream::pair()?;
     send_with_fd(&s, &[d.speed.to_le_bytes(), d.id.to_le_bytes()].concat(), kernels.as_raw_fd())?;
     drop(kernels);
@@ -65,22 +69,160 @@ pub fn listen(may: impl Fn(u32) -> bool + Send + 'static) -> Result<()> {
         for mut s in listener.incoming().flatten() {
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
             let done = (|| {
-                let uid = peer(&s).filter(|u| may(*u)).context("only a user with a Slipstream session may use this")?;
+                let uid = peer(&s).filter(|u| may(*u)).context(STRANGER)?;
                 let mut raw = [0u8; 8];
                 let fd = receive_with_fd(&s, &mut raw)?;
                 let word = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().expect("four bytes"));
-                let (speed, id) = (word(0), word(4));
-                // One at a time, so nobody else takes the port meanwhile.
-                let port = free_port(&fs::read_to_string(format!("{DRIVER}/status"))?, speed >= 5).context("too many USB devices")?;
-                fs::write(format!("{DRIVER}/attach"), format!("{port} {} {id} {speed}", fd.as_raw_fd())).context("the kernel refused the device")?;
-                eprintln!("a USB device of the viewer is on port {port} for user {uid}");
-                std::thread::spawn(move || hand_over(port, uid));
-                anyhow::Ok(())
+                plug_in(&fd, &UsbDevice { speed: word(0), id: word(4) }, uid)
             })();
             let _ = s.write_all(done.map_or_else(|e| format!("{e:#}"), |()| "+".into()).as_bytes());
         }
     })?;
     Ok(())
+}
+
+/// Has the kernel attach the device at the other end of this socket, for this user.
+fn plug_in(end: &impl AsRawFd, d: &UsbDevice, uid: u32) -> Result<()> {
+    // One at a time, so nobody else takes the port meanwhile.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let port = free_port(&fs::read_to_string(format!("{DRIVER}/status"))?, d.speed >= 5).context("too many USB devices")?;
+    fs::write(format!("{DRIVER}/attach"), format!("{port} {} {} {}", end.as_raw_fd(), d.id, d.speed)).context("the kernel refused the device")?;
+    eprintln!("a USB device of the viewer is on port {port} for user {uid}");
+    std::thread::spawn(move || hand_over(port, uid));
+    Ok(())
+}
+
+/// Whether the service offers cameras.
+pub fn camera_possible() -> bool {
+    Path::new(CAMERA_DOOR).exists()
+}
+
+/// The user's side of a camera: passes on pictures, and learns when they are wanted. The service plays the device itself,
+/// so that this way leads to a camera only, and not to any other kind of device.
+pub fn camera(c: &Camera, modes: &[CameraMode]) -> Result<()> {
+    let mut s = UnixStream::connect(CAMERA_DOOR).context("the system service offers no camera")?;
+    ensure!(is_service(&s), "the system service does not answer");
+    let (_, events) = c.listen();
+    let words = modes.iter().flat_map(|m| [m.width, m.height, m.fps]).flat_map(u32::to_le_bytes);
+    s.write_all(&[modes.len() as u8].into_iter().chain(words).collect::<Vec<_>>())?;
+    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+    let mut answer = [0u8; 2];
+    s.read_exact(&mut answer).context("the system service gave up")?;
+    if answer[0] != b'+' {
+        let mut why = String::from_utf8_lossy(&answer).into_owned();
+        let _ = s.read_to_string(&mut why);
+        bail!("{why}");
+    }
+    s.set_read_timeout(None)?;
+    let wishes = s.try_clone()?;
+    std::thread::scope(|scope| {
+        let listening = scope.spawn(move || {
+            // The number of the size in which somebody films, or 0
+            for which in wishes.bytes().map_while(Result::ok) {
+                c.set_filming(usize::from(which).checked_sub(1).and_then(|i| modes.get(i)).copied());
+            }
+        });
+        let done = loop {
+            if c.offered() != modes {
+                break Ok(());
+            }
+            if listening.is_finished() {
+                break Err(anyhow::anyhow!("the system service let go of it"));
+            }
+            if let Ok(Event::Picture(m, p)) = events.recv_timeout(Duration::from_millis(250)) {
+                let which = modes.iter().position(|x| *x == m).unwrap_or(0) as u8;
+                if let Err(e) = s.write_all(&(p.len() as u32).to_le_bytes()).and_then(|()| s.write_all(&[which])).and_then(|()| s.write_all(&p)) {
+                    break Err(e.into());
+                }
+            }
+        };
+        let _ = s.shutdown(Shutdown::Both);
+        done
+    })
+}
+
+/// The service's side of cameras.
+pub fn listen_for_cameras(may: impl Fn(u32) -> bool + Send + Sync + 'static) -> Result<()> {
+    // The driver is loaded only once somebody shares a camera.
+    let there = || Command::new("modprobe").args(["--dry-run", "--quiet", "vhci-hcd"]).status().is_ok_and(|s| s.success());
+    let _ = fs::remove_file(CAMERA_DOOR);
+    ensure!(Path::new(DRIVER).exists() || there(), "they need the kernel module vhci-hcd, which is not there");
+    let listener = UnixListener::bind(CAMERA_DOOR)?;
+    fs::set_permissions(CAMERA_DOOR, fs::Permissions::from_mode(0o666))?;
+    std::thread::Builder::new().name("cameras".into()).spawn(move || {
+        let may = Arc::new(may);
+        for s in listener.incoming().flatten() {
+            let may = may.clone();
+            let _ = std::thread::Builder::new().name("camera".into()).spawn(move || {
+                if let Err(e) = play_camera(&s, &*may) {
+                    // Nobody reads this once the camera is there.
+                    let _ = (&s).write_all(format!("{e:#}").as_bytes());
+                }
+                let _ = s.shutdown(Shutdown::Both);
+            });
+        }
+    })?;
+    Ok(())
+}
+
+fn play_camera(mut s: &UnixStream, may: &dyn Fn(u32) -> bool) -> Result<()> {
+    let uid = peer(s).filter(|u| may(*u)).context(STRANGER)?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut count = [0u8; 1];
+    s.read_exact(&mut count)?;
+    ensure!((1..=MAX_CAMERA_MODES).contains(&count[0].into()), "a camera without sizes");
+    let mut raw = vec![0; usize::from(count[0]) * 12];
+    s.read_exact(&mut raw)?;
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("four bytes"));
+    let modes: Vec<_> = raw.chunks(12).map(|m| CameraMode { width: word(&m[..4]), height: word(&m[4..8]), fps: word(&m[8..]) }).collect();
+    let c = Camera::new();
+    c.offer(modes.clone());
+    ensure!(c.offered() == modes, "a camera with strange sizes");
+    let _ = Command::new("modprobe").arg("vhci-hcd").status();
+    let (ours, kernels) = UnixStream::pair()?;
+    plug_in(&kernels, &usb_camera::DEVICE, uid)?;
+    drop(kernels);
+    s.write_all(b"++")?;
+    s.set_read_timeout(None)?;
+    let mut filming = c.filming.subscribe();
+    std::thread::scope(|scope| {
+        let pictures = scope.spawn(|| {
+            let next = || -> Result<()> {
+                let mut head = [0u8; 5];
+                (&*s).read_exact(&mut head)?;
+                let length = word(&head[..4]) as usize;
+                ensure!(length <= MAX_CAMERA_PICTURE, "the picture is too large");
+                let mut p = vec![0; length];
+                (&*s).read_exact(&mut p)?;
+                c.show(*modes.get(usize::from(head[4])).context("no such size")?, p);
+                Ok(())
+            };
+            while next().is_ok() {}
+            c.offer(vec![]);
+        });
+        let wishes = scope.spawn(|| loop {
+            let mode = *filming.borrow_and_update();
+            let which = mode.and_then(|m| modes.iter().position(|x| *x == m)).map_or(0, |i| i as u8 + 1);
+            if (&*s).write_all(&[which]).is_err() {
+                break;
+            }
+            // The runtime is not needed for this.
+            while !filming.has_changed().unwrap_or(false) {
+                if c.offered().is_empty() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let done = ours.try_clone().map_err(anyhow::Error::from).and_then(|from| usb_camera::run(from, &ours, &c, &modes));
+        // The kernel then removes the device, and the threads above end.
+        let _ = ours.shutdown(Shutdown::Both);
+        let _ = s.shutdown(Shutdown::Both);
+        c.offer(vec![]);
+        let _ = (pictures.join(), wishes.join());
+        done
+    })
 }
 
 /// The first port without a device. The driver has separate ones for USB 3.

@@ -53,7 +53,7 @@ See [Compatibility](/slipstream/host/compatibility/) for the tested versions, de
 - Uncompressed audio from the host
 - Shared clipboard for text, images, and files
 - Send files by dropping them on the viewer's window
-- USB and microphone passthrough from the local computer. Windows hosts need an extra driver, which the installer offers
+- USB, microphone, and camera passthrough from the local computer. Windows hosts need an extra driver, which the installer offers
 - Printers of the local computer, on Linux hosts
 - Automatic reconnect
 
@@ -71,4 +71,4 @@ See the [roadmap](/slipstream/project/roadmap/) for the full list.
 
 ## Version compatibility
 
-The host and viewer do not need to be the same release, but they must use the same protocol version. If the versions do not match, the viewer shows both and tells you which side to update.
+The host and viewer do not need to be the same release. Releases after 0.8.0 work together, and a feature is available if both sides have it. If a later release cannot support older ones, the viewer shows both versions and tells you which side to update.

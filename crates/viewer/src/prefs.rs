@@ -20,6 +20,8 @@ pub struct Prefs {
     pub games: bool,
     /// Programs there may record from this computer's microphone.
     pub microphone: bool,
+    /// The camera that programs there may film with, [`slip_client::camera::ANY`], or nothing.
+    pub camera: String,
     /// What happens to documents printed there.
     pub printing: To,
     /// Decode on the GPU if it can.
@@ -28,7 +30,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { settings: Settings::default(), clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, printing: To::Nowhere, hardware: true }
+        Self { settings: Settings::default(), clipboard: true, scale: 0, all_displays: false, skip_displays: vec![], full_screen: false, games: true, microphone: false, camera: String::new(), printing: To::Nowhere, hardware: true }
     }
 }
 
@@ -66,6 +68,7 @@ impl Prefs {
                 "games" => set(&mut p.games, value),
                 "clipboard" => set(&mut p.clipboard, value),
                 "microphone" => set(&mut p.microphone, value),
+                "camera" => p.camera = if value == "off" { String::new() } else { value.into() },
                 "printing" => set(&mut p.printing, value),
                 "hardware_decoding" => set(&mut p.hardware, value),
                 _ => {}
@@ -77,9 +80,9 @@ impl Prefs {
     pub fn text(&self) -> String {
         let s = &self.settings;
         format!(
-            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nsize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\nprinting = {}\nhardware_decoding = {}\n",
+            "mode = {}\nfps = {}\nquality = {}\nbitrate_mbps = {}\nexact = {}\nsound = {}\nsize = {}\nclipboard = {}\nscale = {}\nall_displays = {}\nskip_displays = {}\nfull_screen = {}\ngames = {}\nmicrophone = {}\ncamera = {}\nprinting = {}\nhardware_decoding = {}\n",
             s.mode.name(), s.fps, s.quality, s.bitrate_mbps, s.exact, s.audio, s.fit.name(), self.clipboard, self.scale, self.all_displays, self.skip_displays.join(" "), self.full_screen, self.games,
-            self.microphone, self.printing.name(), self.hardware
+            self.microphone, self.camera, self.printing.name(), self.hardware
         )
     }
 
@@ -100,7 +103,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_bad_lines() {
-        let mut p = Prefs { clipboard: false, games: false, microphone: true, printing: To::Printer, hardware: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
+        let mut p = Prefs { clipboard: false, games: false, microphone: true, camera: "HD Webcam = 2".into(), printing: To::Printer, hardware: false, scale: 150, all_displays: true, skip_displays: vec!["0,0,1920x1080".into(), "-1280,5,1280x1024".into()], ..Default::default() };
         (p.settings.fps, p.settings.quality, p.settings.audio, p.settings.fit) = (144, 90, false, Fit::Viewer);
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("fps = lots\nnonsense\ncolor = red"), Prefs::default());

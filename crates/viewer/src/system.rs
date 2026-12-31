@@ -27,11 +27,12 @@ pub use open_mac::on_open;
 
 #[cfg(windows)]
 mod windows_only {
-    use std::{cell::RefCell, sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed}};
+    use std::{cell::RefCell, collections::HashMap, sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed}};
     use windows::Win32::{
         Foundation::*,
         System::{Console::*, LibraryLoader::GetModuleHandleW, Threading::*},
-        UI::{Input::{KeyboardAndMouse::*, *}, WindowsAndMessaging::*},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        UI::{HiDpi::GetDpiForWindow, Input::{KeyboardAndMouse::*, *}, Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
     };
     use super::{Grab, Taken};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -41,6 +42,65 @@ mod windows_only {
             RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
             _ => None,
         }
+    }
+
+    thread_local!(static BEFORE: RefCell<HashMap<isize, (WINDOWPLACEMENT, u32)>> = RefCell::default());
+
+    /// A window that was minimized while the display's scale changed only learns of it as it comes back, before it has its
+    /// size again. winit works out the new size from the one at that moment, which is none, and the window would be too
+    /// small to be seen. So the size from before is put back, for the new scale.
+    pub fn keep_size(w: &winit::window::Window) {
+        if let Some(h) = handle(w) {
+            // SAFETY: the window is ours and belongs to this thread.
+            unsafe {
+                let _ = SetWindowSubclass(h, Some(scaled), 1, 0);
+            }
+        }
+    }
+
+    unsafe extern "system" fn scaled(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+        let place = || {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(h, &mut p).is_ok().then_some(p)
+        };
+        match msg {
+            // Comes right before the other one, while the size is still known.
+            WM_GETDPISCALEDSIZE => {
+                let hidden = IsIconic(h).as_bool().then(place).flatten().map(|p| (p, GetDpiForWindow(h)));
+                BEFORE.with_borrow_mut(|b| match hidden {
+                    Some(p) => b.insert(h.0 as isize, p),
+                    None => b.remove(&(h.0 as isize)),
+                });
+            }
+            WM_DPICHANGED => {
+                let r = DefSubclassProc(h, msg, wp, lp);
+                let before = BEFORE.with_borrow_mut(|b| b.remove(&(h.0 as isize)));
+                if let (Some((before, old)), Some(mut now)) = (before, place()) {
+                    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(MonitorFromRect(&before.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mut m);
+                    now.rcNormalPosition = rescaled(before.rcNormalPosition, m.rcMonitor, m.rcWork, old as i32, (wp.0 & 0xffff) as i32);
+                    if IsIconic(h).as_bool() {
+                        now.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                    }
+                    let _ = SetWindowPlacement(h, &now);
+                }
+                return r;
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+
+    /// The place of a window at another scale: as large as before for the eye, but not larger than the display. One that
+    /// fills the display goes on doing so.
+    fn rescaled(r: RECT, monitor: RECT, work: RECT, old: i32, new: i32) -> RECT {
+        if r.left <= monitor.left && r.top <= monitor.top && r.right >= monitor.right && r.bottom >= monitor.bottom {
+            return r;
+        }
+        let size = |a: i32, b: i32, most: i32| ((b - a) * new / old.max(1)).min(most);
+        let (w, h) = (size(r.left, r.right, work.right - work.left), size(r.top, r.bottom, work.bottom - work.top));
+        let (x, y) = (r.left.min(work.right - w).max(work.left), r.top.min(work.bottom - h).max(work.top));
+        RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
 
     /// Writes to the terminal this was started from, if any, and asks Windows to run this program promptly even when

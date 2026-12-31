@@ -75,6 +75,9 @@ pub struct Args {
     /// Let programs on the remote desktop record from this computer's microphone
     #[arg(long)]
     microphone: Option<bool>,
+    /// Let programs on the remote desktop film with this camera: its name, "any" for the first one, or "off"
+    #[arg(long, value_name = "NAME")]
+    camera: Option<String>,
     /// What to do with documents printed on the remote desktop: off, printer (this computer's default one), or open
     #[arg(long, value_name = "WHERE")]
     printing: Option<slip_client::print::To>,

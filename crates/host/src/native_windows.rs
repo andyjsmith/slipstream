@@ -143,6 +143,16 @@ pub mod speakers {
         })();
     }
 
+    /// Keeps this output silent if it should be. Volume keys and programs can turn it back on at any time.
+    pub fn stay_silent(volume: &IAudioEndpointVolume) {
+        // SAFETY: COM calls with valid arguments.
+        unsafe {
+            if volume.GetMute().is_ok_and(|m| !m.as_bool()) && silenced().is_some() {
+                let _ = volume.SetMute(true, std::ptr::null());
+            }
+        }
+    }
+
     /// Puts the outputs back as they were. Those of monitors take a moment to return.
     pub fn restore() {
         let Some(all) = silenced().take().or_else(|| Some(left_silent())).filter(|all| !all.is_empty()) else { return };
@@ -221,6 +231,7 @@ fn record(on_samples: &mut impl FnMut(&[i16])) -> Result<()> {
         let (device, name) = default()?;
         speakers::follow();
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let volume: Option<IAudioEndpointVolume> = device.Activate(CLSCTX_ALL, None).ok();
         let frame = CHANNELS as u16 * 2;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -242,6 +253,7 @@ fn record(on_samples: &mut impl FnMut(&[i16])) -> Result<()> {
             let mut checked = Instant::now();
             loop {
                 WaitForSingleObject(ready, 100);
+                volume.iter().for_each(speakers::stay_silent);
                 while capture.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                     capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;

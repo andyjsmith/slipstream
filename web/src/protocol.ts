@@ -3,7 +3,7 @@
 import { Reader, Writer } from './wire.ts'
 
 /** The protocol version spoken here. The bridge has its own (bridge/wire.go), and both must be the same. */
-export const PROTOCOL_VERSION = 11
+export const PROTOCOL_VERSION = 12
 
 /** Why a host closes the connection. */
 export const Close = { done: 0, refused: 1, replaced: 2, error: 3, stopped: 4, notAllowed: 5, version: 6 } as const
@@ -93,8 +93,8 @@ export function encode(m: ClientMessage, prefix: number[] = []): Uint8Array<Arra
       w.uint(9).text(m.text)
       break
     case 'offer':
-      // No microphone, and no printer.
-      w.uint(11).bool(false).bool(false).bool(m.images).bool(m.files)
+      // No microphone, no printer, and no camera.
+      w.uint(11).bool(false).bool(false).bool(m.images).bool(m.files).uint(0)
       break
     case 'settings': {
       const s = m.settings

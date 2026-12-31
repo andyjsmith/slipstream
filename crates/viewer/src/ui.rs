@@ -33,8 +33,9 @@ pub enum Act {
     Forget(String),
     /// Choose a connection file.
     Open,
-    /// Save to the open file, or to one that is still to be chosen.
+    /// Save the settings to the open file, or as those that every connection starts with.
     Save,
+    /// Save the connection to a file that is still to be chosen.
     SaveAs,
     /// Back to the person's own settings.
     CloseFile,
@@ -42,6 +43,8 @@ pub enum Act {
     ListUsb,
     /// Attach these USB devices, and no others.
     Usb,
+    /// Look for cameras.
+    ListCameras,
     /// Choose files to send.
     SendFiles,
     StopTransfer(u64),
@@ -78,7 +81,10 @@ pub struct View {
 
 pub struct Screen {
     pub page: Page,
+    /// The settings of this connection, or of the next one.
     pub prefs: Prefs,
+    /// Those that every connection without a file starts with.
+    pub own: Prefs,
     pub hosts: Hosts,
     pub address: String,
     pub user: String,
@@ -107,6 +113,10 @@ pub struct Screen {
     pub reading: bool,
     /// A program there records from the microphone.
     pub recording: bool,
+    /// And one films with the camera.
+    pub filming: bool,
+    /// The cameras here. None while nobody has looked.
+    pub cameras: Option<Vec<String>>,
     /// USB devices that can be attached, or why there are none. None while nobody has looked.
     pub usb: Option<Result<Vec<Local>, String>>,
     /// The buses of those that are attached, or about to be.
@@ -299,11 +309,11 @@ impl Screen {
     pub fn new(prefs: Prefs, hosts: Hosts) -> Self {
         let last = hosts.0.first().cloned();
         let mut s = Self {
-            page: Page::Connect, prefs,
+            page: Page::Connect, own: prefs.clone(), prefs,
             address: last.as_ref().map(|h| h.address.clone()).unwrap_or_default(),
             user: last.map(|h| h.user).unwrap_or_default(),
             hosts, password: String::new(), saved: Saved::load(), save: false, file: None, file_shares: vec![], error: None, info: None, speed: String::new(), hardware: None,
-            settings: false, tab: Tab::Display, advanced: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, usb: None, attached: vec![], notice: None, transfers: vec![], dragging: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
+            settings: false, tab: Tab::Display, advanced: false, accepts: Accepts::default(), warnings: vec![], reading: false, recording: false, filming: false, cameras: None, usb: None, attached: vec![], notice: None, transfers: vec![], dragging: false, bar: false, pinned: false, focus: true, areas: vec![], top: 0.0,
         };
         s.save = s.is_saved();
         s
@@ -338,6 +348,10 @@ impl Screen {
         let mut acts = vec![];
         self.areas.clear();
         self.top = 0.0;
+        if !self.settings {
+            // They are looked for again the next time.
+            self.cameras = None;
+        }
         // The desktop stays visible behind questions about it.
         if self.info.is_some() {
             self.bar(ui, view, &mut acts);
@@ -353,6 +367,7 @@ impl Screen {
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         match &mut self.page {
             Page::Desktop => {}
+            Page::Connect if self.settings => self.own_settings(&ctx, view, escape, &mut acts),
             Page::Connect => self.connect_page(&ctx, first, enter, &mut acts),
             Page::Busy(what) => card(&ctx, "busy", 340.0, |ui| {
                 ui.horizontal(|ui| {
@@ -506,6 +521,9 @@ impl Screen {
                 if ui.add_enabled(!self.address.trim().is_empty(), egui::Button::new("Save connection...")).on_hover_text(FILE).clicked() {
                     acts.push(Act::SaveAs);
                 }
+                if ui.button("Settings...").on_hover_text("What every connection starts with").clicked() {
+                    self.settings = true;
+                }
             });
             if !self.hosts.0.is_empty() {
                 ui.add_space(4.0);
@@ -533,6 +551,26 @@ impl Screen {
                     self.focus = true;
                 }
             }
+        });
+    }
+
+    /// The settings without a desktop.
+    fn own_settings(&mut self, ctx: &Context, view: &View, escape: bool, acts: &mut Vec<Act>) {
+        card(ctx, "own settings", 380.0, |ui| {
+            title(ui, "Settings");
+            let about = match self.file_name() {
+                Some(name) => format!("For connections with {name}"),
+                None => "Every connection starts with these. Changes that you make while connected last until you disconnect.".into(),
+            };
+            ui.label(RichText::new(about).size(12.0).color(DIM));
+            ui.add_space(4.0);
+            self.settings_page(ui, view, acts);
+            buttons(ui, |ui| {
+                // A list that is open closes first.
+                if ui.add(primary("Done")).clicked() || escape && !egui::Popup::is_any_open(ui.ctx()) {
+                    (self.settings, self.focus) = (false, true);
+                }
+            });
         });
     }
 
@@ -635,6 +673,9 @@ impl Screen {
             if self.recording {
                 ui.label(RichText::new("🎤").size(15.0).color(BAD)).on_hover_text("A program on the remote desktop is recording from your microphone");
             }
+            if self.filming {
+                ui.label(RichText::new("📷").size(15.0).color(BAD)).on_hover_text("A program on the remote desktop is filming with your camera");
+            }
             if view.full && tool(ui, "🗕", false, "Minimize") {
                 acts.push(Act::Minimize);
             }
@@ -668,8 +709,14 @@ impl Screen {
             0 => "USB".into(),
             n => format!("USB ({n})"),
         };
-        ui.columns(3, |ui| {
-            for (ui, (tab, name)) in ui.iter_mut().zip([(Tab::Display, "Display"), (Tab::Devices, "Devices"), (Tab::Usb, &usb)]) {
+        let all = [(Tab::Display, "Display"), (Tab::Devices, "Devices"), (Tab::Usb, &usb)];
+        // USB devices are attached to a desktop, and not a setting.
+        let all = if self.info.is_some() { &all[..] } else { &all[..2] };
+        if all.iter().all(|t| t.0 != self.tab) {
+            self.tab = Tab::Display;
+        }
+        ui.columns(all.len(), |ui| {
+            for (ui, &(tab, name)) in ui.iter_mut().zip(all) {
                 let on = self.tab == tab;
                 let text = RichText::new(name).color(if on { TEXT } else { DIM });
                 let r = ui.add_sized(vec2(ui.available_width(), 26.0), egui::Button::new(if on { text.strong() } else { text }).frame_when_inactive(false));
@@ -694,6 +741,14 @@ impl Screen {
             let changed = *kept != self.prefs;
             line(ui, &format!("Settings of {name}"), "", |ui| {
                 if ui.add_enabled(changed, egui::Button::new("Save changes")).on_hover_text("Save these settings to the connection file").clicked() {
+                    acts.push(Act::Save);
+                }
+            });
+        } else if self.info.is_some() {
+            ui.separator();
+            let changed = self.own != self.prefs;
+            line(ui, "Only for this connection", "Changes last until you disconnect", |ui| {
+                if ui.add_enabled(changed, egui::Button::new("Always use these")).on_hover_text("Start every connection with these settings").clicked() {
                     acts.push(Act::Save);
                 }
             });
@@ -782,7 +837,9 @@ impl Screen {
 impl Screen {
     /// The part of the settings about sound, input, and this computer's devices.
     fn devices(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let can = self.accepts;
+        // Hosts differ, so without one there is everything to choose from.
+        let there = self.info.is_some();
+        let can = if there { self.accepts } else { Accepts { microphone: true, printer: true, camera: true, ..Default::default() } };
         const NO: &str = "This host does not support it";
         line(ui, "Sound", "", |ui| switch(ui, &mut self.prefs.settings.audio, "Sound"));
         ui.add_enabled_ui(can.microphone, |ui| {
@@ -790,6 +847,7 @@ impl Screen {
                 switch(ui, &mut self.prefs.microphone, "Microphone").on_disabled_hover_text(NO)
             });
         });
+        self.camera(ui, can.camera, acts);
         let about = "Text, images, and files of up to 512 MB together. They are sent as soon as they are copied";
         line(ui, "Clipboard", about, |ui| switch(ui, &mut self.prefs.clipboard, "Clipboard"));
         let about = "When a program there hides the pointer, a click locks the mouse. Ctrl+Alt+G locks and frees it at any time";
@@ -802,11 +860,47 @@ impl Screen {
                 To::Viewer => "Open as PDF",
             }.into());
         });
+        if !there {
+            return;
+        }
         ui.add_enabled_ui(can.drops, |ui| {
             line(ui, "Files", "They go to the Downloads folder there. You can also drop files on the desktop", |ui| {
                 if ui.button("Send files...").on_disabled_hover_text(NO).clicked() {
                     acts.push(Act::SendFiles);
                 }
+            });
+        });
+    }
+
+    fn camera(&mut self, ui: &mut Ui, can: bool, acts: &mut Vec<Act>) {
+        use slip_client::camera::{ANY, POSSIBLE};
+        if self.cameras.is_none() && POSSIBLE {
+            acts.push(Act::ListCameras);
+            self.cameras = Some(vec![]);
+        }
+        let all = self.cameras.as_deref().unwrap_or_default();
+        let name = |n: &str| match n {
+            "" => "Off".to_string(),
+            ANY => "On".into(),
+            n if all.iter().any(|c| c == n) => n.into(),
+            n => format!("{n} (not found)"),
+        };
+        ui.add_enabled_ui(can && POSSIBLE, |ui| {
+            let about = match (POSSIBLE, can) {
+                (false, _) => "This does not work on this system yet",
+                (_, false) => "This host does not support it",
+                _ => "Programs on the remote desktop can film with it. A red camera in the bar shows when one does",
+            };
+            line(ui, "Camera", about, |ui| {
+                let now = &mut self.prefs.camera;
+                ComboBox::from_id_salt("camera").width(160.0).truncate().selected_text(name(now)).show_ui(ui, |ui| {
+                    let any = (now.as_str() == ANY).then_some(ANY);
+                    for c in [""].into_iter().chain(any).chain(all.iter().map(String::as_str)) {
+                        if ui.selectable_label(now.as_str() == c, name(c)).clicked() {
+                            *now = c.into();
+                        }
+                    }
+                });
             });
         });
     }

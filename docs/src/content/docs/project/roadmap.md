@@ -11,9 +11,8 @@ In approximate order of priority:
   - Support for Wayland desktops other than GNOME and KDE.
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
 - **Display scaling**: labwc, Budgie, and COSMIC.
-- **Devices**: pen pressure. Printers on Windows hosts.
+- **Devices**: pen pressure. Printers on Windows hosts. Cameras of Macs and phones.
 - **Video**: GPU encoding on Windows with AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
-- **Version compatibility**: support connections between different protocol versions. Planned before version 1.0.
 - **Phones and tablets**: decode video on the graphics processor on Android, type characters outside the US layout, use several monitors, and lock the mouse in games.
 - **Code signing** for Windows, macOS, and iOS, and a fixed key for Android.
 - **Proxmox**: folders and copied files, printers, live migration, and VirGL displays.
@@ -33,7 +32,7 @@ In approximate order of priority:
 - The macOS viewer, which has only been built, not used
 - Existing local sessions with physical monitors and GPUs
 - Hardware video decoding on Linux
-- USB webcams and other devices that record, printing on macOS, and the microphone on macOS
+- The camera with real webcams of different makers, USB devices that record, printing on macOS, and the microphone on macOS
 - Different keyboard layouts on the host and viewer
 - Windows hosts with physical monitors. Turning them on and locking Windows has only been tested in a VM
 - Proxmox clusters and Proxmox VE 8

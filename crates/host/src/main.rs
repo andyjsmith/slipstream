@@ -23,8 +23,10 @@ mod still;
 mod transfers;
 #[cfg_attr(windows, path = "usb_windows.rs")]
 mod usb;
+mod usb_camera;
 #[cfg(any(windows, test))]
 mod usb_microphone;
+mod usb_wire;
 #[cfg(target_os = "linux")]
 mod usbredir;
 use share::{Sink, Sinks};
@@ -55,6 +57,9 @@ pub struct Args {
     /// Do not offer viewers' microphones to programs
     #[arg(long)]
     no_microphone: bool,
+    /// Do not offer viewers' cameras to programs
+    #[arg(long)]
+    no_camera: bool,
     /// Do not offer viewers' printers to programs
     #[cfg(target_os = "linux")]
     #[arg(long)]
@@ -218,7 +223,7 @@ impl Args {
         all.extend(self.threads.map(|t| format!("--threads={t}")));
         all.extend(clap::ValueEnum::to_possible_value(&self.encoder).map(|e| format!("--encoder={}", e.get_name())));
         let flags = [(self.fixed_size, "--fixed-size"), (self.no_audio, "--no-audio"), (self.no_clipboard, "--no-clipboard"), (self.no_files, "--no-files"), (self.stats, "--stats"),
-            (self.no_microphone, "--no-microphone"), (self.no_printer, "--no-printer"), (self.no_usb, "--no-usb")];
+            (self.no_microphone, "--no-microphone"), (self.no_camera, "--no-camera"), (self.no_printer, "--no-printer"), (self.no_usb, "--no-usb")];
         all.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
         all
     }

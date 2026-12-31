@@ -1,6 +1,6 @@
 //! The connection: reaching the host, logging in, and connecting again whenever the line breaks.
 
-use crate::{hosts::{self, Hosts}, microphone, print, sound, transfers::{self, Give}, usb};
+use crate::{camera::{self, Camera}, hosts::{self, Hosts}, microphone, print, sound, transfers::{self, Give}, usb};
 use anyhow::{bail, ensure, Context, Result};
 use slip_net::{Frame, quinn::{Connection, ConnectionError, RecvStream, SendStream}, write_msg, Client, Dialed, OtherVersion, PairingKey, Refused, WrongHost};
 use slip_proto::{Accepts, Auth, ClientHello, ClientMsg, CursorImage, RejectKind, ScreenMode, Offer, Opening, PrintJob, ServerMsg, Settings, StreamInfo, TouchPhase, Warning, MAX_DOCUMENT, MAX_SCREENS};
@@ -71,6 +71,8 @@ pub enum Event {
     Warnings(Vec<Warning>),
     /// A program there started or stopped to record from the microphone.
     Recording(bool),
+    /// A program there started or stopped to film with the camera.
+    Filming(bool),
     /// Something about a device went wrong, or a document arrived.
     Notice(String),
     /// A USB device is attached to the remote computer now, or no longer. With a reason if that was not asked for.
@@ -111,6 +113,9 @@ impl std::fmt::Debug for Answer {
 pub struct Offers {
     /// Checked for every bit of sound, so that nothing is heard once it is off, whatever the host says.
     pub microphone: Arc<AtomicBool>,
+    /// Which camera to share, or nothing. Then the one that was found for it, which is checked for every picture.
+    camera_name: Mutex<String>,
+    camera: Arc<Mutex<Option<Camera>>>,
     /// Images and files copied there come here, which is where the clipboard takes more than text.
     pub copies: AtomicBool,
     printing: Mutex<print::To>,
@@ -125,6 +130,15 @@ impl Offers {
         self.copies.store(copies, Relaxed);
         *lock(&self.printing) = printing;
         self.changed.notify_one();
+    }
+    /// Shares the camera with this name, [`camera::ANY`], or none if it is empty.
+    pub fn set_camera(&self, name: &str) {
+        let mut now = lock(&self.camera_name);
+        if *now != name {
+            *now = name.into();
+            *lock(&self.camera) = None;
+            self.changed.notify_one();
+        }
     }
     /// Attaches these to the remote computer, and takes all others back.
     pub fn set_usb(&self, devices: Vec<String>) {
@@ -403,15 +417,17 @@ impl Run {
                 }
             }
         };
-        let recording = Mutex::new(None);
+        let (recording, filming) = (Mutex::new(None), Mutex::new(None));
+        let (complain, mut complaints) = unbounded_channel();
         let accepts = Mutex::new(Accepts::default());
         let messages = async {
-            while let Ok(Some(msg)) = slip_net::read_msg::<ServerMsg>(&mut client.control).await {
+            while let Ok(Some(msg)) = slip_net::read_known::<ServerMsg>(&mut client.control).await {
                 match msg {
                     ServerMsg::Cursor(c) => emit(Event::Cursor(c)),
                     ServerMsg::Clipboard(t) if shared.clipboard.load(Relaxed) => emit(Event::Clipboard(t)),
                     ServerMsg::Accepts(a) => {
                         *lock(&accepts) = a;
+                        shared.offers.changed.notify_one();
                         emit(Event::Accepts(a));
                     }
                     ServerMsg::Notice(text) => emit(Event::Notice(text)),
@@ -421,12 +437,26 @@ impl Run {
                         *lock(&recording) = on.then(|| microphone::start(conn.clone(), shared.offers.microphone.clone()));
                         emit(Event::Recording(on));
                     }
+                    ServerMsg::Camera(mode) => {
+                        // Two at once could not use the same camera.
+                        *lock(&filming) = None;
+                        let camera = lock(&shared.offers.camera).clone();
+                        let complain = complain.clone();
+                        let new = mode.zip(camera).map(|(m, c)| camera::start(conn.clone(), c, m, shared.offers.camera.clone(), move |why| drop(complain.send(why))));
+                        emit(Event::Filming(new.is_some()));
+                        *lock(&filming) = new;
+                    }
                     _ => {}
                 }
             }
         };
         let offers = async {
-            offer(&conn, &shared.offers, feedback_of(shared), emit).await;
+            offer(&conn, &shared.offers, &accepts, feedback_of(shared), emit).await;
+        };
+        let troubles = async {
+            while let Some(why) = complaints.recv().await {
+                emit(Event::Notice(why));
+            }
         };
         let (jobs, mut waiting) = unbounded_channel();
         let (arrivals, arriving) = unbounded_channel();
@@ -457,7 +487,7 @@ impl Run {
             }
         };
         let all = async {
-            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, openings, exchange, documents, send_all(&conn, input), send_all(&conn, feedback))
+            tokio::join!(pictures, messages, sound.feed(&conn), timing, offers, troubles, openings, exchange, documents, send_all(&conn, input), send_all(&conn, feedback))
         };
         let why = tokio::select! {
             why = conn.closed() => why,
@@ -475,15 +505,36 @@ fn feedback_of(shared: &Shared) -> Option<UnboundedSender<ClientMsg>> {
 }
 
 /// Tells the host what it may use, and attaches USB devices, now and whenever that changes.
-async fn offer(conn: &Connection, offers: &Offers, tell: Option<UnboundedSender<ClientMsg>>, emit: &Emit) {
+async fn offer(conn: &Connection, offers: &Offers, accepts: &Mutex<Accepts>, tell: Option<UnboundedSender<ClientMsg>>, emit: &Emit) {
     let mut told = Offer::default();
+    let mut looked = String::new();
+    *lock(&offers.camera) = None;
     let mut attached: std::collections::HashMap<String, oneshot::Sender<()>> = Default::default();
     let (gone_tx, mut gone) = unbounded_channel::<(String, String)>();
     loop {
+        let name = if lock(accepts).camera { lock(&offers.camera_name).clone() } else { String::new() };
+        if name != looked {
+            looked = name.clone();
+            let found = if name.is_empty() {
+                None
+            } else {
+                // This can take a moment.
+                let found = tokio::task::spawn_blocking(move || Camera::find(&name)).await;
+                found.map_err(anyhow::Error::from).flatten().inspect_err(|e| emit(Event::Notice(format!("Cannot use the camera {looked}: {e:#}")))).ok()
+            };
+            let wish = lock(&offers.camera_name);
+            if *wish != looked && !looked.is_empty() {
+                // Another one is wanted by now.
+                offers.changed.notify_one();
+            } else {
+                *lock(&offers.camera) = found;
+            }
+        }
         let copies = offers.copies.load(Relaxed);
-        let now = Offer { microphone: offers.microphone.load(Relaxed), printer: offers.printing() != print::To::Nowhere, images: copies, files: copies };
+        let camera = lock(&offers.camera).as_ref().map(Camera::modes).unwrap_or_default();
+        let now = Offer { microphone: offers.microphone.load(Relaxed), printer: offers.printing() != print::To::Nowhere, images: copies, files: copies, camera };
         if now != told {
-            told = now;
+            told = now.clone();
             if let Some(t) = &tell {
                 let _ = t.send(ClientMsg::Offer(now));
             }

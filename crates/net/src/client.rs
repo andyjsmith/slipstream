@@ -1,4 +1,4 @@
-use crate::{framing::{read_msg, write_msg}, identity::fingerprint, Frame, PairingKey};
+use crate::{framing::{read_known, read_msg, write_msg}, identity::fingerprint, Frame, PairingKey};
 use anyhow::{bail, ensure, Context, Result};
 use quinn::{crypto::rustls::QuicClientConfig, Connection, ConnectionError, Endpoint, RecvStream};
 use slip_proto::{
@@ -181,7 +181,7 @@ impl Dialed {
             let (mut tx, mut control) = self.conn.open_bi().await?;
             write_msg(&mut tx, &hello).await?;
             let next = loop {
-                match read_msg(&mut control).await?.context("host closed the connection")? {
+                match read_known(&mut control).await?.context("host closed the connection")? {
                     ServerMsg::Welcome(info) => return Ok(Client { conn: self.conn, info, control, _endpoint: self.endpoint, _control_tx: tx }),
                     ServerMsg::Rejected { kind, why } => return Err(Refused { kind, why }.into()),
                     ServerMsg::Wait(what) => wait(&what),

@@ -7,7 +7,18 @@ description: Viewer settings, bandwidth options, and multi-monitor use.
 
 The toolbar shows the host's name and connection statistics. It has buttons for Ctrl+Alt+Del, settings, multiple monitors (if you have more than one), full screen, and disconnect. In full screen, move the mouse to the top edge to show the toolbar. Select the pin to keep it visible.
 
-The settings have three tabs: **Display**, **Devices**, and **USB**. Changes apply immediately. Settings are saved and used for all hosts. To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
+The settings have three tabs: **Display**, **Devices**, and **USB**. Changes apply immediately, and only to this connection. When you disconnect, your defaults are back.
+
+## Your defaults
+
+Every connection starts with your defaults. For example, you can always share the microphone, or always resize the desktop to the window, even if the computer has a real monitor.
+
+- **On the connect page**, select **Settings...** and change what you want. Changes are saved immediately.
+- **While connected**, select **Always use these** at the bottom of the settings to save the current settings as your defaults.
+
+To use different settings for a host, save them to a [connection file](/slipstream/viewer/connecting/#connection-files).
+
+## All settings
 
 | Setting | Description | Default |
 | --- | --- | --- |
@@ -20,10 +31,10 @@ The settings have three tabs: **Display**, **Devices**, and **USB**. Changes app
 | **Quality**, under **Advanced** | Video quality from 1 to 100. Applies to moving content | 75 |
 | **Bandwidth**, under **Advanced** | See [Bandwidth](#bandwidth) | Automatic |
 | **Sharpen still areas**, under **Advanced** | Sends lossless pixels for areas that stopped changing | On |
-| **Sound** | Plays audio from the host | On |
+| **Sound** | Plays audio from the host. The volume keys then change only the volume of your own computer | On |
 | **Clipboard** | Shares copied text, images, and files in both directions. See [Copy and paste](/slipstream/viewer/devices/#copy-and-paste) | On |
 | **Lock mouse in games** | See [Games](/slipstream/viewer/keys-and-mouse/#games) | On |
-| **Microphone**, **Print here**, **USB** | See [Devices](/slipstream/viewer/devices/#devices). Grayed out if the host does not support them | Off |
+| **Microphone**, **Camera**, **Print here**, **USB** | See [Devices](/slipstream/viewer/devices/#devices). Grayed out if the host does not support them | Off |
 
 :::note
 The toolbar shows 0 FPS when nothing on the desktop is changing. This is normal.

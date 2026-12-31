@@ -99,7 +99,7 @@ viewer.focus()
 - **Reconnecting.** The viewer does not reconnect. If `lost` is true in the `closed` event, create a new `Viewer` to try again.
 - **Settings.** `setVideo` and `setAudio` change the frame rate, quality, bandwidth, performance mode (`mode`: `'speed'`, `'lowCpu'`, `'lowBandwidth'`), desktop size (`size`: `'auto'`, `'viewer'`, or `'host'`), and volume while connected. By default, the frame rate follows the user's screen.
 
-Printing, USB devices, the microphone, and multiple screens are not supported.
+Printing, USB devices, the microphone, the camera, and multiple screens are not supported.
 
 ### Bundlers
 

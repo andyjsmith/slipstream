@@ -3415,6 +3415,7 @@ dependencies = [
  "anyhow",
  "cc",
  "cpal",
+ "jpeg-encoder",
  "pkg-config",
  "slip-net",
  "slip-proto",
@@ -3519,6 +3520,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jpeg-encoder",
  "slip-client",
  "slip-net",
  "slip-proto",

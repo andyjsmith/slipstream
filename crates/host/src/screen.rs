@@ -324,6 +324,14 @@ impl Screen {
         }
     }
 
+    /// The desktop is no longer shown, so its last picture must not greet the next viewer. That one waits for a new picture.
+    #[cfg(any(windows, test))]
+    pub fn forget(&self) {
+        let mut g = self.lock();
+        let s = &mut *g;
+        (s.bgra, s.blocks, s.width, s.height, s.any_changed, s.updates) = (vec![], vec![], 0, 0, false, 0);
+    }
+
     /// Waits until the encoder has taken the last picture, but not for long. Until then, another one would be work for nothing.
     pub fn until_taken(&self) {
         let _ = self.taken.wait_timeout_while(self.lock(), Duration::from_millis(50), |s| s.any_changed);

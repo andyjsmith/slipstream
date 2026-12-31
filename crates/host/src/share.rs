@@ -1,6 +1,7 @@
 use crate::{
     desktop::{self, Desktop, Rate, ScreenMode},
     devices::Microphone,
+    usb_camera::Camera,
     codec::{CaptureSink, Captured, Encoder, GpuEncoder, EncoderSettings, Gpu, Limit},
     native::{self, monotonic_us},
     still::Still,
@@ -9,8 +10,9 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use slip_clipboard::Copied;
-use slip_net::{quinn::{Connection, ConnectionError}, transfer::{self, Shelf}, Identity};
+use slip_net::{quinn::{Connection, ConnectionError, RecvStream, SendStream}, transfer::{self, Shelf}, Identity};
 use slip_proto::{
+    CameraMode,
     audio, tiles::{Packer, Tile}, Auth, ClientMsg, Codec, CursorImage, Fit, FrameHeader, Mode, Offer, Opening, RejectKind, ServerMsg, Settings, StreamInfo, Warning, MAX_SCREENS,
 };
 use std::{
@@ -50,6 +52,10 @@ impl CaptureSink for Sink {
     }
     fn until_taken(&mut self) {
         self.all.screens[self.index].until_taken();
+    }
+    #[cfg(windows)]
+    fn forget(&mut self) {
+        self.all.screens[self.index].forget();
     }
     fn cursor(&mut self, c: Option<CursorImage>) {
         // A screen the pointer has left reports it as hidden.
@@ -141,6 +147,7 @@ pub struct Host {
     warnings: Arc<watch::Sender<Vec<Warning>>>,
     cursor: watch::Receiver<Shape>,
     microphone: Arc<Microphone>,
+    camera: Arc<Camera>,
     /// When each screen last had something to send.
     busy: [AtomicU64; MAX_SCREENS],
     args: Args,
@@ -171,7 +178,7 @@ impl Host {
     /// The connection of the viewer that is there now, and its devices.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn printer(&self) -> Option<(Connection, Offer)> {
-        self.viewer().as_ref().map(|v| (v.conn.clone(), v.offer))
+        self.viewer().as_ref().map(|v| (v.conn.clone(), v.offer.clone()))
     }
 
     fn fps(&self, s: &Settings) -> u32 {
@@ -475,6 +482,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
         warnings,
         cursor,
         microphone: Arc::new(Microphone::new()),
+        camera: Arc::new(Camera::new()),
         busy: Default::default(),
         args,
     });
@@ -508,6 +516,20 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
             if let Err(e) = m.run() {
                 eprintln!("no microphone: {e:#}");
             }
+        })?;
+    }
+
+    if !host.args.no_camera {
+        let (c, machine, rt) = (host.camera.clone(), host.args.is_machine(), tokio::runtime::Handle::current());
+        std::thread::Builder::new().name("camera".into()).spawn(move || {
+            c.run(|c, modes| {
+                #[cfg(target_os = "linux")]
+                if machine {
+                    return rt.block_on(crate::desktop::qemu::camera(c, modes));
+                }
+                let _ = (&rt, machine);
+                crate::usb::camera(c, modes)
+            })
         })?;
     }
 
@@ -1007,12 +1029,14 @@ fn accepts(args: &Args) -> slip_proto::Accepts {
     return slip_proto::Accepts {
         microphone: !args.no_microphone && (!args.is_machine() || crate::desktop::qemu::RECORDS.load(Relaxed)),
         printer: args.inner.is_some() && !args.no_printer && !args.is_machine() && crate::printer::possible(),
+        camera: !args.no_camera && if machine { crate::desktop::qemu::USB.get().is_some() } else { crate::usb::camera_possible() },
         usb: if machine { !args.no_usb && crate::desktop::qemu::USB.get().is_some() } else { crate::usb::possible() },
         ..more
     };
     #[cfg(windows)]
     return slip_proto::Accepts {
         microphone: !args.no_microphone && crate::usb::possible(),
+        camera: !args.no_camera && crate::usb::possible(),
         usb: args.usb && crate::usb::possible(),
         ..more
     };
@@ -1052,7 +1076,7 @@ async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
             continue;
         }
         let Ok(Some(what)) = slip_net::read_msg::<Opening>(&mut rx).await else { continue };
-        let copied = !matches!(&what, Opening::Usb(_) | Opening::Files(slip_proto::Files { dropped: true, .. }));
+        let copied = !matches!(&what, Opening::Usb(_) | Opening::Camera(_) | Opening::Files(slip_proto::Files { dropped: true, .. }));
         let host = host.clone();
         let task = tokio::spawn(async move {
             let done = match what {
@@ -1061,6 +1085,8 @@ async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
                     return crate::desktop::qemu::usb(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}"))
                 }
                 Opening::Usb(d) if accepts(&host.args).usb => return crate::usb::serve(d, tx, rx).await.unwrap_or_else(|e| eprintln!("a USB device was not attached, or is gone: {e:#}")),
+                // An error means that the viewer stopped, or is gone.
+                Opening::Camera(mode) => return film(mode, &mut tx, &mut rx, &host, viewer).await.unwrap_or_default(),
                 Opening::Usb(_) => Err(anyhow::anyhow!("this host does not take USB devices; the option --usb of its service allows them")),
                 Opening::Image if accepts(&host.args).images => transfer::receive_image(&mut rx).await.map(|png| host.paste(Copied::Image(png.into()))),
                 Opening::Files(f) if f.dropped && accepts(&host.args).drops => transfers::receive_dropped(&mut rx, f).await,
@@ -1078,6 +1104,22 @@ async fn attached(conn: &Connection, host: &Arc<Host>, viewer: u64) {
     drop(copying);
 }
 
+/// Takes in what the viewer's camera films, until a program here stops filming or wants another size.
+async fn film(mode: CameraMode, tx: &mut SendStream, rx: &mut RecvStream, host: &Host, viewer: u64) -> Result<()> {
+    while host.conn(viewer).is_some() && *host.camera.filming.borrow() == Some(mode) {
+        let mut length = [0u8; 4];
+        rx.read_exact(&mut length).await?;
+        let length = u32::from_le_bytes(length) as usize;
+        anyhow::ensure!(length <= slip_proto::MAX_CAMERA_PICTURE, "the picture is too large");
+        let mut picture = vec![0; length];
+        rx.read_exact(&mut picture).await?;
+        host.camera.show(mode, picture);
+        // The viewer has only a few on the way at a time, so that a slow network makes them fewer and not late.
+        tx.write_all(&[1]).await?;
+    }
+    Ok(())
+}
+
 async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let slip_net::Accepted { conn, mut control, hello } = accepted;
     let from = conn.remote_address();
@@ -1090,6 +1132,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
         }
     }
     host.microphone.offer(false);
+    host.camera.offer(vec![]);
     // Whatever the previous viewer held down must not stay stuck.
     host.send_input(ClientMsg::ReleaseAll);
     host.request_mode(viewer, Some(hello.screens), &hello.settings);
@@ -1101,6 +1144,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
     let mut recording = host.microphone.recording.subscribe();
     // It may have begun with the viewer before.
     recording.mark_changed();
+    let mut filming = host.camera.filming.subscribe();
     let (notices_tx, mut notices) = mpsc::unbounded_channel();
     let shapes = async {
         let mut giving: Option<Copying> = None;
@@ -1123,7 +1167,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     let new = copied.borrow_and_update().clone();
                     // Whatever was on its way is old now.
                     drop(giving.take());
-                    let offer = host.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.offer).unwrap_or_default();
+                    let offer = host.viewer().as_ref().filter(|v| v.id == viewer).map(|v| v.offer.clone()).unwrap_or_default();
                     match new {
                         Some(Copied::Text(text)) => slip_net::write_msg(&mut control, &ServerMsg::Clipboard(text)).await?,
                         Some(c) => giving = Some(Copying::start(&conn, c, offer, &host.args, notices_tx.clone())),
@@ -1141,6 +1185,11 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                     recording.mark_unchanged();
                     slip_net::write_msg(&mut control, &ServerMsg::Microphone(host.microphone.in_use())).await?;
                 }
+                r = filming.changed() => {
+                    r?;
+                    let mode = *filming.borrow_and_update();
+                    slip_net::write_msg(&mut control, &ServerMsg::Camera(mode)).await?;
+                }
             }
         }
         #[allow(unreachable_code)]
@@ -1151,7 +1200,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
         while let Ok(mut rx) = conn.accept_uni().await {
             let (host, settings) = (host.clone(), settings.clone());
             tokio::spawn(async move {
-                while let Ok(Some(msg)) = slip_net::read_msg::<ClientMsg>(&mut rx).await {
+                while let Ok(Some(msg)) = slip_net::read_known::<ClientMsg>(&mut rx).await {
                     match msg {
                         ClientMsg::Ack { screen, seq } => {
                             if let Some(s) = host.screens.get(usize::from(screen)) {
@@ -1182,8 +1231,9 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
                         ClientMsg::Clipboard(_) => {}
                         ClientMsg::Offer(o) => {
                             if let Some(v) = host.viewer().as_mut().filter(|v| v.id == viewer) {
-                                v.offer = o;
                                 host.microphone.offer(o.microphone);
+                                host.camera.offer(if accepts(&host.args).camera { o.camera.clone() } else { vec![] });
+                                v.offer = o;
                             }
                         }
                         // A viewer that was replaced has no say anymore.
@@ -1216,6 +1266,7 @@ async fn serve(accepted: slip_net::Accepted, host: &Arc<Host>) -> Result<()> {
         *current = None;
         host.left.store(matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(_))), Relaxed);
         host.microphone.offer(false);
+        host.camera.offer(vec![]);
         host.send_input(ClientMsg::ReleaseAll);
     }
     drop(current);
