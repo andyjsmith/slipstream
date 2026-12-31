@@ -22,7 +22,7 @@ The installer is not signed yet. If Windows shows a warning, select **More info*
 Run the installer as administrator with `/S`. Use `/D` to set the install folder, and `/USB` to include USB and microphone passthrough.
 
 ```bat
-slip-host-0.7.0-setup.exe /S
+slip-host-0.8.0-setup.exe /S
 ```
 
 ## Session sharing
