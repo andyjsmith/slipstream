@@ -134,6 +134,14 @@ pub fn set_up(exe: &Path) -> Result<()> {
     ensure!(started, "launchd did not start the host");
     // Only here, where somebody is looking, and once.
     // SAFETY: no preconditions.
+    let missing = unsafe { slip_mac_missing(0) };
+    for (bit, what) in [(1, "ScreenCapture"), (2, "Accessibility")] {
+        if missing & bit != 0 {
+            // An entry of an older build may be left, which looks as if it was allowed.
+            let _ = Command::new("/usr/bin/tccutil").args(["reset", what, "io.github.andyjsmith.slipstream.host"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+    // SAFETY: no preconditions.
     unsafe { slip_mac_missing(1) };
     let text = format!(
         "Connect to {} with the name and password of your account on this Mac. It starts whenever you log in.\n\n\

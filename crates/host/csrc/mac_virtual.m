@@ -150,6 +150,49 @@ static int arranged(const struct slip_mac_wish *want, int n)
 	return 1;
 }
 
+/* How the computer's own displays were before there were any of ours. */
+static struct { CGDirectDisplayID id; CGDisplayModeRef mode; } was[16];
+
+static void remember(void)
+{
+	CGDirectDisplayID real[16];
+	int n = own(real);
+	for (int i = 0; i < 16; i++) {
+		CGDisplayModeRelease(was[i].mode);
+		was[i].id = i < n ? real[i] : 0;
+		was[i].mode = i < n ? CGDisplayCopyDisplayMode(real[i]) : NULL;
+	}
+}
+
+static int is_back(int i)
+{
+	CGDisplayModeRef m = CGDisplayCopyDisplayMode(was[i].id);
+	/* One that is gone needs nothing. */
+	int same = !m || (CGDisplayModeGetWidth(m) == CGDisplayModeGetWidth(was[i].mode) && CGDisplayModeGetPixelWidth(m) == CGDisplayModeGetPixelWidth(was[i].mode) &&
+			  CGDisplayModeGetHeight(m) == CGDisplayModeGetHeight(was[i].mode));
+	CGDisplayModeRelease(m);
+	return same;
+}
+
+/* macOS leaves them in the size that fitted ours best. */
+static void bring_back(void)
+{
+	for (int tries = 0, good = 0; tries < 100 && good < 15; tries++) {
+		CGDisplayConfigRef change;
+		int wrong = 0;
+		for (int i = 0; i < 16; i++)
+			wrong += was[i].mode && !is_back(i);
+		good = wrong ? 0 : good + 1;
+		if (wrong && !CGBeginDisplayConfiguration(&change)) {
+			for (int i = 0; i < 16; i++)
+				if (was[i].mode && !is_back(i))
+					CGConfigureDisplayWithDisplayMode(change, was[i].id, was[i].mode, NULL);
+			CGCompleteDisplayConfiguration(change, kCGConfigureForAppOnly);
+		}
+		pause_ms(wrong ? 200 : 20);
+	}
+}
+
 static int set(const struct slip_mac_wish *want, int n, double hz)
 {
 	if (!slip_mac_has_virtual() || n < 1 || n > MOST)
@@ -157,6 +200,8 @@ static int set(const struct slip_mac_wish *want, int n, double hz)
 	/* While the Mac's display sleeps, macOS says yes to a new arrangement and does nothing. */
 	for (int i = 0; CGDisplayIsAsleep(CGMainDisplayID()) && i < 250; i++)
 		pause_ms(20);
+	if (!count)
+		remember();
 	while (count > n)
 		ours[--count] = nil;
 	while (count < n) {
@@ -215,8 +260,10 @@ static void end(void)
 			for (int k = 0; k < n; k++)
 				left += now[i] == before[k];
 	}
-	if (n)
+	if (n) {
+		bring_back();
 		CGDisplayRestoreColorSyncSettings();
+	}
 }
 
 void slip_mac_virtual_end(void) { slip_mac_on_main(^{ end(); }); }
