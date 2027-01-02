@@ -320,6 +320,8 @@ async fn welcome(incoming: slip_net::quinn::Incoming, addr: SocketAddr, sessions
                 prepare(&dir, 0, 0)?;
                 let log = std::fs::File::create(dir.join("log"))?;
                 let mut c = Command::new(std::env::current_exe()?);
+                // It will have no folder to keep them in.
+                c.env("MESA_SHADER_CACHE_DISABLE", "true");
                 c.arg("--qemu").arg(&socket).arg("--inner").arg(dir.join("host")).args(more);
                 Ok(c.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?)
             }
@@ -456,12 +458,21 @@ pub fn is_in_charge(name: &str) -> bool {
     u.uid == 0 || many > 0 && libvirt.is_some_and(|g| all[..many as usize].contains(&g))
 }
 
-/// Gives up root's rights for good. What reads a virtual machine's picture needs none.
+/// Gives up root's rights for good. What reads a virtual machine's picture needs none, only the right to compute on graphics
+/// cards, which encode it.
 pub fn become_nobody() -> Result<()> {
-    // SAFETY: plain system calls, which apply to all threads.
-    let ok = unsafe { libc::geteuid() != 0 || libc::setgroups(0, std::ptr::null()) == 0 && libc::setgid(65534) == 0 && libc::setuid(65534) == 0 };
+    let groups = graphics("renderD");
+    // SAFETY: plain system calls, which apply to all threads, and a list that is as long as stated.
+    let ok = unsafe { libc::geteuid() != 0 || libc::setgroups(groups.len(), groups.as_ptr()) == 0 && libc::setgid(65534) == 0 && libc::setuid(65534) == 0 };
     ensure!(ok, "cannot give up root's rights: {}", std::io::Error::last_os_error());
     Ok(())
+}
+
+/// The groups that may use graphics devices whose names start like this.
+fn graphics(name: &str) -> Vec<libc::gid_t> {
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter(|d| d.file_name().to_string_lossy().starts_with(name));
+    let devices = devices.filter_map(|d| std::fs::metadata(d.path()).ok());
+    devices.filter(|m| !m.is_dir() && m.mode() & 0o060 == 0o060 && m.gid() != 0).map(|m| m.gid()).collect()
 }
 
 /// The user's groups, and those that may use the graphics devices. Whoever sits at the computer gets that right too.
@@ -474,8 +485,7 @@ fn groups(user: &CStr, gid: u32) -> Vec<libc::gid_t> {
         all[0] = gid;
     }
     all.truncate(n as usize);
-    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter_map(|d| std::fs::metadata(d.path()).ok());
-    all.extend(devices.filter(|m| !m.is_dir() && m.mode() & 0o060 == 0o060 && m.gid() != 0).map(|m| m.gid()));
+    all.extend(graphics(""));
     all.sort_unstable();
     all.dedup();
     all

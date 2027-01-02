@@ -78,3 +78,13 @@ int slip_gpu_upload(struct slip_gpu *, int slot, const uint8_t *y, const uint8_t
 int slip_gpu_encode(struct slip_gpu *, int slot, int force_keyframe, const uint8_t **out, int *is_keyframe);
 int slip_gpu_limit(struct slip_gpu *, int max_kbps, int buffer_kbit);
 void slip_gpu_free(struct slip_gpu *);
+
+/* OpenGL on a graphics card, to read pictures that another process drew there. Everything must be called on one thread. why is as above. */
+struct slip_gl;
+struct slip_gl *slip_gl_new(const char *path, char *why);
+/* Replaces the picture. The files still belong to the caller. Returns 0 if that worked. */
+int slip_gl_import(struct slip_gl *, int width, int height, uint32_t fourcc, uint64_t modifier, int planes, const int *fds,
+		   const uint32_t *offsets, const uint32_t *strides, char *why);
+/* Copies a part of it as it is now, in the order of its rows in memory. Returns 0 if that worked. */
+int slip_gl_read(struct slip_gl *, int x, int y, int w, int h, uint8_t *bgra, int stride);
+void slip_gl_free(struct slip_gl *);

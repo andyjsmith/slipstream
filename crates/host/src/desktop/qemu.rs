@@ -6,7 +6,7 @@
 //! Sound needs these as well, and a sound card with audiodev=slipaudio. Without it, leave out the audiodev above.
 //!   -audiodev dbus,id=slipaudio,out.frequency=48000
 
-use super::{agent::{greeting, Agent, AGENT}, one_screen, Desktop, ScreenMode};
+use super::{agent::{greeting, Agent, AGENT}, gl::{Job, Reader, Scanout}, one_screen, Desktop, ScreenMode};
 use crate::{
     codec::{CaptureSink, Captured, Rect},
     native::monotonic_us,
@@ -70,7 +70,18 @@ pub async fn open(control: &Path, wait: bool, agent: bool, clipboard: bool) -> R
 
     let canvas = Arc::new(Canvas::default());
     let (on, end) = (canvas.clone(), canvas.clone());
+    let mut reader = None;
     let draw = move |m: &Message| {
+        if let Some(job) = drawn(m)? {
+            // Few machines have such a graphics card.
+            if reader.is_none() && matches!(job, Job::Show(_)) {
+                reader = Some(Reader::start(on.clone())?);
+            }
+            if let Some(r) = &reader {
+                r.run(job);
+            }
+            return Ok(None);
+        }
         let r = on.lock().message(m);
         on.wake.notify_all();
         r.map(|()| None)
@@ -698,7 +709,7 @@ async fn listen(
                 let (interface, member) = (h.interface().map(|i| i.as_str()), h.member().map(|m| m.as_str()));
                 if interface == Some(PROPERTIES) {
                     // The only question there is: what else this side understands.
-                    let more = vec!["org.qemu.Display1.Listener.Unix.Map"];
+                    let more = vec!["org.qemu.Display1.Listener.Unix.Map", "org.qemu.Display1.Listener.Unix.ScanoutDMABUF2"];
                     match member {
                         Some("GetAll") => bus.reply(&h, &(HashMap::from([("Interfaces", Variant::from(more))]),)).await?,
                         _ => bus.reply(&h, &(Variant::from(more),)).await?,
@@ -728,12 +739,36 @@ async fn listen(
     Ok(())
 }
 
+/// What a message says about pictures on the graphics card. QEMU sends either only those or none.
+fn drawn(m: &Message) -> Result<Option<Job>> {
+    let (h, body) = (m.header(), m.body());
+    Ok(Some(match h.member().map_or("", |m| m.as_str()) {
+        "ScanoutDMABUF" => {
+            let (fd, w, h, stride, fourcc, modifier, y0_top): (wire::OwnedFd, u32, u32, u32, u32, u64, bool) = body.deserialize()?;
+            Job::Show(Scanout { planes: vec![(fd.into(), 0, stride)], fourcc, modifier, backing: (w, h), at: (0, 0), size: (w, h), y0_top })
+        }
+        "ScanoutDMABUF2" => {
+            type Parts = (Vec<wire::OwnedFd>, u32, u32, u32, u32, Vec<u32>, Vec<u32>, u32, u32, u32, u32, u64, bool);
+            let (fds, x, y, w, h, offsets, strides, planes, fourcc, bw, bh, modifier, y0_top): Parts = body.deserialize()?;
+            ensure!([fds.len(), offsets.len(), strides.len()].iter().all(|n| *n == planes as usize), "bad number of planes");
+            let planes = fds.into_iter().zip(offsets).zip(strides).map(|((fd, offset), stride)| (fd.into(), offset, stride)).collect();
+            Job::Show(Scanout { planes, fourcc, modifier, backing: (bw, bh), at: (x, y), size: (w, h), y0_top })
+        }
+        "UpdateDMABUF" => {
+            let (x, y, w, h) = body.deserialize()?;
+            Job::Update(x, y, w, h)
+        }
+        "Disable" => Job::Forget,
+        _ => return Ok(None),
+    }))
+}
+
 /// The picture as far as it is known, and what changed since it was last passed on.
 #[derive(Default)]
-struct Picture {
-    width: usize,
-    height: usize,
-    bgra: Vec<u8>,
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub bgra: Vec<u8>,
     /// Pictures QEMU shares instead of sending them.
     shared: Option<Shared>,
     changed: Vec<Rect>,
@@ -742,14 +777,13 @@ struct Picture {
     cursor: Option<CursorImage>,
     hidden: bool,
     cursor_changed: bool,
-    told: bool,
     ended: Option<anyhow::Error>,
 }
 
 #[derive(Default)]
-struct Canvas {
+pub struct Canvas {
     picture: Mutex<Picture>,
-    wake: Condvar,
+    pub wake: Condvar,
 }
 
 /// Memory of QEMU's that holds a whole picture.
@@ -810,7 +844,7 @@ fn copy(from: &[u8], from_stride: usize, format: u32, to: &mut [u8], to_stride: 
 }
 
 impl Picture {
-    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         ensure!((1..=16384).contains(&width) && (1..=16384).contains(&height), "bad size");
         let (w, h) = (width as usize, height as usize);
         if (self.width, self.height) != (w, h) {
@@ -820,7 +854,7 @@ impl Picture {
         Ok(())
     }
 
-    fn changed(&mut self, r: Rect) {
+    pub fn changed(&mut self, r: Rect) {
         if self.changed.is_empty() {
             self.since_us = monotonic_us();
         }
@@ -835,7 +869,7 @@ impl Picture {
     }
 
     /// The part of an area that is on the screen.
-    fn clip(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Rect> {
+    pub fn clip(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Rect> {
         let (x0, y0) = (x.max(0), y.max(0));
         let (x1, y1) = (x.saturating_add(w).min(self.width as i32), y.saturating_add(h).min(self.height as i32));
         (x0 < x1 && y0 < y1).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
@@ -899,11 +933,6 @@ impl Picture {
                 self.cursor = Some(CursorImage { width: w as u32, height: h as u32, hot_x: hot(hot_x, w), hot_y: hot(hot_y, h), bgra });
                 self.cursor_changed = true;
             }
-            "ScanoutDMABUF" | "ScanoutDMABUF2" => {
-                if !std::mem::replace(&mut self.told, true) {
-                    eprintln!("this virtual machine draws with OpenGL, whose pictures cannot be shared yet: choose the virtio graphics card without GL");
-                }
-            }
             _ => {}
         }
         Ok(())
@@ -911,7 +940,7 @@ impl Picture {
 }
 
 impl Canvas {
-    fn lock(&self) -> MutexGuard<'_, Picture> {
+    pub fn lock(&self) -> MutexGuard<'_, Picture> {
         self.picture.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

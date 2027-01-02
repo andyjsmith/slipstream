@@ -3,7 +3,7 @@ title: Proxmox
 description: Connect to VM consoles through a Proxmox VE node.
 ---
 
-On a Proxmox VE node, Slipstream can share the console of any VM. It works from the boot menu on, with any guest operating system, and needs no software or network in the VM. The Proxmox web console continues to work.
+On a Proxmox VE node, Slipstream can share the console of any VM. It works from the boot menu on, with any guest operating system, and needs no software or network in the VM. The Proxmox web console continues to work, except with [VirGL](#virgl).
 
 ## Set up
 
@@ -53,7 +53,7 @@ Each VM accepts one viewer at a time. A new viewer replaces the current one.
 | --- | --- | --- |
 | VirtIO-GPU (`virtio`) | The VM's [refresh rate](#frame-rate-on-linux), often 60 or 75 Hz. At most about 60 FPS with [Windows](#windows-vms) | Yes, with a guest driver. See [Windows VMs](#windows-vms) |
 | Standard VGA, SPICE (`qxl`), and other types | 33 FPS | No |
-| VirGL (`virtio-gl`) | Not supported | Not supported |
+| [VirGL](#virgl) | The VM's refresh rate, often 60 or 75 Hz | Yes, on Linux |
 
 This command changes the display to VirtIO-GPU and enables Slipstream:
 
@@ -64,12 +64,37 @@ slip-proxmox on --virtio 101
 - **Clipboard and files**: requires VirtIO-GPU or a SPICE display, and the SPICE agent in the VM. That is `spice-vdagent` on Linux, which many distributions install by default, and the [SPICE guest tools](https://www.spice-space.org/download.html) on Windows. Text and images are shared, and files can be [dropped on the viewer](/slipstream/viewer/devices/#send-files). On Linux, the agent uses the X11 clipboard, so what is copied in Wayland applications may not be shared.
 - **SPICE viewers and noVNC** cannot use the agent while a Slipstream viewer is connected. They get it back about 30 seconds after the viewer disconnects.
 - **Audio and microphone**: `slip-proxmox on` adds a sound card for both. Use `--no-sound` to skip it. The [microphone](/slipstream/viewer/devices/#microphone) is off until the user shares it in the viewer.
-- **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing.
+- **CPU usage**: the node encodes the video, only while a viewer is connected and the screen is changing. It uses its [GPU](/slipstream/host/performance/#hosts-with-a-gpu) if it has one with a suitable driver.
 - **Mouse**: keep Proxmox's USB tablet on. Proxmox leaves it out with SPICE displays. Slipstream then adds one while it is in use.
 
 :::caution[Changing the display later]
 If you change the display with `qm set` or in the web interface, run `slip-proxmox on 101` again. With `clipboard=vnc`, the mouse otherwise does not work in SPICE viewers. After changing from `clipboard=vnc` to a display such as Standard VGA, the VM otherwise does not start.
 :::
+
+### VirGL
+
+With VirGL, a Linux VM draws on the node's GPU, and the VM's CPUs have much less to do. The GPU also stays available to the node and to other VMs. To use it, run this on the node, then shut down the VM and start it again:
+
+```bash
+slip-proxmox on --virgl 101
+```
+
+**The Proxmox web console does not work for this VM anymore.** QEMU can share pictures from the GPU with one display only. `slip-proxmox off 101` restores the previous display and the web console, from the next start on.
+
+- **Display setting**: Proxmox shows the display as `none`, because `slip-proxmox` adds the graphics card through `args`. Proxmox's own *VirGL GPU* setting does not work with Slipstream.
+- **SPICE**: the VM must not have SPICE audio, SPICE USB ports, or SPICE options in `args`. The command names them if there are any.
+- **Packages**: the node needs `libegl1` and `libgl1`, which the package recommends.
+- **Windows**: there is no VirGL driver for Windows.
+- **Live migration** and snapshots with RAM are not possible while VirGL is on.
+
+These results are for a full-screen animation at 1080p and 60 FPS, in Ubuntu 26.04 with 4 CPUs on a node with a Radeon RX Vega 56:
+
+| Display | FPS | CPU usage of the VM |
+| --- | --- | --- |
+| VirtIO-GPU | 60 | 177 to 208 % of a core |
+| VirGL | 60 | 19 % of a core |
+
+Copying a picture from the GPU took 1.2 ms. Only AMD was tested.
 
 ### Frame rate on Linux
 
@@ -140,7 +165,9 @@ QEMU's D-Bus display lets another program on the same computer access a VM's scr
 -display dbus,p2p=yes,audiodev=slipaudio -audiodev dbus,id=slipaudio,…
 ```
 
-`slip-host` runs as a service on the node. For each login, it checks the user's permission through the Proxmox API, then connects to the VM through its control socket in `/run/qemu-server`. While a viewer is connected, it also takes over the serial port of the VM's SPICE agent.
+With VirGL, QEMU passes each picture on as a DMA-BUF. `slip-host` copies the changed area from the GPU with EGL. Proxmox always adds a VNC display, with which QEMU would not start in this mode, unless the VM has no display. This is why the graphics card is in `args`.
+
+`slip-host` runs as a service on the node. For each login, it checks the user's permission through the Proxmox API, then connects to the VM through its control socket in `/run/qemu-server`. While a viewer is connected, it also takes over the serial port of the VM's SPICE agent. Once connected, the process that reads and encodes the screen gives up root's rights and keeps only access to the GPU.
 
 ## Package
 

@@ -15,7 +15,7 @@ In approximate order of priority:
 - **Video**: GPU encoding on Windows with AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Phones and tablets**: decode video on the graphics processor on Android, type characters outside the US layout, use several monitors, and lock the mouse in games.
 - **Code signing** for Windows, macOS, and iOS, and a fixed key for Android.
-- **Proxmox**: folders and copied files, printers, live migration, and VirGL displays.
+- **Proxmox**: folders and copied files, printers, and live migration. With VirGL, encoding pictures without copying them from the GPU.
 
 ## Known performance issues
 

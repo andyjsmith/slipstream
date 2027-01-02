@@ -33,7 +33,7 @@ If the host has a GPU, the desktop uses it for rendering, and Slipstream uses it
 
 On Linux, `vainfo` lists what the driver supports. It needs an `EncSlice` or `EncSliceLP` entry for `VAProfileH264High`. Install the driver if it is missing:
 
-- **Debian and Ubuntu**: `va-driver-all`, which the host's package recommends.
+- **Debian and Ubuntu**: `va-driver-all`, which the packages for Linux hosts and [Proxmox nodes](/slipstream/host/proxmox/) recommend.
 - **Fedora with an Intel GPU**: `intel-media-driver` from [RPM Fusion](https://rpmfusion.org/), if `libva-intel-media-driver` has no H.264.
 - **Fedora with an AMD GPU**: `mesa-va-drivers-freeworld` from RPM Fusion. Fedora's own driver has no H.264.
 

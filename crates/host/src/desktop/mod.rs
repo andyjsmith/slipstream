@@ -17,6 +17,8 @@ mod kde;
 #[cfg(target_os = "linux")]
 mod kde_cast;
 #[cfg(target_os = "linux")]
+mod gl;
+#[cfg(target_os = "linux")]
 pub mod qemu;
 #[cfg(any(target_os = "linux", test))]
 mod touch;

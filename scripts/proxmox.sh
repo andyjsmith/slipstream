@@ -13,7 +13,7 @@ fi
 
 usage() {
     cat <<EOF
-${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--virtio] [--no-sound] VMID...
+${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--virtio | --virgl] [--no-sound] VMID...
        slip-proxmox ${cyan}off${plain} VMID...
        slip-proxmox ${cyan}check${plain} VMID...
        slip-proxmox ${cyan}tune${plain} VMID...
@@ -21,7 +21,8 @@ ${bold}Usage:${plain} slip-proxmox ${cyan}on${plain} [--virtio] [--no-sound] VMI
 
 ${cyan}on${plain}      adds a second display to each machine, next to Proxmox's own console, which keeps working. It takes effect
         the next time the machine is started, not merely restarted from inside. ${cyan}--virtio${plain} also changes its display
-        to VirtIO-GPU, which is the fastest. Windows needs its driver.
+        to VirtIO-GPU, which is the fastest. Windows needs its driver. ${cyan}--virgl${plain} lets a Linux machine draw on the node's
+        graphics card. Proxmox's own console then does not work for it, until this is turned off.
 ${cyan}off${plain}     takes it away again.
 ${cyan}check${plain}   looks for settings that make a machine slow or awkward, and changes nothing.
 ${cyan}tune${plain}    changes two settings inside running Windows machines, through the QEMU guest agent. The mouse pointer is then
@@ -41,16 +42,54 @@ fail() {
 }
 
 display='-display dbus,p2p=yes'
-sound=',audiodev=slipaudio -audiodev dbus,id=slipaudio,out.frequency=48000 -device ich9-intel-hda,id=slipsound -device hda-duplex,audiodev=slipaudio'
+card='-audiodev dbus,id=slipaudio,out.frequency=48000 -device ich9-intel-hda,id=slipsound -device hda-duplex,audiodev=slipaudio'
+sound=",audiodev=slipaudio $card"
 
 # With Proxmox's setting for the clipboard, QEMU hands the mouse to the agent in the machine too. The agent ignores what
 # comes from SPICE viewers, because QEMU does not say which screen that is for. So the mouse stays with the tablet.
 mouse=' -set chardev.vdagent.mouse=off'
 
+# QEMU can share pictures from the graphics card with one display only, and does not start if there is another, such as the
+# one of Proxmox's console. Proxmox leaves that out if the machine has no display. So it gets its card from us, in the same
+# place. The first argument does nothing. Its name keeps the display that the machine had before.
+virgl_mark='-chardev null,id=slipwas.'
+virgl_end='-display dbus,p2p=yes,gl=on'
+virgl() {
+    local id=$1 was=$2 bus='pci.0,addr=0x2' memory='' kept
+    [[ $(qm config "$id" | sed -n 's/^machine: //p') != *q35* ]] || bus='pcie.0,addr=0x1'
+    [[ ! $was =~ memory=([0-9]+) ]] || memory=",max_hostmem=$((BASH_REMATCH[1] * 1048576))"
+    kept=${was//,/.}
+    echo "$virgl_mark${kept//=/_} -machine graphics=on -device virtio-vga-gl,id=vga$memory,bus=$bus" \
+        "-device virtio-serial,id=spice,bus=pci.0,addr=0x9 -chardev qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off" \
+        "-device virtserialport,chardev=vdagent,name=com.redhat.spice.0 $virgl_end"
+}
+has_virgl() { [[ $(qm config "$1" | sed -n 's/^args: //p') == *"$virgl_mark"* ]]; }
+
+# The display that the machine had before. Empty if that was Proxmox's default.
+display_before() {
+    local was
+    was=$(qm config "$1" | sed -n "s/^args: .*$virgl_mark\([^ ]*\) .*/\1/p")
+    was=${was//./,}
+    echo "${was//_/=}"
+}
+# What in a machine needs a SPICE display. With that and without the display, QEMU does not start.
+spice_uses() {
+    local config found=''
+    config=$(qm config "$1")
+    [[ $2 != *spice* ]] || found='args'
+    found+=$(sed -n -E 's/^(usb[0-9]+): .*spice.*/ \1/p; s/^(audio[0-9]+): .*/ \1/p' <<<"$(grep -v '^audio.*driver=none' <<<"$config")" | tr -d '\n')
+    echo "$found" | xargs -r
+}
+set_display() { if [ -n "$2" ]; then qm set "$1" --vga "$2"; else qm set "$1" --delete vga; fi > /dev/null; }
+
 # The machine's own extra arguments, without ours.
 others() {
     local args
     args=$(qm config "$1" | sed -n 's/^args: //p')
+    if [[ $args == *"$virgl_mark"* ]]; then
+        args=$(sed -E "s/$virgl_mark.*$virgl_end(,audiodev=slipaudio)?//" <<<"$args")
+        args=${args//"$card"/}
+    fi
     args=${args//"$mouse"/}
     args=${args//"$display$sound"/}
     args=${args//"$display"/}
@@ -88,8 +127,12 @@ check() {
     setting() { sed -n "s/^$1: //p" <<<"$config"; }
     vga=$(setting vga) cpu=$(setting cpu) found=0
     [ -n "$for_viewer" ] || heading "$id" "$(setting name)"
-    case $vga in
+    local own=
+    [[ $(setting args) != *"$virgl_mark"* ]] || own=1
+    case $own$vga in
     virtio | virtio,* | type=virtio | type=virtio,*) ;;
+    1none | 1type=none) ;;
+    1*) tell Warning "The machine will not start, because its display was changed since VirGL was turned on. To use the new one:" "slip-proxmox on $id" ;;
     *) tell Warning "The display '${vga:-default}' shows at most 33 pictures per second and does not follow the viewer's window. VirtIO-GPU does better. Windows needs its driver." "slip-proxmox on --virtio $id" ;;
     esac
     case ${cpu#cputype=} in
@@ -97,7 +140,14 @@ check() {
     esac
     # The rest is no news to viewers, or takes a program in the machine to find out.
     [ -z "$for_viewer" ] || return 0
-    if [[ $(setting args) == *"$display"* ]]; then
+    if [ -n "$own" ]; then
+        local q35='' ours=''
+        [[ $(setting machine) != *q35* ]] || q35=1
+        [[ $(setting args) != *pcie.0,addr=0x1* ]] || ours=1
+        [ "$q35" = "$ours" ] || tell Warning "The machine will not start, because its type was changed since VirGL was turned on. To correct this:" "slip-proxmox on $id"
+        [[ $(setting ostype) != win* ]] || tell Warning "Windows has no driver for VirGL." "slip-proxmox on --virtio $id"
+        [ -n "$(ls /dev/dri/renderD* 2>/dev/null)" ] || tell Warning "The machine will not start, because this node has no graphics card that VirGL can use." "slip-proxmox off $id"
+    elif [[ $(setting args) == *"$display"* ]]; then
         local fixed=
         [[ " $(setting args)" != *"$mouse"* ]] || fixed=1
         if [[ $vga == *clipboard=vnc* ]] && [ -z "$fixed" ]; then
@@ -182,11 +232,12 @@ action=${1:-}
 command -v qm > /dev/null || fail "This is not a Proxmox node."
 case $action in
 on)
-    virtio='' wanted=$sound
+    virtio='' virgl='' wanted=$sound
     while [[ ${1:-} == --* ]]; do
         case $1 in
         --no-sound) wanted= ;;
-        --virtio) virtio=1 ;;
+        --virtio) virtio=1 virgl='' ;;
+        --virgl) virgl=1 virtio='' ;;
         *) usage 1 ;;
         esac
         shift
@@ -194,18 +245,35 @@ on)
     [ $# -gt 0 ] || usage 1
     for id; do
         vga=$(qm config "$id" | sed -n 's/^vga: //p')
-        case $vga in *virtio-gl*) fail "Machine $id has the display VirGL GPU, whose pictures cannot be shared. VirtIO-GPU works." ;; esac
         old=$(others "$id")
-        # If it is one already, its other settings stay.
-        if [ -n "$virtio" ] && [[ ! $vga =~ ^(type=)?virtio ]]; then
-            vga=virtio
-            qm set "$id" --vga "$vga" > /dev/null
+        # Once it has that, it stays so, unless somebody chose another display.
+        before=$vga gl=$virgl
+        if has_virgl "$id"; then
+            [[ ! $vga =~ ^(type=)?none$ ]] || { before=$(display_before "$id"); [ -n "$virtio" ] || gl=1; }
+        elif [ -z "$virtio$gl" ] && [[ $vga == *virtio-gl* ]]; then
+            fail "Machine $id has the display VirGL GPU, which QEMU cannot share with Proxmox's own console at the same time. 'slip-proxmox on --virgl $id' shows it in Slipstream only. 'slip-proxmox on --virtio $id' keeps both, without the graphics card."
         fi
-        ours=$display$wanted
-        [[ $vga != *clipboard=vnc* ]] || ours+=$mouse
+        if [ -n "$gl" ]; then
+            [[ $(qm config "$id" | sed -n 's/^arch: //p') != aarch64 ]] || fail "VirGL works on x86 machines only."
+            [ -n "$(ls /dev/dri/renderD* 2>/dev/null)" ] || fail "This node has no graphics card that VirGL can use."
+            [[ $(ldconfig -p) == *libEGL.so.1* && $(ldconfig -p) == *libGL.so.1* ]] || fail "VirGL needs two packages: apt install libegl1 libgl1"
+            needs=$(spice_uses "$id" "$old")
+            [ -z "$needs" ] || fail "Machine $id has settings for SPICE, which cannot run next to VirGL: $needs. Remove them first, or use 'slip-proxmox on --virtio $id'."
+            # First, before other devices can take its place. The sound card takes what they leave.
+            ours="$(virgl "$id" "$before")${wanted:+,audiodev=slipaudio}${old:+ $old}${wanted:+ $card}"
+            old=
+            [[ $vga =~ ^(type=)?none$ ]] || qm set "$id" --vga none > /dev/null
+        else
+            # If it is one already, its other settings stay.
+            [ -z "$virtio" ] || [[ $before =~ ^(type=)?virtio(,|$) ]] || before=virtio
+            [ "$before" = "$vga" ] || set_display "$id" "$before"
+            ours=$display$wanted
+            [[ $before != *clipboard=vnc* ]] || ours+=$mouse
+        fi
         qm set "$id" --args "${old:+$old }$ours" > /dev/null
         check "$id"
         good "Slipstream is on."
+        [ -z "$gl" ] || echo "  Proxmox's own console does not show this machine, until you run ${bold}slip-proxmox off $id${plain}."
         [ "$(qm status "$id")" = "status: stopped" ] || echo "  ${yellow}${bold}Next:${plain} shut the machine down and start it again. Restarting from inside is not enough."
     done
     ;;
@@ -213,6 +281,8 @@ off)
     [ $# -gt 0 ] || usage 1
     for id; do
         old=$(others "$id")
+        # A display that was chosen since then stays.
+        if has_virgl "$id" && [[ $(qm config "$id" | sed -n 's/^vga: //p') =~ ^(type=)?none$ ]]; then set_display "$id" "$(display_before "$id")"; fi
         if [ -n "$old" ]; then qm set "$id" --args "$old" > /dev/null; else qm set "$id" --delete args > /dev/null; fi
         heading "$id"
         good "Slipstream is off, from the next start on."

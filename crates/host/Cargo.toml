@@ -71,7 +71,7 @@ assets = [
 name = "slip-proxmox"
 extended-description = "Lets the Slipstream viewer open the screens of virtual machines on a Proxmox node, without anything installed in them."
 depends = "$auto, qemu-server"
-recommends = ""
+recommends = "libva2, libva-drm2, va-driver-all, libegl1, libgl1, libgbm1"
 conflicts = "slip-host"
 assets = [
     ["target/release/slip-host", "usr/bin/", "755"],

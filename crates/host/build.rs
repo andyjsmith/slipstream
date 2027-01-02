@@ -19,7 +19,7 @@ fn main() {
         None => find(&mut build, "x264"),
     }
     if linux {
-        build.files(["csrc/capture.c", "csrc/audio.c", "csrc/vaapi.c"]).define("_GNU_SOURCE", None);
+        build.files(["csrc/capture.c", "csrc/audio.c", "csrc/vaapi.c", "csrc/gl.c"]).define("_GNU_SOURCE", None);
         find(&mut build, "libpipewire-0.3");
         find(&mut build, "libva");
     }
