@@ -76,6 +76,22 @@ impl Microphone {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Microphone {
+    /// As above, but the audio server may be restarted at any time, for example to update the driver.
+    pub fn run(&self) -> Result<()> {
+        loop {
+            drop(self.changed.wait_while(self.offered(), |on| !*on).unwrap_or_else(|e| e.into_inner()));
+            let ended = crate::native::microphone(self);
+            self.set_recording(false);
+            if let Err(e) = ended {
+                eprintln!("no microphone: {e:#}");
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 impl Microphone {
     /// As above, with a driver that the user may install at any time.
@@ -96,7 +112,7 @@ impl Microphone {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl crate::native::Microphone for Microphone {
     fn fill(&self, samples: &mut [i16]) {
         self.pull(samples);

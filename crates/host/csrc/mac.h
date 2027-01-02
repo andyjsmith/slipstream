@@ -55,5 +55,8 @@ double slip_mac_double_click_seconds(void);
 /* Shows a message from the main thread. second may be NULL. Returns 1 if that button was chosen. */
 int slip_mac_ask(const char *title, const char *text, const char *first, const char *second);
 
+/* Whether the driver for the microphone is installed. */
+int slip_mac_has_microphone(void);
+
 /* Whether this is the password of this account. */
 int slip_mac_password(const char *user, const char *password);

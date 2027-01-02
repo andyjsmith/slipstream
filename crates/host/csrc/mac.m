@@ -6,6 +6,9 @@
 #import <OpenDirectory/OpenDirectory.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "mac.h"
+#include <crt_externs.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
@@ -143,12 +146,45 @@ int slip_mac_lock(void)
 	}
 }
 
+/* Somebody who opens the app while the host runs gets to this one, as macOS does not start an app twice. */
+@interface SlipOpened : NSObject <NSApplicationDelegate>
+@end
+@implementation SlipOpened {
+	BOOL shown;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)windows
+{
+	NSString *exe = NSBundle.mainBundle.executablePath;
+	if (shown || ![exe containsString:@".app/Contents/MacOS/"])
+		return NO;
+	/* The window is another process, so that it does not hold up this one. In a group of its own, as launchd ends ours when
+	 * the host is turned off. */
+	posix_spawnattr_t a;
+	posix_spawnattr_init(&a);
+	posix_spawnattr_setflags(&a, POSIX_SPAWN_SETPGROUP);
+	posix_spawnattr_setpgroup(&a, 0);
+	pid_t child;
+	char *args[] = { (char *)exe.fileSystemRepresentation, NULL };
+	if (!posix_spawn(&child, args[0], NULL, &a, args, *_NSGetEnviron())) {
+		shown = YES;
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			waitpid(child, NULL, 0);
+			slip_mac_on_main(^{ self->shown = NO; });
+		});
+	}
+	posix_spawnattr_destroy(&a);
+	return NO;
+}
+@end
+
 void slip_mac_events(void)
 {
+	static SlipOpened *opened;
 	CGMainDisplayID();
 	@autoreleasepool {
 		/* No icon in the Dock. */
 		[NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+		NSApp.delegate = opened = [SlipOpened new];
 	}
 	for (;;)
 		@autoreleasepool { [NSApp run]; }
@@ -331,6 +367,8 @@ int slip_mac_capture(const struct slip_mac_screen *screen, int first, int max_fp
 		c.queueDepth = 4;
 		if (samples && first) {
 			c.capturesAudio = YES;
+			/* That is the viewer's microphone. */
+			c.excludesCurrentProcessAudio = YES;
 			c.sampleRate = 48000;
 			c.channelCount = 2;
 		}

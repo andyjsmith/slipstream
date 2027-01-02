@@ -15,6 +15,7 @@ cargo build --release --locked --target "$TARGET" -p slip-host
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; APP="$D/dmg/Slipstream Host.app"; A=$APP/Contents; mkdir -p "$A/MacOS" "$A/Resources" "$D/icon.iconset"
 cp $OUT/slip-host "$A/MacOS/"; cp LICENSE-* "$A/Resources/"
+packaging/mac-microphone.sh "$CPU" "$A/Resources"
 for n in 16 32 128 256 512; do sips -z $n $n packaging/icon-mac.png --out "$D/icon.iconset/icon_${n}x$n.png" >/dev/null; done
 iconutil -c icns "$D/icon.iconset" -o "$A/Resources/icon.icns"
 cat > "$A/Info.plist" <<P

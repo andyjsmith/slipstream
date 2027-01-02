@@ -516,7 +516,6 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
     if host.args.is_machine() && !host.args.no_microphone {
         let _ = crate::desktop::qemu::MICROPHONE.set(host.microphone.clone());
     }
-    #[cfg(not(target_os = "macos"))]
     if !host.args.no_microphone && !host.args.is_machine() {
         let m = host.microphone.clone();
         std::thread::Builder::new().name("microphone".into()).spawn(move || {
@@ -1048,7 +1047,7 @@ fn accepts(args: &Args) -> slip_proto::Accepts {
         ..more
     };
     #[cfg(target_os = "macos")]
-    more
+    return slip_proto::Accepts { microphone: !args.no_microphone && crate::native::has_microphone(), ..more };
 }
 
 /// What was copied, on its way to the other side. Ends when this is dropped.

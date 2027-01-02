@@ -50,6 +50,34 @@ fn plist(exe: &Path, log: &Path) -> String {
     )
 }
 
+/// Offers to install the driver that comes with the app, unless the same one is there.
+fn microphone(exe: &Path) -> Result<()> {
+    const NAME: &str = "SlipstreamMicrophone.driver";
+    let program = "Contents/MacOS/SlipstreamMicrophone";
+    let Some(new) = exe.parent().and_then(Path::parent).map(|p| p.join("Resources").join(NAME)) else { return Ok(()) };
+    let old = Path::new("/Library/Audio/Plug-Ins/HAL").join(NAME);
+    let Ok(ours) = std::fs::read(new.join(program)) else { return Ok(()) };
+    if std::fs::read(old.join(program)).is_ok_and(|there| there == ours) {
+        return Ok(());
+    }
+    let text = "Programs on this Mac can then record the viewer's microphone. This installs an audio driver, which takes an administrator's password. \
+                Sound stops for a moment.";
+    if ask("Use viewers' microphones?", text, "Install", Some("Not Now")) {
+        return Ok(());
+    }
+    // The path is an argument, not part of the script, as it may contain anything.
+    let script = r#"on run {new}
+do shell script "d=/Library/Audio/Plug-Ins/HAL; mkdir -p $d && rm -rf $d/SlipstreamMicrophone.driver && cp -R " & quoted form of new & " $d/ && chown -R root:wheel $d/SlipstreamMicrophone.driver && killall coreaudiod" with administrator privileges
+end run"#;
+    let out = Command::new("/usr/bin/osascript").args(["-e", script]).arg(&new).output()?;
+    let why = String::from_utf8_lossy(&out.stderr);
+    // -128: the user changed their mind.
+    if !out.status.success() && !why.contains("-128") {
+        ask("The microphone was not installed", why.trim(), "OK", None);
+    }
+    Ok(())
+}
+
 pub fn set_up(exe: &Path) -> Result<()> {
     // macOS runs apps that were not moved yet from a place that is gone later.
     if exe.starts_with("/Volumes") || exe.to_string_lossy().contains("/AppTranslocation/") {
@@ -63,10 +91,15 @@ pub fn set_up(exe: &Path) -> Result<()> {
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let service = format!("{domain}/{LABEL}");
     std::fs::create_dir_all(&agents)?;
-    std::fs::write(&file, plist(exe, &home.join("Library/Logs/slip-host.log")))?;
-    launchctl(&["bootout", &service]);
+    let wanted = plist(exe, &home.join("Library/Logs/slip-host.log"));
+    // Opening the app again must not end a session.
+    let runs = std::fs::read_to_string(&file).is_ok_and(|there| there == wanted) && launchctl(&["print", &service]);
+    if !runs {
+        std::fs::write(&file, wanted)?;
+        launchctl(&["bootout", &service]);
+    }
     // The old one needs a moment to end.
-    let started = (0..20).any(|_| {
+    let started = runs || (0..20).any(|_| {
         launchctl(&["bootstrap", &domain, &file.to_string_lossy()]) || {
             std::thread::sleep(std::time::Duration::from_millis(250));
             false
@@ -82,7 +115,9 @@ pub fn set_up(exe: &Path) -> Result<()> {
     if ask("This Mac can be reached with Slipstream", &text, "OK", Some("Turn Off")) {
         launchctl(&["bootout", &service]);
         std::fs::remove_file(&file)?;
+        return Ok(());
     }
+    microphone(exe)?;
     Ok(())
 }
 

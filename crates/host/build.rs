@@ -9,8 +9,8 @@ fn main() {
     let mac = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     if mac {
         // Older systems do not share their sound.
-        build.files(["csrc/vt.c", "csrc/mac.m", "csrc/mac_virtual.m"]).flag("-fobjc-arc").flag("-mmacosx-version-min=13.0");
-        for f in ["AppKit", "CoreMedia", "CoreVideo", "IOKit", "OpenDirectory", "ScreenCaptureKit", "VideoToolbox"] {
+        build.files(["csrc/vt.c", "csrc/mac.m", "csrc/mac_virtual.m", "csrc/mac_mic.c"]).flag("-fobjc-arc").flag("-mmacosx-version-min=13.0");
+        for f in ["AppKit", "CoreAudio", "CoreMedia", "CoreVideo", "IOKit", "OpenDirectory", "ScreenCaptureKit", "VideoToolbox"] {
             println!("cargo:rustc-link-lib=framework={f}");
         }
     } else {

@@ -9,13 +9,20 @@ The macOS host is new and has only been tested on one Mac, with an Intel process
 
 1. Open `slip-host-….dmg` and drag **Slipstream Host** to **Applications**.
 2. Open it. The app is not signed by Apple, so macOS blocks it the first time. Allow it in **System Settings > Privacy & Security**, then open it again.
-3. In **System Settings > Privacy & Security**, allow **Slipstream Host** under **Screen & System Audio Recording** and under **Accessibility**. Without the second one, viewers see the desktop but cannot use the mouse and keyboard.
+3. In **System Settings > Privacy & Security**, allow **Slipstream Host** under **Screen & System Audio Recording** and under **Accessibility**. Without the second one, viewers see the desktop but cannot use the mouse and keyboard, and the Mac's own display stays on.
+4. To let programs on the Mac record the viewer's microphone, choose **Install** when the app asks. This installs an audio driver and takes an administrator's password.
 
 The host now starts whenever you log in. To stop that, open the app again and choose **Turn Off**. Its log is `~/Library/Logs/slip-host.log`.
 
 Connect with the name and password of your account on the Mac. Only the user who is logged in at the Mac can connect.
 
-macOS may ask for both permissions again after an update.
+To update, open the app and choose **Turn Off** first, as macOS does not replace an app that is running. Then drag the new one to **Applications** and open it. macOS may ask for both permissions again.
+
+To remove the microphone driver, run:
+
+```sh
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/SlipstreamMicrophone.driver && sudo killall coreaudiod
+```
 
 ## Displays
 
@@ -26,5 +33,6 @@ While a viewer is connected, the Mac's own display is black. After the viewer le
 ## Not available
 
 - Connecting before somebody has logged in at the Mac
-- USB devices, microphones, cameras, and printers of the viewer
+- More than 60 FPS
+- USB devices, cameras, and printers of the viewer
 - Turning Control into Command: the Windows key acts as Command
