@@ -11,6 +11,7 @@ In approximate order of priority:
   - Support for Wayland desktops other than GNOME and KDE.
   - Move a running Slipstream session to the local monitor when the user logs in at the computer.
 - **Display scaling**: labwc, Budgie, and COSMIC.
+- **macOS hosts**: a first version shares the display, sound, and clipboard of the logged-in user, but there is no installer yet. Full-screen motion is slow at the full resolution of Retina displays.
 - **Devices**: pen pressure. Printers on Windows hosts. Cameras of Macs and phones.
 - **Video**: GPU encoding on Windows with AMD, [newer codecs](/slipstream/technical/video/#encoder), and full color resolution for moving content.
 - **Phones and tablets**: decode video on the graphics processor on Android, type characters outside the US layout, use several monitors, and lock the mouse in games.
@@ -29,7 +30,7 @@ In approximate order of priority:
 
 - Mouse locking with real games, on macOS, and in nested desktops (COSMIC, Sway, labwc, niri, and Budgie)
 - The Android and iOS viewers on real devices, including their frame rate, sound, and microphone
-- The macOS viewer, which has only been built, not used
+- The macOS viewer on Apple silicon
 - Existing local sessions with physical monitors and GPUs
 - Hardware video decoding on Linux
 - The camera with real webcams of different makers, USB devices that record, printing on macOS, and the microphone on macOS

@@ -7,13 +7,17 @@ struct slip_gpu *slip_gpu_new(int kind, const struct slip_encoder_config *c, cha
 	case 0:
 		return slip_vaapi_new(c, why);
 #endif
-#if defined(__x86_64__) || defined(__linux__)
+#if (defined(__x86_64__) && !defined(__APPLE__)) || defined(__linux__)
 	case 1:
 		return slip_nvenc_new(c, why);
 #endif
 #ifdef _WIN32
 	case 2:
 		return slip_mf_new(c, why);
+#endif
+#ifdef __APPLE__
+	case 3:
+		return slip_vt_new(c, why);
 #endif
 	}
 	snprintf(why, WHY, "not available on this system");

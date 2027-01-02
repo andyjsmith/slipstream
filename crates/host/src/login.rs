@@ -9,6 +9,7 @@ use std::{
 
 #[cfg_attr(windows, path = "login/windows.rs")]
 #[cfg_attr(target_os = "linux", path = "login/pam.rs")]
+#[cfg_attr(target_os = "macos", path = "login/mac.rs")]
 mod system;
 #[cfg(target_os = "linux")]
 pub use system::Login;

@@ -175,10 +175,12 @@ pub enum Gpu {
     Nvenc = 1,
     /// Intel on Windows
     MediaFoundation = 2,
+    /// Macs
+    VideoToolbox = 3,
 }
 
 impl Gpu {
-    pub const ALL: [Self; 3] = [Self::Nvenc, Self::VaApi, Self::MediaFoundation];
+    pub const ALL: [Self; 4] = [Self::Nvenc, Self::VaApi, Self::MediaFoundation, Self::VideoToolbox];
 }
 
 /// x264, on the processor.

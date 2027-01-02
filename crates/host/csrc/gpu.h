@@ -19,3 +19,4 @@ struct slip_gpu {
 struct slip_gpu *slip_vaapi_new(const struct slip_encoder_config *, char *why);
 struct slip_gpu *slip_nvenc_new(const struct slip_encoder_config *, char *why);
 struct slip_gpu *slip_mf_new(const struct slip_encoder_config *, char *why);
+struct slip_gpu *slip_vt_new(const struct slip_encoder_config *, char *why);

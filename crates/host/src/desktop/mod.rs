@@ -20,7 +20,9 @@ mod kde_cast;
 mod gl;
 #[cfg(target_os = "linux")]
 pub mod qemu;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod touch;
 #[cfg(windows)]
 mod inject_windows;

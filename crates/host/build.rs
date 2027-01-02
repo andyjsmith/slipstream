@@ -5,7 +5,17 @@ fn main() {
     println!("cargo:rerun-if-env-changed=X264_DIR");
     let mut build = cc::Build::new();
     // The color conversion relies on the compiler to vectorize it, which GCC does fully only at level 3.
-    build.files(["csrc/encode.c", "csrc/gpu.c", "csrc/nvenc.c"]).opt_level(3).flag_if_supported("-Wno-missing-field-initializers").flag_if_supported("-Wno-unused-parameter");
+    build.files(["csrc/encode.c", "csrc/gpu.c"]).opt_level(3).flag_if_supported("-Wno-missing-field-initializers").flag_if_supported("-Wno-unused-parameter");
+    let mac = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+    if mac {
+        // Older systems do not share their sound.
+        build.files(["csrc/vt.c", "csrc/mac.m"]).flag("-fobjc-arc").flag("-mmacosx-version-min=13.0");
+        for f in ["AppKit", "CoreMedia", "CoreVideo", "IOKit", "OpenDirectory", "ScreenCaptureKit", "VideoToolbox"] {
+            println!("cargo:rustc-link-lib=framework={f}");
+        }
+    } else {
+        build.file("csrc/nvenc.c");
+    }
     let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
     let find = |build: &mut cc::Build, lib: &str| {
         build.includes(pkg_config::probe_library(lib).unwrap_or_else(|e| panic!("{e}")).include_paths);

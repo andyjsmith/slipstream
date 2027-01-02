@@ -38,13 +38,30 @@ VERSION(rows_sse4, __attribute__((target("sse4.2"))))
 #endif
 VERSION(rows_any, )
 
+#if defined(__x86_64__) && defined(__APPLE__)
+/* Rust links without what the compiler's own question needs. Every Mac that gets here has the lesser one. */
+#include <sys/sysctl.h>
+static int has_avx2(void)
+{
+	static int known = -1;
+	size_t n = sizeof known;
+	if (known < 0 && sysctlbyname("hw.optional.avx2_0", &known, &n, NULL, 0))
+		known = 0;
+	return known;
+}
+#define has_sse4() 1
+#elif defined(__x86_64__)
+#define has_avx2() __builtin_cpu_supports("avx2")
+#define has_sse4() __builtin_cpu_supports("sse4.2")
+#endif
+
 void slip_bgra_to_nv12(const uint8_t *bgra, int stride, uint8_t *yp, uint8_t *uvp, int pitch,
 		     int x, int y, int w, int h)
 {
 #ifdef __x86_64__
-	if (__builtin_cpu_supports("avx2"))
+	if (has_avx2())
 		rows_avx2(bgra, stride, yp, uvp, pitch, x, y, w, h);
-	else if (__builtin_cpu_supports("sse4.2"))
+	else if (has_sse4())
 		rows_sse4(bgra, stride, yp, uvp, pitch, x, y, w, h);
 	else
 #endif

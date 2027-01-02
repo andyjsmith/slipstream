@@ -415,7 +415,11 @@ async fn open(args: &Args) -> Result<Desktop> {
     }
     #[cfg(windows)]
     return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off }, args.local_sound);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let _ = args;
+    #[cfg(target_os = "macos")]
+    return desktop::mac::open();
+    #[cfg(target_os = "linux")]
     desktop::open(args.fps, args.borrowed()).await
 }
 
@@ -445,7 +449,9 @@ pub enum Door {
 pub fn host_name() -> String {
     #[cfg(windows)]
     return std::env::var("COMPUTERNAME").unwrap_or_default();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return native::host_name();
+    #[cfg(target_os = "linux")]
     std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string()
 }
 
@@ -510,6 +516,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
     if host.args.is_machine() && !host.args.no_microphone {
         let _ = crate::desktop::qemu::MICROPHONE.set(host.microphone.clone());
     }
+    #[cfg(not(target_os = "macos"))]
     if !host.args.no_microphone && !host.args.is_machine() {
         let m = host.microphone.clone();
         std::thread::Builder::new().name("microphone".into()).spawn(move || {
@@ -606,7 +613,7 @@ pub async fn run(args: Args, door: Door) -> Result<()> {
                     resting &= alone > 0;
                     // A connection that breaks gets the time to come back.
                     let given_up = alone > if host.left.load(Relaxed) { 1 } else { 15 };
-                    if cfg!(windows) && given_up && !std::mem::replace(&mut resting, true) {
+                    if cfg!(not(target_os = "linux")) && given_up && !std::mem::replace(&mut resting, true) {
                         // While no new viewer can get in between. No screens means that the desktop is not needed.
                         let rate = Rate { fps: 60, low_cpu: false };
                         let _ = host.mode.lock().unwrap_or_else(|e| e.into_inner()).send(Wanted { screens: vec![], rate, fit: Fit::Viewer });
@@ -1040,6 +1047,8 @@ fn accepts(args: &Args) -> slip_proto::Accepts {
         usb: args.usb && crate::usb::possible(),
         ..more
     };
+    #[cfg(target_os = "macos")]
+    more
 }
 
 /// What was copied, on its way to the other side. Ends when this is dropped.

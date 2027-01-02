@@ -1,4 +1,6 @@
 //! Slipstream host: shares a desktop with a viewer over the network.
+// Much is for devices and ways to log in that macOS does not have here yet.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 #[cfg(windows)]
 mod clipboard_windows;
@@ -10,6 +12,7 @@ mod login;
 mod machines;
 mod moves;
 #[cfg_attr(windows, path = "native_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "native_mac.rs")]
 mod native;
 #[cfg(target_os = "linux")]
 mod printer;
@@ -17,11 +20,13 @@ mod screen;
 #[cfg(target_os = "linux")]
 mod seat;
 #[cfg_attr(windows, path = "service_windows.rs")]
+#[cfg(not(target_os = "macos"))]
 mod service;
 mod share;
 mod still;
 mod transfers;
 #[cfg_attr(windows, path = "usb_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "usb_mac.rs")]
 mod usb;
 mod usb_camera;
 #[cfg(any(windows, test))]
@@ -29,7 +34,9 @@ mod usb_microphone;
 mod usb_wire;
 #[cfg(target_os = "linux")]
 mod usbredir;
-use share::{Sink, Sinks};
+#[cfg(not(target_os = "macos"))]
+use share::Sink;
+use share::Sinks;
 
 use clap::Parser;
 use std::{net::IpAddr, path::PathBuf, process::ExitCode};
@@ -265,7 +272,9 @@ fn config_dir() -> anyhow::Result<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|d| !d.is_empty()).map(PathBuf::from);
     #[cfg(windows)]
     let base = var("APPDATA");
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let base = var("HOME").map(|h| h.join("Library/Application Support"));
+    #[cfg(target_os = "linux")]
     let base = var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")));
     Ok(base.ok_or_else(|| anyhow::anyhow!("no home directory: pass --config-dir"))?.join("slip-host"))
 }
