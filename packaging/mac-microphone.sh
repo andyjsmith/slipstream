@@ -20,4 +20,6 @@ cat > "$C/Info.plist" <<P
   <key>CFPlugInTypes</key><dict><key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key><array><string>6E0C7B52-3E0B-4B0C-9C55-51A7E0F0A511</string></array></dict>
 </dict></plist>
 P
+# The app compares this with what is installed. The program itself is different after each signing.
+mkdir -p "$C/Resources"; shasum -a 256 < crates/host/csrc/mac_driver.c > "$C/Resources/source"
 codesign --force -s "${SIGN:--}" "$2/SlipstreamMicrophone.driver"

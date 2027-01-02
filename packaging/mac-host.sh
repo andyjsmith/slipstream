@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the macOS host into dist/, as "Slipstream Host.app" in a disk image: mac-host.sh [arm64|x86_64]   by default for this Mac.
-# Not signed by Apple. With SIGN set to the name of a certificate in the keychain, macOS keeps its permissions after updates.
+# Not signed by Apple. With SIGN set to the name of a certificate, macOS keeps its permissions after updates.
 set -euo pipefail
 cd "$(dirname "$0")/.."; export CARGO_PROFILE_RELEASE_STRIP=true MACOSX_DEPLOYMENT_TARGET=13.0; mkdir -p dist
 CPU=${1:-$(uname -m)}; TARGET=${CPU/arm64/aarch64}-apple-darwin; OUT=target/$TARGET/release

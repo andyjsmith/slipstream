@@ -53,11 +53,11 @@ fn plist(exe: &Path, log: &Path) -> String {
 /// Offers to install the driver that comes with the app, unless the same one is there.
 fn microphone(exe: &Path) -> Result<()> {
     const NAME: &str = "SlipstreamMicrophone.driver";
-    let program = "Contents/MacOS/SlipstreamMicrophone";
+    let source = "Contents/Resources/source";
     let Some(new) = exe.parent().and_then(Path::parent).map(|p| p.join("Resources").join(NAME)) else { return Ok(()) };
     let old = Path::new("/Library/Audio/Plug-Ins/HAL").join(NAME);
-    let Ok(ours) = std::fs::read(new.join(program)) else { return Ok(()) };
-    if std::fs::read(old.join(program)).is_ok_and(|there| there == ours) {
+    let Ok(ours) = std::fs::read(new.join(source)) else { return Ok(()) };
+    if std::fs::read(old.join(source)).is_ok_and(|there| there == ours) {
         return Ok(());
     }
     let text = "Programs on this Mac can then record the viewer's microphone. This installs an audio driver, which takes an administrator's password. \
