@@ -60,5 +60,11 @@ for try in 1 2 3 4 5; do
   hdiutil create -ov -volname Slipstream -srcfolder "$D/dmg" -format UDZO "dist/slip-viewer-$V-$CPU.dmg" && break
   [ $try -lt 5 ]; sleep 5
 done
-if runs; then "$A/MacOS/slip-viewer" --version; else echo "not tried: this Mac cannot run programs for $CPU"; fi
+if runs; then
+  "$A/MacOS/slip-viewer" --version
+  # It must also be able to show its window, which needs somebody logged in at the Mac.
+  "$A/MacOS/slip-viewer" & P=$!; sleep 8
+  kill $P || { echo "the viewer stopped by itself"; exit 1; }
+else echo "not tried: this Mac cannot run programs for $CPU"
+fi
 ls -l dist/*.dmg

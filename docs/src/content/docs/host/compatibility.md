@@ -94,4 +94,4 @@ The host runs inside the VM, so most hypervisors work without any setup. The exc
 | Linux on X11 | ✅ Fedora 44 |
 | Linux on Wayland | ? |
 | Linux on arm64 | ? Builds, but has not been run |
-| macOS 12 or newer | ? Builds, but has not been run |
+| macOS 12 or newer | ? Video, sound, and links work on macOS 15 with an Intel processor. Keyboard, mouse, and Apple silicon have not been tried |

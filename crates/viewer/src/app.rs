@@ -241,10 +241,10 @@ pub fn run(args: Args, target: Option<Target>, opened: Option<Result<Opened>>) -
     events.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let proxy = events.create_proxy();
     #[cfg(target_os = "macos")]
-    let _delegate = {
+    {
         let proxy = proxy.clone();
-        system::on_open(move |what| drop(proxy.send_event(AppEvent::Open(what))))
-    };
+        system::on_open(move |what| drop(proxy.send_event(AppEvent::Open(what))));
+    }
     let shared = Arc::new(Shared::default());
     shared.offers.set_usb(args.usb.clone());
     let ctx = egui::Context::default();

@@ -51,7 +51,7 @@ sudo ufw allow 47800/udp
 | Fedora | `slip-viewer-….rpm` | `x86_64` for Intel and AMD, `aarch64` for Arm |
 | Debian 12, Ubuntu 22.04 and newer | `slip-viewer_….deb` | `amd64` for Intel and AMD, `arm64` for Arm |
 | Other Linux distributions | `slip-viewer-….AppImage` | Make it executable before running it |
-| macOS | `slip-viewer-….dmg` | Use `arm64` for Apple silicon and `x86_64` for Intel. Not signed yet: allow it under *System Settings > Privacy & Security* |
+| macOS | `slip-viewer-….dmg` | Use `arm64` for Apple silicon and `x86_64` for Intel. Not signed yet: allow it under *System Settings > Privacy & Security*. Also allow it to find devices on your local network when macOS asks |
 
 ```bash
 # Fedora
