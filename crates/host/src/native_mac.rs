@@ -49,7 +49,7 @@ pub struct Display {
 extern "C" {
     fn slip_mac_screens(out: *mut Display, max: c_int) -> c_int;
     fn slip_mac_capture(
-        d: *const Display, max_fps: c_int, cb: *const Callbacks, wanted: extern "C" fn(*mut c_void) -> i32, user: *mut c_void, why: *mut c_char,
+        d: *const Display, first: c_int, max_fps: c_int, cb: *const Callbacks, wanted: extern "C" fn(*mut c_void) -> i32, user: *mut c_void, why: *mut c_char,
     ) -> c_int;
     fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
     fn slip_audio_run(cb: extern "C" fn(*mut c_void, *const i16, i32), user: *mut c_void) -> c_int;
@@ -68,8 +68,8 @@ struct Seen<'a, S> {
     wanted: &'a (dyn Fn() -> bool + Sync),
 }
 
-/// Passes on what the display shows, for as long as it is wanted.
-pub fn capture<S: CaptureSink>(d: &Display, fps: u32, sink: &mut S, wanted: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+/// Passes on what the display shows, for as long as it is wanted. The first one also brings the sound.
+pub fn capture<S: CaptureSink>(d: &Display, first: bool, fps: u32, sink: &mut S, wanted: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     extern "C" fn on_frame<S: CaptureSink>(user: *mut c_void, f: *const RawFrame) {
         // SAFETY: `user` is the `Seen` below. Only one thread at a time uses its sink. The picture stays locked meanwhile.
         let (sink, f) = unsafe { (&mut *(*user.cast::<Seen<S>>()).sink, &*f) };
@@ -109,7 +109,7 @@ pub fn capture<S: CaptureSink>(d: &Display, fps: u32, sink: &mut S, wanted: &(dy
     let mut seen = Seen { sink, wanted };
     let mut why = [0 as c_char; 200];
     // SAFETY: everything outlives this blocking call, after which no callback comes. The text has the size that it expects.
-    let r = unsafe { slip_mac_capture(d, fps as c_int, &cb, on_wanted::<S>, (&raw mut seen).cast(), why.as_mut_ptr()) };
+    let r = unsafe { slip_mac_capture(d, first.into(), fps as c_int, &cb, on_wanted::<S>, (&raw mut seen).cast(), why.as_mut_ptr()) };
     ensure!(r == 0, "{}", unsafe { CStr::from_ptr(why.as_ptr()) }.to_string_lossy());
     Ok(())
 }
@@ -121,11 +121,8 @@ pub fn audio<F: FnMut(&[i16])>(mut on_samples: F) -> Result<()> {
         unsafe { (*user.cast::<F>())(std::slice::from_raw_parts(s, frames as usize * 2)) }
     }
     // SAFETY: the closure outlives this blocking call and is used by one thread at a time.
-    // It ends whenever the display sleeps, and works again once that is back.
-    loop {
-        unsafe { slip_audio_run(samples::<F>, (&raw mut on_samples).cast()) };
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
+    unsafe { slip_audio_run(samples::<F>, (&raw mut on_samples).cast()) };
+    Ok(())
 }
 
 /// The clock that macOS tells the time of pictures with.

@@ -316,7 +316,9 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
                 continue;
             }
             // From here on these are the real sizes, so that a viewer whose wishes change nothing changes nothing.
-            m = Wanted { screens: fitting(&m.screens, m.fit, &own(), &size), fit: Fit::Viewer, ..m };
+            // The displays of Macs have so many pixels that drawing them leaves little time for the encoder.
+            let fit = if cfg!(target_os = "macos") && m.fit == Fit::Auto { Fit::Viewer } else { m.fit };
+            m = Wanted { screens: fitting(&m.screens, fit, &own(), &size), fit: Fit::Viewer, ..m };
             let mut failed = false;
             if last.as_ref() != Some(&m) {
                 last = None;
@@ -349,8 +351,8 @@ fn attach(host: &Arc<Host>, desktop: Desktop, sinks: &Sinks, again: bool) -> Res
                     }
                 }
             }
-            // Windows can refuse for a while, such as when monitors are just waking up.
-            if cfg!(windows) && failed && (m.screens.is_empty() || tries < 30) {
+            // Windows can refuse for a while, such as when monitors are just waking up, and macOS to lock the screen.
+            if cfg!(any(windows, target_os = "macos")) && failed && (m.screens.is_empty() || tries < 30) {
                 tries = tries.max(10) + 1;
                 next = match mode_rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(newer) => {
@@ -416,9 +418,7 @@ async fn open(args: &Args) -> Result<Desktop> {
     #[cfg(windows)]
     return desktop::windows::open(if args.at_screen { args.local_monitors } else { crate::LocalMonitors::Off }, args.local_sound);
     #[cfg(target_os = "macos")]
-    let _ = args;
-    #[cfg(target_os = "macos")]
-    return desktop::mac::open();
+    return desktop::mac::open(!args.fixed_size, args.keep_screen);
     #[cfg(target_os = "linux")]
     desktop::open(args.fps, args.borrowed()).await
 }

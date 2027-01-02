@@ -29,7 +29,7 @@ export default defineConfig({
         {
           label: 'Host',
           items: [
-            'host/compatibility', 'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/proxmox',
+            'host/compatibility', 'host/linux', 'host/linux-desktops', 'host/local-desktop', 'host/windows', 'host/macos', 'host/proxmox',
             'host/performance', 'host/security', 'host/options', 'host/troubleshooting',
           ],
         },

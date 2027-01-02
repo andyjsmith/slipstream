@@ -2,6 +2,8 @@
 // Much is for devices and ways to log in that macOS does not have here yet.
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
+#[cfg(target_os = "macos")]
+mod agent_mac;
 #[cfg(windows)]
 mod clipboard_windows;
 mod codec;
@@ -126,6 +128,14 @@ pub struct Args {
     #[cfg(windows)]
     #[arg(long, hide = true)]
     at_screen: bool,
+    /// Leave the Mac's own display on for everybody to see, and do not lock it after the viewer left
+    #[cfg(target_os = "macos")]
+    #[arg(long)]
+    keep_screen: bool,
+    /// Started by launchd
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true)]
+    agent: bool,
     /// When to use the computer's own monitors again and lock it, after the viewer left. Only for the service
     #[cfg(windows)]
     #[arg(long, value_enum, default_value_t = LocalMonitors::Auto)]
@@ -324,6 +334,10 @@ fn start(args: Args) -> anyhow::Result<()> {
             return service::run();
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = agent_mac::opened_as_app() {
+        return agent_mac::set_up(&app);
+    }
     #[cfg(target_os = "linux")]
     if let Some(control) = &args.helper {
         return desktop::qemu::helper(control, &args.port_ends, args.usb_end);
@@ -366,5 +380,18 @@ fn start(args: Args) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     native::prepare();
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::Builder::new().name("host".into()).spawn(move || {
+            let run = || tokio::runtime::Runtime::new()?.block_on(share::run(args, share::Door::Network(id)));
+            let r = run();
+            if let Err(e) = &r {
+                eprintln!("Error: {e:#}");
+            }
+            std::process::exit(r.is_err().into())
+        })?;
+        desktop::mac::events()
+    }
+    #[cfg(not(target_os = "macos"))]
     tokio::runtime::Runtime::new()?.block_on(share::run(args, share::Door::Network(id)))
 }

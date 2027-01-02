@@ -8,9 +8,11 @@
 #include "mac.h"
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <unistd.h>
 
 #define WHY 200
 #define RECTS 256
+
 
 static int64_t to_ns(uint64_t ticks)
 {
@@ -18,6 +20,17 @@ static int64_t to_ns(uint64_t ticks)
 	if (!t.denom)
 		mach_timebase_info(&t);
 	return (int64_t)((__uint128_t)ticks * t.numer / t.denom);
+}
+
+void slip_mac_on_main(dispatch_block_t work)
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
+		@autoreleasepool { work(); }
+		dispatch_semaphore_signal(done);
+	});
+	CFRunLoopWakeUp(CFRunLoopGetMain());
+	dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
 }
 
 /* ---- Displays ---- */
@@ -41,7 +54,7 @@ int slip_mac_screens(struct slip_mac_screen *out, int max)
 	return count;
 }
 
-int slip_mac_set_mode(uint32_t id, int width, int height)
+static int set_mode(uint32_t id, int width, int height)
 {
 	NSDictionary *all = @{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES };
 	NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(id, (__bridge CFDictionaryRef)all));
@@ -67,9 +80,16 @@ int slip_mac_set_mode(uint32_t id, int width, int height)
 	return CGCompleteDisplayConfiguration(change, kCGConfigureForAppOnly);
 }
 
+int slip_mac_set_mode(uint32_t id, int width, int height)
+{
+	__block int r;
+	slip_mac_on_main(^{ r = set_mode(id, width, height); });
+	return r;
+}
+
 void slip_mac_undo_modes(void)
 {
-	CGRestorePermanentDisplayConfiguration();
+	slip_mac_on_main(^{ CGRestorePermanentDisplayConfiguration(); });
 }
 
 int slip_mac_missing(void)
@@ -94,14 +114,56 @@ void slip_mac_stay_awake(int on)
 	}
 }
 
+static int is_locked(void)
+{
+	NSDictionary *d = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+	return [d[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
+int slip_mac_can_lock(void) { return CGPreflightPostEventAccess(); }
+
+int slip_mac_lock(void)
+{
+	@autoreleasepool {
+		for (int i = 0; !is_locked(); i++) {
+			if (i == 150)
+				return -1;
+			/* Control, Command, and Q */
+			for (int down = 1; i % 50 == 0 && down >= 0; down--) {
+				CGEventRef e = CGEventCreateKeyboardEvent(NULL, 12, down);
+				CGEventSetFlags(e, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+				CGEventPost(kCGHIDEventTap, e);
+				CFRelease(e);
+				usleep(20000);
+			}
+			usleep(20000);
+		}
+		return 0;
+	}
+}
+
+void slip_mac_events(void)
+{
+	CGMainDisplayID();
+	@autoreleasepool {
+		/* No icon in the Dock. */
+		[NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+	}
+	for (;;)
+		@autoreleasepool { [NSApp run]; }
+}
+
 /* ---- Picture and sound ---- */
+
+/* Who gets the sound. It comes with the picture of the first display, which is less work than a recording of its own. */
+static void (*samples)(void *, const int16_t *, int32_t);
+static void *samples_user;
 
 @interface SlipOutput : NSObject <SCStreamOutput, SCStreamDelegate>
 @end
 @implementation SlipOutput {
 	@public
 	const struct slip_capture_callbacks *cb;
-	void (*samples)(void *, const int16_t *, int32_t);
 	void *user;
 	dispatch_semaphore_t ended;
 	NSString *why;
@@ -176,13 +238,14 @@ void slip_mac_stay_awake(int on)
 			out[2 * i] = (int16_t)(fmaxf(-1, fminf(1, left[at * step])) * 32767);
 			out[2 * i + 1] = (int16_t)(fmaxf(-1, fminf(1, right[at * step])) * 32767);
 		}
-		samples(user, out, n);
+		samples(samples_user, out, n);
 	}
 	CFRelease(held);
 }
 @end
 
 /* What to record, or nil and an explanation. */
+/* Two programs must not record from the same path: macOS takes them for one, and ends the recording of the other. */
 static SCContentFilter *filter_for(uint32_t id, char *why)
 {
 	dispatch_semaphore_t got = dispatch_semaphore_create(0);
@@ -251,7 +314,7 @@ static void tell_cursor(const struct slip_capture_callbacks *cb, void *user, dou
 	cb->cursor(user, &out);
 }
 
-int slip_mac_capture(const struct slip_mac_screen *screen, int max_fps, const struct slip_capture_callbacks *cb, int32_t (*wanted)(void *),
+int slip_mac_capture(const struct slip_mac_screen *screen, int first, int max_fps, const struct slip_capture_callbacks *cb, int32_t (*wanted)(void *),
 		     void *user, char *why)
 {
 	@autoreleasepool {
@@ -265,6 +328,11 @@ int slip_mac_capture(const struct slip_mac_screen *screen, int max_fps, const st
 		c.colorSpaceName = kCGColorSpaceSRGB;
 		c.showsCursor = NO;
 		c.queueDepth = 4;
+		if (samples && first) {
+			c.capturesAudio = YES;
+			c.sampleRate = 48000;
+			c.channelCount = 2;
+		}
 		CGDisplayModeRef mode = CGDisplayCopyDisplayMode(screen->id);
 		double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
 		CGDisplayModeRelease(mode);
@@ -277,7 +345,9 @@ int slip_mac_capture(const struct slip_mac_screen *screen, int max_fps, const st
 		dispatch_queue_t queue = dispatch_queue_create("slip.screen", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 		SCStream *s = [[SCStream alloc] initWithFilter:filter configuration:c delegate:out];
 		NSError *e = nil;
-		if (![s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&e]) {
+		dispatch_queue_t sound = dispatch_queue_create("slip.sound", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+		if (![s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&e] ||
+		    (c.capturesAudio && ![s addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:sound error:&e])) {
 			snprintf(why, WHY, "%s", e.localizedDescription.UTF8String);
 			return -1;
 		}
@@ -299,40 +369,19 @@ int slip_mac_capture(const struct slip_mac_screen *screen, int max_fps, const st
 			}
 		}
 		stop(s, queue);
+		dispatch_sync(sound, ^{});
 		if (lost)
 			snprintf(why, WHY, "%s", out->why.UTF8String ?: "the recording ended");
 		return lost ? -1 : 0;
 	}
 }
 
-int slip_audio_run(void (*samples)(void *user, const int16_t *, int32_t frames), void *user)
+int slip_audio_run(void (*to)(void *user, const int16_t *, int32_t frames), void *user)
 {
-	@autoreleasepool {
-		char why[WHY] = "";
-		SCContentFilter *filter = filter_for(0, why);
-		SCStreamConfiguration *c = [SCStreamConfiguration new];
-		/* There is no sound without a picture, but it can be tiny. */
-		c.width = c.height = 2;
-		c.minimumFrameInterval = CMTimeMake(10, 1);
-		c.capturesAudio = YES;
-		c.sampleRate = 48000;
-		c.channelCount = 2;
-		SlipOutput *out = [SlipOutput new];
-		out->samples = samples;
-		out->user = user;
-		out->ended = dispatch_semaphore_create(0);
-		dispatch_queue_t queue = dispatch_queue_create("slip.sound", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-		SCStream *s = filter ? [[SCStream alloc] initWithFilter:filter configuration:c delegate:out] : nil;
-		if (!s || ![s addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:queue error:nil] || start(s, why)) {
-			static int told;
-			if (!told++)
-				fprintf(stderr, "no sound at the moment: %s\n", why);
-			return -1;
-		}
-		dispatch_semaphore_wait(out->ended, DISPATCH_TIME_FOREVER);
-		stop(s, queue);
-		return -1;
-	}
+	samples_user = user;
+	samples = to;
+	for (;;)
+		pause();
 }
 
 /* ---- Input ---- */
@@ -417,6 +466,23 @@ void slip_mac_pointer(double *x, double *y)
 double slip_mac_double_click_seconds(void)
 {
 	return NSEvent.doubleClickInterval;
+}
+
+/* ---- The app ---- */
+
+int slip_mac_ask(const char *title, const char *text, const char *first, const char *second)
+{
+	@autoreleasepool {
+		[NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyRegular];
+		[NSApp activateIgnoringOtherApps:YES];
+		NSAlert *a = [NSAlert new];
+		a.messageText = @(title) ?: @"";
+		a.informativeText = @(text) ?: @"";
+		[a addButtonWithTitle:@(first) ?: @"OK"];
+		if (second)
+			[a addButtonWithTitle:@(second) ?: @""];
+		return [a runModal] == NSAlertSecondButtonReturn;
+	}
 }
 
 /* ---- Accounts ---- */

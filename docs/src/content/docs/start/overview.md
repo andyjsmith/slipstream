@@ -36,7 +36,7 @@ For these, use software that is made for game streaming:
 | Windows 11 on Arm | No | Yes, but only partly tested |
 | Fedora | Yes | Yes |
 | Debian and Ubuntu | Yes | Yes |
-| macOS 12 or newer | No | Yes, but only partly tested |
+| macOS 12 or newer | [Experimental](/slipstream/host/macos/), from macOS 13 | Yes, but only partly tested |
 | Android 9 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the emulator |
 | iOS and iPadOS 17 or newer | No | [Yes](/slipstream/viewer/mobile/), but only tested in the simulator, and not signed |
 | Proxmox VE | Yes, for VM consoles (tested on 9.3) | No |

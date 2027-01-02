@@ -40,7 +40,7 @@ mod x11_scale;
 use crate::Sinks;
 use anyhow::Result;
 pub use slip_proto::ScreenMode;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use slip_proto::scaled_places;
 use slip_proto::ClientMsg;
 use std::{any::Any, sync::{Arc, Mutex}};

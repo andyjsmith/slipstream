@@ -81,6 +81,15 @@ jobs:
             dist/*.dmg
             dist/*.tar.gz
           if-no-files-found: error
+  host-mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/mac-host.sh arm64
+      - run: packaging/mac-host.sh x86_64
+      - uses: actions/upload-artifact@v7
+        with: { name: host-mac, path: dist/slip-host-*.dmg, if-no-files-found: error }
   viewer-android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
