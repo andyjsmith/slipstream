@@ -278,13 +278,15 @@ fn big_changes_hold_exact_pixels_back_and_small_ones_do_not() {
     // How long after the last change the exact pixels come, when this many rows of blocks go on changing for a while.
     let mut wait = |rows: usize| {
         let mut px = vec![0u8; w * h * 4];
+        let mut start = Instant::now();
         for i in 1..=8u8 {
             px[..rows * BLOCK * w * 4].fill(i * 9 + rows as u8);
+            // From before the last change on, as a busy computer can sleep for much longer than it should.
+            start = Instant::now();
             s.update(&shot(&px, w, h, &[]));
             assert!(matches!(s.next(&mut e), Work::Video { .. }));
             std::thread::sleep(Duration::from_millis(5));
         }
-        let start = Instant::now();
         while !matches!(s.next(&mut e), Work::Exact { .. }) {}
         let took = start.elapsed();
         while s.lock().blocks.iter().any(|b| !b.exact) {
