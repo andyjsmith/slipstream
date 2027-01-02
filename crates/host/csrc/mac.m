@@ -95,12 +95,17 @@ void slip_mac_undo_modes(void)
 	slip_mac_on_main(^{ CGRestorePermanentDisplayConfiguration(); });
 }
 
-int slip_mac_missing(void)
+int slip_mac_missing(int ask)
 {
 	/* The first call connects to the window server, which the others rely on. */
 	CGMainDisplayID();
 	NSApplicationLoad();
-	return (CGRequestScreenCaptureAccess() ? 0 : 1) | (CGRequestPostEventAccess() ? 0 : 2);
+	int missing = (CGPreflightScreenCaptureAccess() ? 0 : 1) | (CGPreflightPostEventAccess() ? 0 : 2);
+	if (ask && missing & 1)
+		CGRequestScreenCaptureAccess();
+	if (ask && missing & 2)
+		CGRequestPostEventAccess();
+	return missing;
 }
 
 void slip_mac_stay_awake(int on)

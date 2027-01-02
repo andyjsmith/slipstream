@@ -136,6 +136,10 @@ pub struct Args {
     #[cfg(target_os = "macos")]
     #[arg(long, hide = true)]
     agent: bool,
+    /// Only tells whether macOS lets it record the screen
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true)]
+    may_record: bool,
     /// When to use the computer's own monitors again and lock it, after the viewer left. Only for the service
     #[cfg(windows)]
     #[arg(long, value_enum, default_value_t = LocalMonitors::Auto)]
@@ -337,6 +341,14 @@ fn start(args: Args) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     if let Some(app) = agent_mac::opened_as_app() {
         return agent_mac::set_up(&app);
+    }
+    #[cfg(target_os = "macos")]
+    if args.may_record {
+        std::process::exit((!agent_mac::may_record()).into());
+    }
+    #[cfg(target_os = "macos")]
+    if args.agent {
+        agent_mac::wait_until_allowed()?;
     }
     #[cfg(target_os = "linux")]
     if let Some(control) = &args.helper {

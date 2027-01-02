@@ -12,7 +12,7 @@ The macOS host is new and has only been tested on one Mac, with an Intel process
 3. In **System Settings > Privacy & Security**, allow **Slipstream Host** under **Screen & System Audio Recording** and under **Accessibility**. Without the second one, viewers see the desktop but cannot use the mouse and keyboard, and the Mac's own display stays on.
 4. To let programs on the Mac record the viewer's microphone, choose **Install** when the app asks. This installs an audio driver and takes an administrator's password.
 
-The host now starts whenever you log in. To stop that, open the app again and choose **Turn Off**. Its log is `~/Library/Logs/slip-host.log`.
+The host waits until the first one is allowed. It now starts whenever you log in. To stop that, open the app again and choose **Turn Off**. Its log is `~/Library/Logs/slip-host.log`.
 
 Connect with the name and password of your account on the Mac. Only the user who is logged in at the Mac can connect.
 

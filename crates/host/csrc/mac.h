@@ -33,8 +33,9 @@ int slip_mac_lock(void);
 /* For the main thread: macOS tells programs about changes of displays only through this. Does not return. */
 void slip_mac_events(void);
 
-/* Bits for what macOS does not allow yet: 1 is recording the screen, 2 is sending input. It asks the user for these. */
-int slip_mac_missing(void);
+/* Bits for what macOS does not allow yet: 1 is recording the screen, 2 is sending input. With ask, macOS asks the user for these, every
+ * time. */
+int slip_mac_missing(int ask);
 /* Keeps the display on, or lets it sleep. */
 void slip_mac_stay_awake(int on);
 

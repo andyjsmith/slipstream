@@ -13,7 +13,7 @@ use std::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 extern "C" {
-    fn slip_mac_missing() -> c_int;
+    fn slip_mac_missing(ask: c_int) -> c_int;
     fn slip_mac_stay_awake(on: c_int);
     fn slip_mac_set_mode(id: u32, width: c_int, height: c_int) -> c_int;
     fn slip_mac_undo_modes();
@@ -201,7 +201,7 @@ fn lock(d: &Mutex<Displays>) -> MutexGuard<'_, Displays> {
 /// `ours`: viewers get displays of their own size. `keep`: the Mac's own display stays on.
 pub fn open(ours: bool, keep: bool) -> Result<Desktop> {
     // SAFETY: no preconditions.
-    let (missing, possible) = unsafe { (slip_mac_missing(), slip_mac_has_virtual() != 0) };
+    let (missing, possible) = unsafe { (slip_mac_missing((!crate::agent_mac::is_agent()).into()), slip_mac_has_virtual() != 0) };
     let settings = "System Settings > Privacy & Security";
     ensure!(missing & 1 == 0, "macOS does not let this program record the screen. Allow it under {settings} > Screen & System Audio Recording, then start it again");
     if missing & 2 != 0 {

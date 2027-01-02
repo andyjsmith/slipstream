@@ -11,6 +11,32 @@ const LABEL: &str = "io.github.andyjsmith.slipstream.host";
 
 extern "C" {
     fn slip_mac_ask(title: *const c_char, text: *const c_char, first: *const c_char, second: *const c_char) -> c_int;
+    fn slip_mac_missing(ask: c_int) -> c_int;
+}
+
+/// Started by launchd, which starts it again whenever it ends. So it must not ask for anything.
+pub fn is_agent() -> bool {
+    std::env::args_os().any(|a| a == "--agent")
+}
+
+/// Whether macOS lets this program record the screen.
+pub fn may_record() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { slip_mac_missing(0) & 1 == 0 }
+}
+
+/// Waits until the user allowed recording. A program only gets to know that from its start on, so others are started to look.
+pub fn wait_until_allowed() -> Result<()> {
+    if may_record() {
+        return Ok(());
+    }
+    eprintln!("waiting until macOS lets this program record the screen: System Settings > Privacy & Security > Screen & System Audio Recording");
+    let exe = std::env::current_exe()?;
+    while !Command::new(&exe).arg("--may-record").status().is_ok_and(|s| s.success()) {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    // launchd starts it again, and then it may.
+    std::process::exit(0)
 }
 
 /// The program in the app, if that was opened, rather than started with options or in a terminal.
@@ -106,6 +132,9 @@ pub fn set_up(exe: &Path) -> Result<()> {
         }
     });
     ensure!(started, "launchd did not start the host");
+    // Only here, where somebody is looking, and once.
+    // SAFETY: no preconditions.
+    unsafe { slip_mac_missing(1) };
     let text = format!(
         "Connect to {} with the name and password of your account on this Mac. It starts whenever you log in.\n\n\
          macOS has to allow two things, in System Settings > Privacy & Security:\n\
