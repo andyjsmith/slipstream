@@ -120,7 +120,8 @@ static int is_locked(void)
 	return [d[@"CGSSessionScreenIsLocked"] boolValue];
 }
 
-int slip_mac_can_lock(void) { return CGPreflightPostEventAccess(); }
+/* CGPreflightPostEventAccess keeps on giving the answer from when the program started. */
+int slip_mac_can_lock(void) { return AXIsProcessTrusted(); }
 
 int slip_mac_lock(void)
 {

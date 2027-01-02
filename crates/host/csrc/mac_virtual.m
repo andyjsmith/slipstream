@@ -198,20 +198,25 @@ uint32_t slip_mac_virtual_id(int i) { return i < count ? ours[i].displayID : 0; 
 
 static void end(void)
 {
-	if (!count)
-		return;
-	CGDirectDisplayID real[16];
-	CGDisplayConfigRef change;
-	int n = own(real);
-	if (!CGBeginDisplayConfiguration(&change)) {
-		for (int i = 0; i < n; i++)
-			CGConfigureDisplayMirrorOfDisplay(change, real[i], kCGNullDirectDisplay);
-		CGCompleteDisplayConfiguration(change, kCGConfigureForAppOnly);
-	}
+	CGDirectDisplayID before[MOST], now[16];
+	int n = count;
+	for (int i = 0; i < n; i++)
+		before[i] = ours[i].displayID;
+	/* macOS stops the copying by itself. With a change that does so just before, an empty window stays in front of the
+	 * wallpaper. */
 	while (count)
 		ours[--count] = nil;
-	CGDisplayRestoreColorSyncSettings();
-	CGRestorePermanentDisplayConfiguration();
+	for (int tries = 0, left = n; left && tries < 150; tries++) {
+		uint32_t online = 0;
+		pause_ms(20);
+		CGGetOnlineDisplayList(16, now, &online);
+		left = 0;
+		for (uint32_t i = 0; i < online; i++)
+			for (int k = 0; k < n; k++)
+				left += now[i] == before[k];
+	}
+	if (n)
+		CGDisplayRestoreColorSyncSettings();
 }
 
 void slip_mac_virtual_end(void) { slip_mac_on_main(^{ end(); }); }

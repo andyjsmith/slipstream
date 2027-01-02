@@ -88,6 +88,8 @@ struct Displays {
     resting: bool,
     /// The Mac's own display was turned black.
     dark: bool,
+    /// It was said that it stays on.
+    told: bool,
     shown: Shown,
 }
 
@@ -148,9 +150,14 @@ impl Displays {
     fn darken(&mut self) {
         // SAFETY: nothing else changes displays meanwhile.
         unsafe {
-            if self.ours && !self.resting && !self.keep && (self.dark || slip_mac_can_lock() != 0) {
+            if !self.ours || self.resting || self.keep {
+                return;
+            }
+            if self.dark || slip_mac_can_lock() != 0 {
                 self.dark = true;
                 slip_mac_darken();
+            } else if !std::mem::replace(&mut self.told, true) {
+                eprintln!("the Mac's own display stays on: without Accessibility, the host could not lock it afterward");
             }
         }
     }
@@ -163,8 +170,11 @@ impl Displays {
         // SAFETY: nothing else changes displays meanwhile.
         unsafe {
             self.shown.set(vec![]);
-            slip_mac_virtual_end();
-            slip_mac_undo_modes();
+            if self.ours {
+                slip_mac_virtual_end();
+            } else {
+                slip_mac_undo_modes();
+            }
         }
         self.dark = false;
         stay_awake(false);
@@ -209,7 +219,7 @@ pub fn open(ours: bool, keep: bool) -> Result<Desktop> {
     let ours = ours && possible;
     let shown = Shown::default();
     let fps = Arc::new(AtomicU32::new(60));
-    let all = Arc::new(Mutex::new(Displays { own, ours, keep, resting: true, dark: false, shown: shown.clone() }));
+    let all = Arc::new(Mutex::new(Displays { own, ours, keep, resting: true, dark: false, told: false, shown: shown.clone() }));
     let weak = Arc::downgrade(&all);
     std::thread::Builder::new().name("dark".into()).spawn(move || {
         // macOS brings the colors back now and then, such as after the display slept.
