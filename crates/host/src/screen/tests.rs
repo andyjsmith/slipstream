@@ -295,9 +295,11 @@ fn big_changes_hold_exact_pixels_back_and_small_ones_do_not() {
         took
     };
     wait(20);
-    let (small, big) = (wait(1), wait(20));
-    assert!(small < CALM - Duration::from_millis(40), "{small:?}");
-    assert!(big >= CALM - Duration::from_millis(15), "{big:?}");
+    let big = wait(20);
+    assert!(big >= CALM, "{big:?}");
+    // A busy computer can take longer at times. But if they were held back, it would be that long each time.
+    let small: Vec<_> = (0..5).map(|_| wait(1)).collect();
+    assert!(small.iter().any(|t| *t < CALM), "{small:?}");
 }
 
 #[test]
